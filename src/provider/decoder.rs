@@ -335,7 +335,7 @@ mod tests {
             }
         }
         let mut output = Vec::new();
-        for group in value.as_bytes().chunks_exact(4) {
+        for group in value.as_bytes().as_chunks::<4>().0 {
             let bits = u32::from(sextet(group[0])) << 18
                 | u32::from(sextet(group[1])) << 12
                 | u32::from(sextet(group[2])) << 6

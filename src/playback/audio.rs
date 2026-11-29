@@ -620,8 +620,10 @@ impl RodioEngine {
             return Err(PlaybackError::UnsupportedAudio);
         }
         let samples = pcm
-            .chunks_exact(2)
-            .map(|bytes| f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| f32::from(i16::from_le_bytes(*bytes)) / 32768.0)
             .collect::<Vec<_>>();
         let channels = NonZeroU16::new(channels).ok_or(PlaybackError::UnsupportedAudio)?;
         let sample_rate = NonZeroU32::new(sample_rate_hz).ok_or(PlaybackError::UnsupportedAudio)?;
