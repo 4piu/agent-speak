@@ -12,7 +12,7 @@ Agent Speak starts from built-in defaults and merges existing system, user, and
 working-directory layers in that order. Later layers can enable
 permission-shaped MCP tools. These files are trusted user-controlled policy,
 but a working-directory file may come from a checked-out project; review
-`agent-speak validate` and its reported source paths before granting persistent
+`agent-speak config validate` and its reported source paths before granting persistent
 MCP-host approval.
 
 Any present unreadable, malformed, or invalid layer aborts startup. Known
@@ -93,11 +93,16 @@ the request returns only `playback_unavailable`; Agent Speak never starts
 replacement audio to disguise a failed stop. The channel is optional and does
 not alter the MCP tool surface.
 
-`serve-http` is a separate MCP transport for trusted desktop integrations. It
-binds only to an ephemeral IPv4 loopback port, rejects every request without
-the exact generated bearer credential, retains the SDK's loopback `Host`
-validation against DNS rebinding, and limits request bodies to 128 KiB. Its
-private descriptor contains the loopback URL and bearer token, is created with
+`serve --http ADDR` is a separate MCP transport for trusted desktop
+integrations. It listens on each address given (repeatable; port `0` picks a
+free one), rejects every request without the exact generated bearer
+credential, and limits request bodies to 128 KiB. `Host` validation against
+DNS rebinding accepts the loopback names plus each specific address it listens
+on. It is off for a wildcard address such as `0.0.0.0`, because that can be
+reached through any interface; the bearer credential, which a rebinding page
+can't know, is still required. Plain HTTP beyond loopback is the deployer's
+choice and is served as is. Its private descriptor contains the URL (loopback
+for a wildcard bind) and bearer token, is created with
 the same no-overwrite/POSIX `0600` rules, and is removed on orderly shutdown.
 The token is never accepted through process arguments and is not written to
 logs or errors.
@@ -134,7 +139,7 @@ unassigned descendant before assignment; this is another reason providers are
 trusted native executables, not sandboxed extensions.
 
 No provider download, data conversion, prompt, license acceptance, or data
-mutation occurs during MCP calls. `validate`, local catalog queries, and runtime
+mutation occurs during MCP calls. `config validate`, local catalog queries, and runtime
 initialization do not mutate provider data; initialization may only materialize
 a provider-declared bounded, reconstructible engine cache. `prepare`, generic
 asset import, and exact removal are separate explicit commands.

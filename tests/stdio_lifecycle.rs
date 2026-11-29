@@ -115,7 +115,7 @@ fn http_sigterm_stops_the_server_and_removes_its_private_descriptor() {
     fs::write(&config, INERT_PROFILE).unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_agent-speak"))
-        .args(["serve-http", "--config"])
+        .args(["serve", "--http", "127.0.0.1:0", "--config"])
         .arg(config)
         .args(["--descriptor-file"])
         .arg(&descriptor)
@@ -167,6 +167,57 @@ fn http_sigterm_stops_the_server_and_removes_its_private_descriptor() {
             let _ = child.kill();
             let _ = child.wait();
             panic!("HTTP server did not stop after SIGTERM");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_alongside_http_ends_both_when_stdin_closes() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("inert.toml");
+    let descriptor = directory.path().join("http.json");
+    fs::write(&config, INERT_PROFILE).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-speak"))
+        .args(["serve", "--stdio", "--http", "127.0.0.1:0", "--config"])
+        .arg(config)
+        .args(["--descriptor-file"])
+        .arg(&descriptor)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let descriptor_deadline = Instant::now() + Duration::from_secs(5);
+    while !descriptor.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "server exited before creating its HTTP descriptor"
+        );
+        assert!(
+            Instant::now() < descriptor_deadline,
+            "server did not create its HTTP descriptor"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    drop(child.stdin.take());
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            assert!(
+                !descriptor.exists(),
+                "HTTP descriptor survived stdin closing"
+            );
+            break;
+        }
+        if Instant::now() >= exit_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("server kept running after stdin closed");
         }
         thread::sleep(Duration::from_millis(10));
     }

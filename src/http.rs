@@ -1,8 +1,9 @@
-//! Authenticated loopback Streamable HTTP transport for desktop-owned MCP use.
+//! Authenticated Streamable HTTP transport for MCP, on one or more addresses.
 
 use std::{
     future::Future,
     io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -62,7 +63,7 @@ pub struct HttpAuthorizationDescriptor {
 #[derive(Clone)]
 struct BearerToken(Arc<str>);
 
-/// A running authenticated MCP listener bound to IPv4 loopback.
+/// Running authenticated MCP listeners that share one bearer token.
 pub struct HttpMcpServer {
     descriptor_path: PathBuf,
     cancellation: CancellationToken,
@@ -70,20 +71,38 @@ pub struct HttpMcpServer {
 }
 
 impl HttpMcpServer {
+    /// Bind every address first, so a taken port fails before anything is
+    /// published, then write the descriptor for the first one.
     pub async fn start(
+        addresses: &[SocketAddr],
         descriptor_path: impl AsRef<Path>,
         server: AgentSpeakServer,
     ) -> io::Result<Self> {
         let descriptor_path = descriptor_path.as_ref().to_owned();
         validate_descriptor_path(&descriptor_path)?;
+        if addresses.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no HTTP address given",
+            ));
+        }
 
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-        let address = listener.local_addr()?;
+        let mut listeners = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            let listener = TcpListener::bind(address).await.map_err(|error| {
+                io::Error::new(error.kind(), format!("can't listen on {address}: {error}"))
+            })?;
+            listeners.push(listener);
+        }
+        let bound: Vec<SocketAddr> = listeners
+            .iter()
+            .map(TcpListener::local_addr)
+            .collect::<io::Result<_>>()?;
         let token = random_token()?;
         let descriptor = HttpMcpDescriptor {
             schema_version: DESCRIPTOR_SCHEMA_VERSION,
             transport: "streamable_http".to_owned(),
-            url: format!("http://{address}{MCP_PATH}"),
+            url: format!("http://{}{MCP_PATH}", connectable(bound[0])),
             authorization: HttpAuthorizationDescriptor {
                 scheme: "Bearer".to_owned(),
                 token: token.clone(),
@@ -91,7 +110,12 @@ impl HttpMcpServer {
         };
 
         let cancellation = CancellationToken::new();
-        let config = StreamableHttpServerConfig::default()
+        let config = StreamableHttpServerConfig::default();
+        let config = match allowed_hosts(&bound) {
+            Some(hosts) => config.with_allowed_hosts(hosts),
+            None => config.disable_allowed_hosts(),
+        };
+        let config = config
             .with_json_response(true)
             .with_max_request_body_bytes(MAXIMUM_REQUEST_BYTES)
             .with_cancellation_token(cancellation.child_token());
@@ -110,14 +134,35 @@ impl HttpMcpServer {
                 ));
 
         write_private_json(&descriptor_path, &descriptor)?;
-        let graceful_cancellation = cancellation.clone();
+        for address in &bound {
+            // Facts only: the protocol of each address, no judgement (design.md §13.1).
+            eprintln!("listening on http://{address}{MCP_PATH} (HTTP)");
+        }
+        let mut servers = tokio::task::JoinSet::new();
+        for listener in listeners {
+            let router = router.clone();
+            let graceful_cancellation = cancellation.clone();
+            servers.spawn(async move {
+                axum::serve(listener, router)
+                    .with_graceful_shutdown(async move {
+                        graceful_cancellation.cancelled_owned().await;
+                    })
+                    .await
+                    .map_err(io::Error::other)
+            });
+        }
+        // The first listener to fail stops the rest; a clean shutdown ends them all.
+        let failure_cancellation = cancellation.clone();
         let task = tokio::spawn(async move {
-            axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    graceful_cancellation.cancelled_owned().await;
-                })
-                .await
-                .map_err(io::Error::other)
+            let mut outcome = Ok(());
+            while let Some(result) = servers.join_next().await {
+                let result = join_result(result);
+                if result.is_err() && outcome.is_ok() {
+                    failure_cancellation.cancel();
+                    outcome = result;
+                }
+            }
+            outcome
         });
 
         Ok(Self {
@@ -159,6 +204,43 @@ impl Drop for HttpMcpServer {
             task.abort();
         }
         let _ = remove_descriptor(&self.descriptor_path);
+    }
+}
+
+/// `Host` values to accept. The SDK's loopback names, plus each specific
+/// address we listen on, so `--http 192.168.1.20:8787` can be reached by that
+/// address. A wildcard bind can be reached through any interface address, so
+/// the check is off (`None`); the bearer token, which a DNS-rebinding page can't
+/// know, is still required on every request.
+fn allowed_hosts(bound: &[SocketAddr]) -> Option<Vec<String>> {
+    let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "::1"].map(String::from).to_vec();
+    for address in bound {
+        let ip = address.ip();
+        if ip.is_unspecified() {
+            return None;
+        }
+        let host = match ip {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => format!("[{v6}]"),
+        };
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Some(hosts)
+}
+
+/// A wildcard bind address can't be dialled everywhere; local clients reach it
+/// through loopback on the same port.
+fn connectable(address: SocketAddr) -> SocketAddr {
+    match address.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), address.port())
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            SocketAddr::new(Ipv6Addr::LOCALHOST.into(), address.port())
+        }
+        _ => address,
     }
 }
 
@@ -285,7 +367,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let descriptor_path = directory.path().join("http.json");
         let agent = inert_server();
-        let http = HttpMcpServer::start(&descriptor_path, agent.clone())
+        let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let http = HttpMcpServer::start(&[loopback], &descriptor_path, agent.clone())
             .await
             .unwrap();
         let descriptor: HttpMcpDescriptor =
@@ -338,6 +421,84 @@ mod tests {
         http.shutdown().await.unwrap();
         assert!(!descriptor_path.exists());
         agent.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn listens_on_every_address_and_shares_one_token() {
+        let directory = tempfile::tempdir().unwrap();
+        let descriptor_path = directory.path().join("http.json");
+        let agent = inert_server();
+        let addresses: Vec<SocketAddr> = vec![
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        ];
+        let http = HttpMcpServer::start(&addresses, &descriptor_path, agent.clone())
+            .await
+            .unwrap();
+        let descriptor: HttpMcpDescriptor =
+            serde_json::from_slice(&std::fs::read(&descriptor_path).unwrap()).unwrap();
+        assert!(descriptor.url.starts_with("http://127.0.0.1:"));
+        http.shutdown().await.unwrap();
+        assert!(!descriptor_path.exists());
+        agent.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_fails_before_the_descriptor_is_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let descriptor_path = directory.path().join("http.json");
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let agent = inert_server();
+        let error = HttpMcpServer::start(
+            &[taken.local_addr().unwrap()],
+            &descriptor_path,
+            agent.clone(),
+        )
+        .await
+        .err()
+        .expect("binding a taken port must fail");
+        assert!(error.to_string().contains("can't listen on"));
+        assert!(!descriptor_path.exists());
+        agent.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn host_check_covers_each_specific_address_and_is_off_for_wildcards() {
+        let address = |text: &str| text.parse::<SocketAddr>().unwrap();
+        assert_eq!(
+            allowed_hosts(&[address("127.0.0.1:0")]).unwrap(),
+            ["localhost", "127.0.0.1", "::1"]
+        );
+        assert_eq!(
+            allowed_hosts(&[
+                address("127.0.0.1:0"),
+                address("192.168.1.20:8787"),
+                address("[fd7a::5]:8787")
+            ])
+            .unwrap(),
+            ["localhost", "127.0.0.1", "::1", "192.168.1.20", "[fd7a::5]"]
+        );
+        assert_eq!(
+            allowed_hosts(&[address("127.0.0.1:0"), address("0.0.0.0:8787")]),
+            None
+        );
+        assert_eq!(allowed_hosts(&[address("[::]:8787")]), None);
+    }
+
+    #[test]
+    fn wildcard_binds_are_published_as_loopback() {
+        assert_eq!(
+            connectable("0.0.0.0:8787".parse().unwrap()).to_string(),
+            "127.0.0.1:8787"
+        );
+        assert_eq!(
+            connectable("[::]:8787".parse().unwrap()).to_string(),
+            "[::1]:8787"
+        );
+        assert_eq!(
+            connectable("192.168.1.20:8787".parse().unwrap()).to_string(),
+            "192.168.1.20:8787"
+        );
     }
 
     #[test]

@@ -136,7 +136,7 @@ disabled. Windows and macOS use their public system TTS APIs; Linux discovers
 
 | Command | Purpose | Example |
 | --- | --- | --- |
-| `devices` | List active output devices and stable IDs | `agent-speak devices` |
+| `device list` | List active output devices and stable IDs | `agent-speak device list` |
 | `voices` | List native Windows/macOS voices | `agent-speak voices` |
 | `serve` | Run MCP with discovered layers or the built-in fallback | `agent-speak serve` |
 
@@ -151,13 +151,13 @@ a typo or diagnostic flag cannot silently bypass discovered configuration:
 | Change the text limit and diagnostics | `agent-speak serve --no-config --maximum-text-characters 500 --log-level info` |
 
 Run `agent-speak serve --help` for the complete built-in configuration option
-list. Use `agent-speak validate --no-config` to validate those exact defaults
+list. Use `agent-speak config validate --no-config` to validate those exact defaults
 without discovery.
 
 `serve` is a stdio MCP process launched by your MCP host; running it directly in
 a terminal appears to wait forever. To get the first sound:
 
-1. Run `agent-speak validate` to check the selected profile. This does not play
+1. Run `agent-speak config validate` to check the selected profile. This does not play
    sound.
 2. Register Agent Speak with an MCP host using one of the commands below.
 3. Restart or reload the host.
@@ -176,7 +176,7 @@ global MCP registration:
 
 ```sh
 agent-speak config create --output "$HOME/.agent-speak.toml"
-agent-speak validate --config "$HOME/.agent-speak.toml"
+agent-speak config validate --config "$HOME/.agent-speak.toml"
 ```
 
 The profile is optional. To deliberately use the built-in defaults with no
@@ -239,17 +239,20 @@ host before trying it.
 
 #### Experimental Streamable HTTP
 
-`serve-http` exposes the same MCP server through authenticated Streamable HTTP
-for desktop integrations and future remote forwarding:
+`serve --http ADDR` exposes the same MCP server through authenticated
+Streamable HTTP for desktop integrations and future remote forwarding:
 
 ```sh
-agent-speak serve-http \
+agent-speak serve \
   --config /absolute/path/to/.agent-speak.toml \
+  --http 127.0.0.1:0 \
   --descriptor-file /absolute/private/agent-speak-http.json
 ```
 
-Agent Speak binds an ephemeral `127.0.0.1` port and creates, rather than
-replaces, the descriptor. It contains a URL ending in `/mcp` and a random
+Port `0` picks a free port. `--http` is repeatable, and it turns stdio off
+unless `--stdio` is also given. Each address is logged on startup with its
+protocol, such as `listening on http://127.0.0.1:49152/mcp (HTTP)`. Agent
+Speak creates, rather than replaces, the descriptor. It contains a URL ending in `/mcp` and a random
 256-bit bearer token:
 
 ```json
@@ -320,14 +323,14 @@ arguments:
 | Command | Purpose | Example |
 | --- | --- | --- |
 | `config create [--output]` | Write an optional complete profile for the current machine | `agent-speak config create` |
-| `validate [--config]` | Check the discovered or explicit profile and report its source | `agent-speak validate` |
-| `serve [--config] [--control-file]` | Run MCP, optionally with a private local-UI control descriptor | `agent-speak serve` |
-| `devices [--format table|toml|json]` | List outputs or print copyable/versioned data | `agent-speak devices --format json` |
+| `config validate [--config]` | Check the discovered or explicit profile and report its source | `agent-speak config validate` |
+| `serve [--config] [--control-file] [--http ADDR]` | Run MCP over stdio, or over HTTP with `--http`, optionally with a private local-UI control descriptor | `agent-speak serve` |
+| `device list [--format table|toml|json]` | List outputs or print copyable/versioned data | `agent-speak device list --format json` |
 | `voices [--format table|json]` | List native Windows/macOS voices for people or integrations | `agent-speak voices --format json` |
 
 `config create` asks for a destination in an interactive terminal and defaults
 to the automatically discovered `./.agent-speak.toml`. It never overwrites an
-existing file. The older `init` spelling remains a compatibility alias. Profile
+existing file. Profile
 parsing is strict: unknown fields and invalid combinations are rejected.
 
 The JSON device and voice inventories are versioned with
@@ -381,7 +384,7 @@ the layer that declared them. Provider options are opaque; relative strings
 inside `provider_options` are passed literally, so use absolute paths when a
 provider option represents a file. Any present but unreadable, malformed, or
 invalid layer fails the command—Agent Speak never falls back to a partial
-policy. `agent-speak validate` prints the loaded sources from lowest to highest
+policy. `agent-speak config validate` prints the loaded sources from lowest to highest
 priority.
 
 An explicit `--config PATH` always loads that one complete file with no
@@ -542,10 +545,10 @@ provider may receive every spoken text. Review [SECURITY.md](SECURITY.md).
 
 ## Troubleshooting
 
-- Run `agent-speak validate` for discovered layers or
-  `agent-speak validate --config <PATH>` for one explicit profile before
+- Run `agent-speak config validate` for discovered layers or
+  `agent-speak config validate --config <PATH>` for one explicit profile before
   registration.
-- Run `agent-speak devices` again if a fixed endpoint is unavailable.
+- Run `agent-speak device list` again if a fixed endpoint is unavailable.
 - On Linux, confirm the selected `utterpipe-*` executable is beside Agent Speak
   or in an absolute `PATH` directory, and confirm `aplay -l` works. PipeWire
   normally needs `pipewire-alsa`; PulseAudio needs its ALSA plugin.

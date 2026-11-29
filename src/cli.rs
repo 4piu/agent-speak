@@ -4,6 +4,7 @@ use std::{
     collections::HashSet,
     fs::OpenOptions,
     io::{self, IsTerminal, Write},
+    net::SocketAddr,
     path::PathBuf,
 };
 
@@ -17,6 +18,7 @@ use crate::config::{
     OutputTargetKind, OutputsConfig, ValidatedConfig, built_in_config, load_config,
     load_discovered_config,
 };
+use crate::net::IpNet;
 use crate::playback::{
     OutputDevice, PlaybackError, SystemVoice, list_output_devices, list_system_voices,
 };
@@ -35,25 +37,23 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Run the MCP server over standard input and output.
-    Serve(ServeArgs),
-    /// Run authenticated Streamable HTTP MCP on an ephemeral loopback port.
-    ServeHttp(ServeHttpArgs),
-    /// Validate a profile; configured providers are executed read-only.
-    Validate(ValidateArgs),
-    /// List output devices without opening an audio stream.
-    Devices(DevicesArgs),
+    /// Run the MCP server: over standard input and output by default, or on
+    /// the network with `--http`.
+    Serve(Box<ServeArgs>),
+    /// List or remove playback devices.
+    Device(DeviceArgs),
     /// List native system voices.
     Voices(VoicesArgs),
     /// Inspect or manage the configured UtterPipe provider.
     Provider(ProviderArgs),
     /// Plan and explicitly install the configured provider assets.
     Prepare(PrepareArgs),
-    /// Manage optional Agent Speak configuration.
+    /// Create or validate Agent Speak configuration.
     Config(ConfigArgs),
-    /// Compatibility alias for `config create`.
-    #[command(hide = true)]
-    Init(InitArgs),
+    /// Manage web UI accounts.
+    Admin(AdminArgs),
+    /// Manage agent access tokens.
+    Token(TokenArgs),
 }
 
 #[derive(Debug, Args)]
@@ -66,7 +66,63 @@ pub struct ConfigArgs {
 pub enum ConfigCommand {
     /// Write an optional complete profile for the current system.
     Create(InitArgs),
+    /// Validate a profile; configured providers are executed read-only.
+    Validate(ValidateArgs),
 }
+
+#[derive(Debug, Args)]
+pub struct DeviceArgs {
+    #[command(subcommand)]
+    pub command: DeviceCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeviceCommand {
+    /// List playback devices without opening an audio stream.
+    List(DevicesArgs),
+    /// Remove a browser device (it can no longer listen).
+    Remove(NameArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AdminArgs {
+    #[command(subcommand)]
+    pub command: AdminCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AdminCommand {
+    /// Create a web UI account; the password is read from the terminal.
+    Create(NameArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct TokenArgs {
+    #[command(subcommand)]
+    pub command: TokenCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TokenCommand {
+    /// Create an agent token; it is shown once.
+    Create(NameArgs),
+    /// List agent tokens (names and last use, never the secret).
+    List,
+    /// Revoke an agent token.
+    Revoke(NameArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct NameArgs {
+    /// Name of the account, token or device.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+}
+
+/// A command that is defined but arrives with a later piece of the server.
+#[derive(Debug, Error)]
+#[error("`agent-speak {0}` isn't available yet; it arrives with the web server")]
+pub struct NotYetAvailable(pub &'static str);
 
 #[derive(Debug, Args)]
 pub struct ServeArgs {
@@ -117,9 +173,101 @@ pub struct ServeArgs {
     /// Set stderr diagnostic verbosity in the built-in configuration.
     #[arg(long, value_enum, value_name = "LEVEL", requires = "no_config")]
     pub log_level: Option<LogLevel>,
+
+    /// Serve MCP over HTTP on this address, such as `127.0.0.1:8787` (port 0
+    /// picks a free one). Repeatable. Turns off stdio unless `--stdio` is given.
+    #[arg(long = "http", value_name = "ADDR", requires = "descriptor_file")]
+    pub http: Vec<SocketAddr>,
+
+    /// Also serve MCP over standard input and output when `--http` is given.
+    #[arg(long, conflicts_with = "no_stdio")]
+    pub stdio: bool,
+
+    /// Don't serve MCP over standard input and output.
+    #[arg(long)]
+    pub no_stdio: bool,
+
+    /// Write the private endpoint and bearer token descriptor for `--http` here.
+    #[arg(long, value_name = "ABSOLUTE_PATH", requires = "http")]
+    pub descriptor_file: Option<PathBuf>,
+
+    /// Serve the web UI and browser devices.
+    #[arg(long)]
+    pub web: bool,
+
+    /// Keep accounts, tokens and devices in this directory.
+    #[arg(long, value_name = "DIR", requires = "web")]
+    pub data_dir: Option<PathBuf>,
+
+    /// A name browsers use to reach the server, such as
+    /// `https://speak.example.net`. Repeatable.
+    #[arg(long = "public-name", value_name = "NAME", requires = "web")]
+    pub public_names: Vec<String>,
+
+    /// Trust forwarded headers from this proxy address or CIDR block, in
+    /// addition to loopback. Repeatable.
+    #[arg(long = "trusted-proxy", value_name = "ADDR|CIDR", requires = "web")]
+    pub trusted_proxies: Vec<IpNet>,
+
+    /// Serve HTTPS with this certificate chain (PEM).
+    #[arg(long, value_name = "PATH", requires_all = ["tls_key", "web"], conflicts_with = "acme")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// Private key for `--tls-cert` (PEM).
+    #[arg(long, value_name = "PATH", requires = "tls_cert")]
+    pub tls_key: Option<PathBuf>,
+
+    /// Obtain a certificate for this domain with ACME.
+    #[arg(long, value_name = "DOMAIN", requires = "web")]
+    pub acme: Option<String>,
+
+    /// Contact address for the ACME account.
+    #[arg(long, value_name = "EMAIL", requires = "acme")]
+    pub acme_email: Option<String>,
 }
 
+/// What `serve` will run, after the flag rules are applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServePlan {
+    pub stdio: bool,
+    pub http: Vec<SocketAddr>,
+    pub descriptor_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ServeError {
+    #[error("nothing to serve: `--no-stdio` needs `--http ADDR`")]
+    NothingToServe,
+    #[error(transparent)]
+    NotYetAvailable(#[from] NotYetAvailableFlag),
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("`{0}` isn't available yet; it arrives with the web server")]
+pub struct NotYetAvailableFlag(pub &'static str);
+
 impl ServeArgs {
+    /// Apply the transport rules: stdio is on unless `--http` is given;
+    /// `--stdio` adds it back and `--no-stdio` turns it off.
+    pub fn plan(&self) -> Result<ServePlan, ServeError> {
+        if self.web {
+            return Err(NotYetAvailableFlag("--web").into());
+        }
+        let stdio = if self.http.is_empty() {
+            !self.no_stdio
+        } else {
+            self.stdio
+        };
+        if !stdio && self.http.is_empty() {
+            return Err(ServeError::NothingToServe);
+        }
+        Ok(ServePlan {
+            stdio,
+            http: self.http.clone(),
+            descriptor_file: self.descriptor_file.clone(),
+        })
+    }
+
     /// Load an explicit file, built-in defaults, or discovered layers.
     pub fn startup_config(&self) -> Result<ValidatedConfig, ConfigError> {
         self.startup_config_with(load_discovered_config)
@@ -147,38 +295,6 @@ impl ServeArgs {
             default_gain: self.default_gain,
             maximum_text_characters: self.maximum_text_characters,
             log_level: self.log_level,
-        }
-    }
-}
-
-#[derive(Debug, Args)]
-pub struct ServeHttpArgs {
-    /// Use this complete TOML policy instead of configuration discovery.
-    #[arg(long, value_name = "PATH", conflicts_with = "no_config")]
-    pub config: Option<PathBuf>,
-
-    /// Ignore all config files and use the built-in default configuration.
-    #[arg(long)]
-    pub no_config: bool,
-
-    /// Write the private endpoint and bearer token descriptor here.
-    #[arg(long, value_name = "ABSOLUTE_PATH")]
-    pub descriptor_file: PathBuf,
-
-    /// Write a private descriptor for the optional local UI control channel.
-    #[arg(long, value_name = "ABSOLUTE_PATH")]
-    pub control_file: Option<PathBuf>,
-}
-
-impl ServeHttpArgs {
-    pub fn startup_config(&self) -> Result<ValidatedConfig, ConfigError> {
-        match &self.config {
-            Some(path) => load_config(path),
-            None if self.no_config => built_in_config(BuiltInConfigOverrides::default()),
-            None => match load_discovered_config()? {
-                Some(config) => Ok(config),
-                None => built_in_config(BuiltInConfigOverrides::default()),
-            },
         }
     }
 }
@@ -836,39 +952,176 @@ mod tests {
         );
     }
 
+    fn plan(args: &[&str]) -> Result<ServePlan, String> {
+        let mut argv = vec!["agent-speak", "serve"];
+        argv.extend_from_slice(args);
+        let cli = Cli::try_parse_from(argv).map_err(|error| error.to_string())?;
+        let Command::Serve(args) = cli.command else {
+            panic!("serve command expected");
+        };
+        args.plan().map_err(|error| error.to_string())
+    }
+
     #[test]
-    fn serve_http_requires_a_descriptor_and_has_explicit_config_selection() {
-        assert!(Cli::try_parse_from(["agent-speak", "serve-http"]).is_err());
-        let cli = Cli::try_parse_from([
-            "agent-speak",
-            "serve-http",
-            "--no-config",
+    fn serve_alone_is_stdio_only() {
+        let plan = plan(&[]).unwrap();
+        assert!(plan.stdio);
+        assert!(plan.http.is_empty());
+    }
+
+    #[test]
+    fn http_turns_stdio_off_unless_stdio_is_asked_for() {
+        let http = [
+            "--http",
+            "127.0.0.1:0",
             "--descriptor-file",
             "/private/http.json",
-            "--control-file",
-            "/private/control.json",
-        ])
-        .unwrap();
-        let Command::ServeHttp(args) = cli.command else {
-            panic!("serve-http command expected");
-        };
-        assert!(args.no_config);
-        assert_eq!(args.descriptor_file, PathBuf::from("/private/http.json"));
+        ];
+        let only = plan(&http).unwrap();
+        assert!(!only.stdio);
         assert_eq!(
-            args.control_file,
-            Some(PathBuf::from("/private/control.json"))
+            only.http,
+            vec!["127.0.0.1:0".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(
+            only.descriptor_file,
+            Some(PathBuf::from("/private/http.json"))
+        );
+
+        let mut both = http.to_vec();
+        both.push("--stdio");
+        assert!(plan(&both).unwrap().stdio);
+
+        let mut repeated = http.to_vec();
+        repeated.extend(["--http", "[::1]:8787"]);
+        assert_eq!(plan(&repeated).unwrap().http.len(), 2);
+    }
+
+    #[test]
+    fn transport_flag_combinations_that_make_no_sense_are_refused() {
+        assert!(
+            plan(&["--no-stdio"])
+                .unwrap_err()
+                .contains("nothing to serve")
+        );
+        assert!(plan(&["--stdio", "--no-stdio"]).is_err());
+        assert!(
+            plan(&["--http", "127.0.0.1:0"]).is_err(),
+            "HTTP needs a descriptor for its token"
+        );
+        assert!(plan(&["--descriptor-file", "/private/http.json"]).is_err());
+        assert!(
+            plan(&["--http", "localhost:8787", "--descriptor-file", "/p"]).is_err(),
+            "ADDR is an IP and port"
+        );
+    }
+
+    #[test]
+    fn web_flags_parse_but_the_web_server_is_not_available_yet() {
+        let error = plan(&[
+            "--web",
+            "--data-dir",
+            "/var/lib/agent-speak",
+            "--public-name",
+            "https://speak.example.net",
+            "--trusted-proxy",
+            "10.0.9.0/24",
+            "--trusted-proxy",
+            "192.168.1.5",
+        ])
+        .unwrap_err();
+        assert!(error.contains("--web"), "{error}");
+        assert!(
+            plan(&["--web", "--tls-cert", "/c.pem", "--tls-key", "/k.pem"])
+                .unwrap_err()
+                .contains("--web")
         );
         assert!(
-            Cli::try_parse_from([
-                "agent-speak",
-                "serve-http",
-                "--no-config",
-                "--config",
-                "profile.toml",
-                "--descriptor-file",
-                "/private/http.json",
+            plan(&[
+                "--web",
+                "--acme",
+                "speak.example.net",
+                "--acme-email",
+                "me@example.net"
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn web_only_flags_need_web_and_tls_flags_come_in_pairs() {
+        assert!(plan(&["--data-dir", "/d"]).unwrap_err().contains("--web"));
+        assert!(
+            plan(&["--trusted-proxy", "10.0.9.0/24"])
+                .unwrap_err()
+                .contains("--web")
+        );
+        assert!(
+            plan(&["--web", "--tls-cert", "/c.pem"])
+                .unwrap_err()
+                .contains("--tls-key")
+        );
+        assert!(
+            plan(&["--web", "--tls-key", "/k.pem"])
+                .unwrap_err()
+                .contains("--tls-cert")
+        );
+        assert!(
+            plan(&["--web", "--acme-email", "me@example.net"])
+                .unwrap_err()
+                .contains("--acme")
+        );
+        assert!(
+            plan(&[
+                "--web",
+                "--acme",
+                "a.example",
+                "--tls-cert",
+                "/c.pem",
+                "--tls-key",
+                "/k.pem"
+            ])
+            .is_err(),
+            "ACME and a fixed certificate exclude each other"
+        );
+    }
+
+    #[test]
+    fn trusted_proxy_values_are_checked_at_parse_time() {
+        let error = plan(&["--web", "--trusted-proxy", "10.0.9.7/24"]).unwrap_err();
+        assert!(error.contains("host bits"), "{error}");
+        assert!(
+            plan(&["--web", "--trusted-proxy", "proxy.local"])
+                .unwrap_err()
+                .contains("isn't an IP address")
+        );
+    }
+
+    #[test]
+    fn serve_http_and_init_are_gone() {
+        assert!(Cli::try_parse_from(["agent-speak", "serve-http"]).is_err());
+        assert!(Cli::try_parse_from(["agent-speak", "init"]).is_err());
+        assert!(Cli::try_parse_from(["agent-speak", "validate"]).is_err());
+        assert!(Cli::try_parse_from(["agent-speak", "devices"]).is_err());
+    }
+
+    #[test]
+    fn admin_token_and_device_subcommands_parse() {
+        for argv in [
+            &["admin", "create", "me"][..],
+            &["token", "create", "laptop-claude"],
+            &["token", "list"],
+            &["token", "revoke", "laptop-claude"],
+            &["device", "list"],
+            &["device", "remove", "kitchen-tablet"],
+        ] {
+            let mut full = vec!["agent-speak"];
+            full.extend_from_slice(argv);
+            assert!(Cli::try_parse_from(full).is_ok(), "rejected {argv:?}");
+        }
+        assert!(
+            Cli::try_parse_from(["agent-speak", "token", "create"]).is_err(),
+            "a token needs a name"
         );
     }
 
@@ -955,14 +1208,22 @@ mod tests {
 
     #[test]
     fn validate_accepts_discovery_or_an_explicit_config() {
-        assert!(Cli::try_parse_from(["agent-speak", "validate"]).is_ok());
-        assert!(Cli::try_parse_from(["agent-speak", "validate", "--no-config"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-speak", "config", "validate"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-speak", "config", "validate", "--no-config"]).is_ok());
         assert!(
-            Cli::try_parse_from(["agent-speak", "validate", "--config", "profile.toml"]).is_ok()
+            Cli::try_parse_from([
+                "agent-speak",
+                "config",
+                "validate",
+                "--config",
+                "profile.toml"
+            ])
+            .is_ok()
         );
         assert!(
             Cli::try_parse_from([
                 "agent-speak",
+                "config",
                 "validate",
                 "--no-config",
                 "--config",
@@ -974,9 +1235,9 @@ mod tests {
 
     #[test]
     fn device_and_voice_commands_accept_structured_inventory_formats() {
-        assert!(Cli::try_parse_from(["agent-speak", "devices"]).is_ok());
-        assert!(Cli::try_parse_from(["agent-speak", "devices", "--format", "toml"]).is_ok());
-        assert!(Cli::try_parse_from(["agent-speak", "devices", "--format", "json"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-speak", "device", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-speak", "device", "list", "--format", "toml"]).is_ok());
+        assert!(Cli::try_parse_from(["agent-speak", "device", "list", "--format", "json"]).is_ok());
         assert!(Cli::try_parse_from(["agent-speak", "voices", "--format", "json"]).is_ok());
         assert!(Cli::try_parse_from(["agent-speak", "voices", "--format", "toml"]).is_err());
     }
@@ -1058,7 +1319,9 @@ mod tests {
         let Command::Config(config) = cli.command else {
             panic!("config command expected");
         };
-        let ConfigCommand::Create(args) = config.command;
+        let ConfigCommand::Create(args) = config.command else {
+            panic!("config create expected");
+        };
         assert_eq!(args.output, None);
 
         let cli = Cli::try_parse_from([
@@ -1072,13 +1335,8 @@ mod tests {
         let Command::Config(config) = cli.command else {
             panic!("config command expected");
         };
-        let ConfigCommand::Create(args) = config.command;
-        assert_eq!(args.output, Some(PathBuf::from("private-profile.toml")));
-
-        let cli = Cli::try_parse_from(["agent-speak", "init", "--output", "private-profile.toml"])
-            .unwrap();
-        let Command::Init(args) = cli.command else {
-            panic!("init command expected");
+        let ConfigCommand::Create(args) = config.command else {
+            panic!("config create expected");
         };
         assert_eq!(args.output, Some(PathBuf::from("private-profile.toml")));
     }

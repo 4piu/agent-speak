@@ -33,7 +33,7 @@ sudo udevadm settle
 ```
 
 Adjust `101000` for the container's actual UID map. Inside the container,
-`aplay -l`, `agent-speak devices`, and `wpctl status` should then show the
+`aplay -l`, `agent-speak device list`, and `wpctl status` should then show the
 expected card and sink.
 
 Passing through an audio device weakens container isolation. Review the host's

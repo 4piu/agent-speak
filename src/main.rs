@@ -1,7 +1,10 @@
 use std::{error::Error, io};
 
 use agent_speak::{
-    cli::{Cli, Command, ConfigCommand},
+    cli::{
+        AdminCommand, Cli, Command, ConfigCommand, DeviceCommand, NotYetAvailable, ServePlan,
+        TokenCommand,
+    },
     config::{LogLevel, TtsProvider, ValidatedConfig},
     mcp::{AgentSpeakServer, preflight_config_media},
 };
@@ -9,55 +12,44 @@ use clap::Parser;
 use rmcp::{ServiceExt, transport::stdio};
 use tracing::level_filters::LevelFilter;
 
-fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+fn main() -> std::process::ExitCode {
     #[cfg(target_os = "macos")]
-    {
-        agent_speak::macos_runtime::run(application_main)
-    }
+    let result = agent_speak::macos_runtime::run(application_main);
     #[cfg(not(target_os = "macos"))]
-    {
-        application_main()
+    let result = application_main();
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            // The message, not the Rust debug form of the error value.
+            eprintln!("error: {error}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }
 
 #[tokio::main]
 async fn application_main() -> Result<(), Box<dyn Error + Send + Sync>> {
     match Cli::parse().command {
-        Command::Validate(args) => {
-            let config = args.validated_config()?;
-            println!("configuration source: {}", config.origin());
-            preflight_config_media(config.profile())?;
-            #[cfg(target_os = "linux")]
-            if config.profile().tts.enabled
-                && matches!(config.profile().tts.provider, TtsProvider::System(_))
-            {
-                return Err("Linux system TTS is no longer built into Agent Speak; configure the utterpipe-espeak-ng provider".into());
+        Command::Config(args) => match args.command {
+            ConfigCommand::Create(args) => create_profile(args),
+            ConfigCommand::Validate(args) => validate(args),
+        },
+        Command::Device(args) => match args.command {
+            DeviceCommand::List(args) => {
+                print!("{}", args.render()?);
+                Ok(())
             }
-            if matches!(config.profile().tts.provider, TtsProvider::Utterpipe(_)) {
-                let provider = agent_speak::provider::validate_provider(&config)?;
-                let status = provider
-                    .get("status")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("invalid");
-                if status != "ready" {
-                    return Err(format!(
-                        "configured provider validation status is {status}: {}",
-                        agent_speak::provider::render_json(&provider)
-                    )
-                    .into());
-                }
-            }
-            println!(
-                "valid Agent Speak profile: {} ({} tools)",
-                config.profile().profile_name,
-                config.capabilities().tools.len()
-            );
-            Ok(())
-        }
-        Command::Devices(args) => {
-            print!("{}", args.render()?);
-            Ok(())
-        }
+            DeviceCommand::Remove(_) => Err(NotYetAvailable("device remove").into()),
+        },
+        Command::Admin(args) => match args.command {
+            AdminCommand::Create(_) => Err(NotYetAvailable("admin create").into()),
+        },
+        Command::Token(args) => Err(NotYetAvailable(match args.command {
+            TokenCommand::Create(_) => "token create",
+            TokenCommand::List => "token list",
+            TokenCommand::Revoke(_) => "token revoke",
+        })
+        .into()),
         Command::Voices(args) => {
             print!("{}", args.render()?);
             Ok(())
@@ -70,74 +62,61 @@ async fn application_main() -> Result<(), Box<dyn Error + Send + Sync>> {
             print!("{}", args.render()?);
             Ok(())
         }
-        Command::Config(args) => match args.command {
-            ConfigCommand::Create(args) => create_profile(args),
-        },
-        Command::Init(args) => {
-            eprintln!("note: `init` is a compatibility alias; use `agent-speak config create`");
-            create_profile(args)
-        }
         Command::Serve(args) => {
+            let plan = args.plan()?;
             let control_file = args.control_file.clone();
-            serve(args.startup_config()?, control_file).await
-        }
-        Command::ServeHttp(args) => {
-            let descriptor_file = args.descriptor_file.clone();
-            let control_file = args.control_file.clone();
-            serve_http(args.startup_config()?, descriptor_file, control_file).await
+            serve(args.startup_config()?, plan, control_file).await
         }
     }
+}
+
+fn validate(args: agent_speak::cli::ValidateArgs) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let config = args.validated_config()?;
+    println!("configuration source: {}", config.origin());
+    preflight_config_media(config.profile())?;
+    #[cfg(target_os = "linux")]
+    if config.profile().tts.enabled
+        && matches!(config.profile().tts.provider, TtsProvider::System(_))
+    {
+        return Err("Linux system TTS is no longer built into Agent Speak; configure the utterpipe-espeak-ng provider".into());
+    }
+    if matches!(config.profile().tts.provider, TtsProvider::Utterpipe(_)) {
+        let provider = agent_speak::provider::validate_provider(&config)?;
+        let status = provider
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("invalid");
+        if status != "ready" {
+            return Err(format!(
+                "configured provider validation status is {status}: {}",
+                agent_speak::provider::render_json(&provider)
+            )
+            .into());
+        }
+    }
+    println!(
+        "valid Agent Speak profile: {} ({} tools)",
+        config.profile().profile_name,
+        config.capabilities().tools.len()
+    );
+    Ok(())
 }
 
 fn create_profile(args: agent_speak::cli::InitArgs) -> Result<(), Box<dyn Error + Send + Sync>> {
     let path = args.generate()?;
     println!("created optional Agent Speak profile: {}", path.display());
-    println!("next: agent-speak validate --config {}", path.display());
+    println!(
+        "next: agent-speak config validate --config {}",
+        path.display()
+    );
     Ok(())
 }
 
+/// Run MCP over stdio, HTTP, or both. With stdio, the server ends when its
+/// input closes; with HTTP only, on an interrupt or terminate signal.
 async fn serve(
     config: ValidatedConfig,
-    control_file: Option<std::path::PathBuf>,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    initialize_diagnostics(config.profile().logging.level)?;
-    tracing::info!(configuration_source = %config.origin(), "Agent Speak configuration selected");
-    let server = AgentSpeakServer::new(config)?;
-    let control = match control_file {
-        Some(path) => {
-            tracing::info!(descriptor = %path.display(), "starting local UI control channel");
-            Some(agent_speak::control::ControlServer::start(path, server.playback_handle()).await?)
-        }
-        None => None,
-    };
-    tracing::info!(tools = ?server.registered_tool_names(), "Agent Speak MCP server starting");
-
-    let running = match server.clone().serve(stdio()).await {
-        Ok(running) => running,
-        Err(error) => {
-            if let Some(control) = control {
-                let _ = control.shutdown().await;
-            }
-            let _ = server.shutdown().await;
-            return Err(error.into());
-        }
-    };
-    let service_result = running.waiting().await;
-    let control_result = match control {
-        Some(control) => control.shutdown().await,
-        None => Ok(()),
-    };
-    let shutdown_result = server.shutdown().await;
-
-    service_result?;
-    control_result?;
-    shutdown_result?;
-    Ok(())
-}
-
-async fn serve_http(
-    config: ValidatedConfig,
-    descriptor_file: std::path::PathBuf,
+    plan: ServePlan,
     control_file: Option<std::path::PathBuf>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     initialize_diagnostics(config.profile().logging.level)?;
@@ -154,30 +133,73 @@ async fn serve_http(
         }
         None => None,
     };
-    tracing::info!(tools = ?server.registered_tool_names(), "Agent Speak Streamable HTTP MCP server starting");
+    tracing::info!(tools = ?server.registered_tool_names(), stdio = plan.stdio, http = plan.http.len(), "Agent Speak MCP server starting");
 
-    let http = match agent_speak::http::HttpMcpServer::start(&descriptor_file, server.clone()).await
-    {
-        Ok(http) => http,
-        Err(error) => {
-            if let Some(control) = control {
-                let _ = control.shutdown().await;
-            }
-            let _ = server.shutdown().await;
-            return Err(error.into());
-        }
-    };
-    let service_result = http.run_until(shutdown.wait()).await;
+    let result = run_transports(&server, &plan, shutdown).await;
     let control_result = match control {
         Some(control) => control.shutdown().await,
         None => Ok(()),
     };
     let shutdown_result = server.shutdown().await;
 
-    service_result?;
+    result?;
     control_result?;
     shutdown_result?;
     Ok(())
+}
+
+async fn run_transports(
+    server: &AgentSpeakServer,
+    plan: &ServePlan,
+    shutdown: ShutdownSignal,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let http = match (&plan.descriptor_file, plan.http.is_empty()) {
+        (Some(descriptor), false) => Some(
+            agent_speak::http::HttpMcpServer::start(&plan.http, descriptor, server.clone()).await?,
+        ),
+        _ => None,
+    };
+    if !plan.stdio {
+        let http = http.expect("the serve plan has HTTP when stdio is off");
+        return Ok(http.run_until(shutdown.wait()).await?);
+    }
+
+    let running = server.clone().serve(stdio()).await?;
+    match http {
+        None => {
+            running.waiting().await?;
+            Ok(())
+        }
+        Some(http) => {
+            // Whichever ends first ends both: stdin closing, a signal, or a
+            // listener failure.
+            let (stop_http, stopped) = tokio::sync::oneshot::channel::<()>();
+            let http_task = http.run_until(async move {
+                tokio::select! {
+                    signal = shutdown.wait() => signal,
+                    _ = stopped => Ok(()),
+                }
+            });
+            tokio::pin!(http_task);
+            let cancel = running.cancellation_token();
+            let stdio_task = running.waiting();
+            tokio::pin!(stdio_task);
+            tokio::select! {
+                stdio_result = &mut stdio_task => {
+                    let _ = stop_http.send(());
+                    let http_result = (&mut http_task).await;
+                    stdio_result?;
+                    http_result?;
+                }
+                http_result = &mut http_task => {
+                    cancel.cancel();
+                    let _ = (&mut stdio_task).await;
+                    http_result?;
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 #[cfg(unix)]
