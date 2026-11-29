@@ -12,3 +12,4 @@ pub mod net;
 pub mod playback;
 mod private_file;
 pub mod provider;
+pub mod store;

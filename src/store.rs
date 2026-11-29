@@ -1,0 +1,1116 @@
+//! The server's data directory and SQLite store.
+//!
+//! Holds identities and credentials: users, workspaces, agent tokens,
+//! devices and their tags, sign-in sessions, setup codes, and an append-only
+//! audit log (design.md §9, §11; security-model.md §6, §9, §11). Settings
+//! edited in the web UI live in a separate TOML layer, not here.
+//!
+//! Secrets are never stored: only their SHA-256. All access to owned rows goes
+//! through [`UserScope`] and [`WorkspaceScope`], so filtering by owner happens
+//! in this one layer rather than in each handler.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+const DATABASE_FILE: &str = "agent-speak.db";
+
+/// Prefixes make leaked secrets greppable and matchable by secret scanners
+/// (security-model.md §6).
+pub const AGENT_TOKEN_PREFIX: &str = "ask_agent_";
+pub const DEVICE_CREDENTIAL_PREFIX: &str = "ask_device_";
+pub const SESSION_PREFIX: &str = "ask_session_";
+
+/// The workspace every user has; phase 1 has only this one.
+pub const DEFAULT_WORKSPACE: &str = "default";
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("data directory {path}: {message}")]
+    DataDirectory { path: PathBuf, message: String },
+    #[error("data directory: {0}")]
+    Io(#[from] io::Error),
+    #[error("database: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error(
+        "the database was written by a newer Agent Speak (schema {found}, this build knows {known})"
+    )]
+    NewerSchema { found: i64, known: i64 },
+    #[error("{0} not found")]
+    NotFound(String),
+    #[error("{0} already exists")]
+    AlreadyExists(String),
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// The platform's per-user data location, like the providers' directories:
+/// `$XDG_DATA_HOME/agent-speak/server`, `~/Library/Application Support/Agent
+/// Speak/server`, or `%LOCALAPPDATA%\Agent Speak\server`.
+pub fn default_data_dir() -> Result<PathBuf> {
+    let missing = |name: &str| StoreError::DataDirectory {
+        path: PathBuf::new(),
+        message: format!("{name} is not set; pass --data-dir"),
+    };
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| missing("LOCALAPPDATA"))?;
+        Ok(PathBuf::from(base).join("Agent Speak").join("server"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or_else(|| missing("HOME"))?;
+        Ok(PathBuf::from(home).join("Library/Application Support/Agent Speak/server"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let data = match std::env::var_os("XDG_DATA_HOME") {
+            Some(data) => PathBuf::from(data),
+            None => PathBuf::from(std::env::var_os("HOME").ok_or_else(|| missing("HOME"))?)
+                .join(".local/share"),
+        };
+        Ok(data.join("agent-speak").join("server"))
+    }
+}
+
+/// Create the data directory if it's missing, then check it fails closed:
+/// a real directory (not a symlink), owned by this user, with no group or
+/// other access, and every file in it private too. An existing directory with
+/// loose permissions is refused, not silently fixed.
+pub fn prepare_data_dir(path: &Path) -> Result<PathBuf> {
+    let refuse = |message: String| StoreError::DataDirectory {
+        path: path.to_owned(),
+        message,
+    };
+    if !path.is_absolute() {
+        return Err(refuse("must be an absolute path".into()));
+    }
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            create_private_dir(path)?;
+        }
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Err(refuse("is a symbolic link; use the real directory".into()));
+    }
+    if !metadata.is_dir() {
+        return Err(refuse("is not a directory".into()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no preconditions and can't fail.
+        let me = unsafe { libc::geteuid() };
+        if metadata.uid() != me {
+            return Err(refuse(format!(
+                "is owned by uid {}, not this user (uid {me})",
+                metadata.uid()
+            )));
+        }
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(refuse(format!(
+                "has mode {mode:03o}; run `chmod 700` on it"
+            )));
+        }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_symlink() {
+                return Err(refuse(format!(
+                    "contains a symbolic link: {}",
+                    entry.file_name().to_string_lossy()
+                )));
+            }
+            let mode = metadata.permissions().mode() & 0o777;
+            if metadata.uid() != me || mode & 0o077 != 0 {
+                return Err(refuse(format!(
+                    "{} isn't private (mode {mode:03o}); run `chmod 600` on it",
+                    entry.file_name().to_string_lossy()
+                )));
+            }
+        }
+    }
+    Ok(path.to_owned())
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
+}
+
+/// Create the database file before SQLite does, so it starts out `0600`.
+/// SQLite gives its `-wal` and `-shm` files the database file's mode.
+fn create_private_file(path: &Path) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Each step brings the schema from version `index` to `index + 1`. Steps are
+/// only ever appended; a released step never changes.
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE users (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    password_hash TEXT,
+    is_admin      INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+    created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE workspaces (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (user_id, name),
+    UNIQUE (id, user_id)
+);
+
+-- The device names and tags a workspace's agents may use. No rows means all
+-- of the user's devices (design.md §11).
+CREATE TABLE workspace_selectors (
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL CHECK (kind IN ('device', 'tag')),
+    value        TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, kind, value)
+);
+
+-- A token belongs to one workspace; the composite key keeps its user and
+-- workspace consistent.
+CREATE TABLE agent_tokens (
+    id             INTEGER PRIMARY KEY,
+    user_id        INTEGER NOT NULL,
+    workspace_id   INTEGER NOT NULL,
+    name           TEXT NOT NULL,
+    secret_hash    BLOB NOT NULL UNIQUE,
+    created_at     INTEGER NOT NULL,
+    last_used_at   INTEGER,
+    last_used_from TEXT,
+    revoked_at     INTEGER,
+    FOREIGN KEY (workspace_id, user_id) REFERENCES workspaces(id, user_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX agent_tokens_live_name ON agent_tokens (workspace_id, name) WHERE revoked_at IS NULL;
+
+-- Browser devices belong to a user and hold a listen-only credential. Server
+-- outputs belong to the installation, are assigned to a user, and are known
+-- by a stable hardware ID (design.md §5.1, §11).
+CREATE TABLE devices (
+    id              INTEGER PRIMARY KEY,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind            TEXT NOT NULL CHECK (kind IN ('browser', 'server')),
+    name            TEXT NOT NULL,
+    credential_hash BLOB UNIQUE,
+    hardware_id     TEXT UNIQUE,
+    enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    hidden          INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+    created_at      INTEGER NOT NULL,
+    last_seen_at    INTEGER,
+    UNIQUE (user_id, name),
+    CHECK ((kind = 'browser' AND credential_hash IS NOT NULL AND hardware_id IS NULL)
+        OR (kind = 'server' AND hardware_id IS NOT NULL AND credential_hash IS NULL))
+);
+
+CREATE TABLE device_tags (
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    tag       TEXT NOT NULL,
+    PRIMARY KEY (device_id, tag)
+);
+
+CREATE TABLE sessions (
+    id_hash      BLOB PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at   INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL
+);
+
+CREATE TABLE setup_codes (
+    code_hash  BLOB PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at    INTEGER
+);
+
+-- Append-only: no foreign keys, so entries outlive what they describe.
+CREATE TABLE audit_log (
+    id           INTEGER PRIMARY KEY,
+    at           INTEGER NOT NULL,
+    user_id      INTEGER,
+    workspace_id INTEGER,
+    actor        TEXT NOT NULL,
+    action       TEXT NOT NULL,
+    detail       TEXT NOT NULL DEFAULT ''
+);
+CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+"#];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UserId(i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WorkspaceId(i64);
+
+/// Who a request comes from, once a credential has been checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentIdentity {
+    pub user: UserId,
+    pub workspace: WorkspaceId,
+    pub token_id: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct User {
+    pub id: UserId,
+    pub name: String,
+    pub is_admin: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentToken {
+    pub name: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+    pub last_used_from: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceKind {
+    Browser,
+    Server,
+}
+
+impl DeviceKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            DeviceKind::Browser => "browser",
+            DeviceKind::Server => "server",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: i64,
+    pub kind: DeviceKind,
+    pub name: String,
+    pub hardware_id: Option<String>,
+    pub enabled: bool,
+    pub hidden: bool,
+    pub tags: Vec<String>,
+    pub last_seen_at: Option<i64>,
+}
+
+/// A secret as handed to its holder exactly once. Never logged: `Debug` hides it.
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Secret(<redacted>)")
+    }
+}
+
+fn new_secret(prefix: &str) -> io::Result<Secret> {
+    Ok(Secret(format!(
+        "{prefix}{}",
+        crate::private_file::random_token()?
+    )))
+}
+
+fn hash(secret: &str) -> Vec<u8> {
+    Sha256::digest(secret.as_bytes()).to_vec()
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// The database. Calls are blocking; async callers run them on a blocking
+/// thread. One connection, guarded by a mutex: the load is a handful of
+/// writes per minute.
+pub struct Store {
+    connection: Mutex<Connection>,
+}
+
+impl Store {
+    /// Open the store in a checked data directory, creating the database and
+    /// running any pending migrations.
+    pub fn open(data_dir: &Path) -> Result<Self> {
+        let data_dir = prepare_data_dir(data_dir)?;
+        let path = data_dir.join(DATABASE_FILE);
+        create_private_file(&path)?;
+        let connection = Connection::open(&path)?;
+        Self::with_connection(connection)
+    }
+
+    /// An in-memory store, for tests.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::with_connection(Connection::open_in_memory()?)
+    }
+
+    fn with_connection(mut connection: Connection) -> Result<Self> {
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&mut connection)?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock can't leave SQLite half-written:
+        // every multi-statement change runs in a transaction.
+        self.connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Create a user and its `default` workspace together.
+    pub fn create_user(
+        &self,
+        name: &str,
+        password_hash: Option<&str>,
+        is_admin: bool,
+    ) -> Result<User> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let at = now();
+        let inserted = transaction.execute(
+            "INSERT INTO users (name, password_hash, is_admin, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![name, password_hash, is_admin, at],
+        );
+        if let Err(error) = inserted {
+            return Err(unique_violation(error, || format!("user `{name}`")));
+        }
+        let user = UserId(transaction.last_insert_rowid());
+        transaction.execute(
+            "INSERT INTO workspaces (user_id, name, created_at) VALUES (?1, ?2, ?3)",
+            params![user.0, DEFAULT_WORKSPACE, at],
+        )?;
+        append_audit(&transaction, Some(user), None, "cli", "user.create", name)?;
+        transaction.commit()?;
+        Ok(User {
+            id: user,
+            name: name.to_owned(),
+            is_admin,
+        })
+    }
+
+    pub fn user_by_name(&self, name: &str) -> Result<Option<User>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT id, name, is_admin FROM users WHERE name = ?1",
+                params![name],
+                |row| {
+                    Ok(User {
+                        id: UserId(row.get(0)?),
+                        name: row.get(1)?,
+                        is_admin: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn users(&self) -> Result<Vec<User>> {
+        let connection = self.lock();
+        let mut statement =
+            connection.prepare("SELECT id, name, is_admin FROM users ORDER BY id")?;
+        let users = statement
+            .query_map([], |row| {
+                Ok(User {
+                    id: UserId(row.get(0)?),
+                    name: row.get(1)?,
+                    is_admin: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(users)
+    }
+
+    /// The only way into a user's rows.
+    pub fn user(&self, user: UserId) -> UserScope<'_> {
+        UserScope { store: self, user }
+    }
+
+    /// Check an agent's bearer token. Revoked and unknown tokens are the same
+    /// `None`; the caller answers both with one 401.
+    pub fn authenticate_agent(
+        &self,
+        secret: &str,
+        from: Option<&str>,
+    ) -> Result<Option<AgentIdentity>> {
+        if !secret.starts_with(AGENT_TOKEN_PREFIX) {
+            return Ok(None);
+        }
+        let connection = self.lock();
+        let identity = connection
+            .query_row(
+                "SELECT id, user_id, workspace_id FROM agent_tokens
+                 WHERE secret_hash = ?1 AND revoked_at IS NULL",
+                params![hash(secret)],
+                |row| {
+                    Ok(AgentIdentity {
+                        token_id: row.get(0)?,
+                        user: UserId(row.get(1)?),
+                        workspace: WorkspaceId(row.get(2)?),
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(identity) = identity {
+            connection.execute(
+                "UPDATE agent_tokens SET last_used_at = ?1, last_used_from = ?2 WHERE id = ?3",
+                params![now(), from, identity.token_id],
+            )?;
+        }
+        Ok(identity)
+    }
+
+    /// Whether a token is still live; checked by open MCP sessions so that
+    /// revoking a token ends them.
+    pub fn agent_token_is_live(&self, token_id: i64) -> Result<bool> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT revoked_at IS NULL FROM agent_tokens WHERE id = ?1",
+                params![token_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Audit entries, newest first.
+    pub fn audit_entries(&self, limit: usize) -> Result<Vec<AuditEntry>> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT at, actor, action, detail FROM audit_log ORDER BY id DESC LIMIT ?1")?;
+        let entries = statement
+            .query_map(params![limit as i64], |row| {
+                Ok(AuditEntry {
+                    at: row.get(0)?,
+                    actor: row.get(1)?,
+                    action: row.get(2)?,
+                    detail: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(entries)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub at: i64,
+    pub actor: String,
+    pub action: String,
+    pub detail: String,
+}
+
+fn append_audit(
+    connection: &Connection,
+    user: Option<UserId>,
+    workspace: Option<WorkspaceId>,
+    actor: &str,
+    action: &str,
+    detail: &str,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO audit_log (at, user_id, workspace_id, actor, action, detail)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            now(),
+            user.map(|user| user.0),
+            workspace.map(|workspace| workspace.0),
+            actor,
+            action,
+            detail
+        ],
+    )?;
+    Ok(())
+}
+
+fn unique_violation(error: rusqlite::Error, what: impl FnOnce() -> String) -> StoreError {
+    match &error {
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+        {
+            StoreError::AlreadyExists(what())
+        }
+        _ => error.into(),
+    }
+}
+
+fn migrate(connection: &mut Connection) -> Result<()> {
+    let known = MIGRATIONS.len() as i64;
+    let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if found > known {
+        return Err(StoreError::NewerSchema { found, known });
+    }
+    for (index, step) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(step)?;
+        transaction.pragma_update(None, "user_version", index as i64 + 1)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+/// One user's rows: their workspaces and devices.
+pub struct UserScope<'a> {
+    store: &'a Store,
+    user: UserId,
+}
+
+impl<'a> UserScope<'a> {
+    pub fn id(&self) -> UserId {
+        self.user
+    }
+
+    /// A workspace of this user, by name. Another user's workspace is
+    /// "not found", never reachable.
+    pub fn workspace(&self, name: &str) -> Result<WorkspaceScope<'a>> {
+        let id = self
+            .store
+            .lock()
+            .query_row(
+                "SELECT id FROM workspaces WHERE user_id = ?1 AND name = ?2",
+                params![self.user.0, name],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("workspace `{name}`")))?;
+        Ok(WorkspaceScope {
+            store: self.store,
+            user: self.user,
+            workspace: WorkspaceId(id),
+        })
+    }
+
+    /// The workspace an authenticated agent belongs to, checked against this user.
+    pub fn workspace_by_id(&self, workspace: WorkspaceId) -> Result<WorkspaceScope<'a>> {
+        let exists: bool = self.store.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = ?1 AND user_id = ?2)",
+            params![workspace.0, self.user.0],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(StoreError::NotFound("workspace".into()));
+        }
+        Ok(WorkspaceScope {
+            store: self.store,
+            user: self.user,
+            workspace,
+        })
+    }
+
+    /// Register a browser device; returns its listen-only credential, once.
+    pub fn add_browser_device(&self, name: &str, tags: &[&str]) -> Result<(Device, Secret)> {
+        let credential = new_secret(DEVICE_CREDENTIAL_PREFIX)?;
+        let device = self.insert_device(
+            DeviceKind::Browser,
+            name,
+            Some(hash(credential.expose())),
+            None,
+            tags,
+        )?;
+        Ok((device, credential))
+    }
+
+    /// Record a server output, assigned to this user. New outputs start
+    /// switched off (design.md §5.1).
+    pub fn add_server_output(&self, name: &str, hardware_id: &str) -> Result<Device> {
+        self.insert_device(DeviceKind::Server, name, None, Some(hardware_id), &[])
+    }
+
+    fn insert_device(
+        &self,
+        kind: DeviceKind,
+        name: &str,
+        credential_hash: Option<Vec<u8>>,
+        hardware_id: Option<&str>,
+        tags: &[&str],
+    ) -> Result<Device> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let enabled = kind == DeviceKind::Browser;
+        let inserted = transaction.execute(
+            "INSERT INTO devices (user_id, kind, name, credential_hash, hardware_id, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![self.user.0, kind.as_str(), name, credential_hash, hardware_id, enabled, now()],
+        );
+        if let Err(error) = inserted {
+            return Err(unique_violation(error, || format!("device `{name}`")));
+        }
+        let id = transaction.last_insert_rowid();
+        for tag in tags {
+            transaction.execute(
+                "INSERT OR IGNORE INTO device_tags (device_id, tag) VALUES (?1, ?2)",
+                params![id, tag],
+            )?;
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            "user",
+            "device.add",
+            name,
+        )?;
+        transaction.commit()?;
+        drop(connection);
+        self.device(name)
+    }
+
+    pub fn device(&self, name: &str) -> Result<Device> {
+        self.devices()?
+            .into_iter()
+            .find(|device| device.name == name)
+            .ok_or_else(|| StoreError::NotFound(format!("device `{name}`")))
+    }
+
+    pub fn devices(&self) -> Result<Vec<Device>> {
+        let connection = self.store.lock();
+        let mut statement = connection.prepare(
+            "SELECT d.id, d.kind, d.name, d.hardware_id, d.enabled, d.hidden, d.last_seen_at,
+                    COALESCE((SELECT group_concat(tag, char(31)) FROM
+                              (SELECT tag FROM device_tags t WHERE t.device_id = d.id ORDER BY tag)), '')
+             FROM devices d WHERE d.user_id = ?1 ORDER BY d.kind DESC, d.name",
+        )?;
+        let devices = statement
+            .query_map(params![self.user.0], |row| {
+                let kind: String = row.get(1)?;
+                let tags: String = row.get(7)?;
+                Ok(Device {
+                    id: row.get(0)?,
+                    kind: if kind == "server" {
+                        DeviceKind::Server
+                    } else {
+                        DeviceKind::Browser
+                    },
+                    name: row.get(2)?,
+                    hardware_id: row.get(3)?,
+                    enabled: row.get(4)?,
+                    hidden: row.get(5)?,
+                    last_seen_at: row.get(6)?,
+                    tags: if tags.is_empty() {
+                        Vec::new()
+                    } else {
+                        tags.split('\u{1f}').map(str::to_owned).collect()
+                    },
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(devices)
+    }
+
+    /// Remove a device; its credential stops working at once.
+    pub fn remove_device(&self, name: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let removed = transaction.execute(
+            "DELETE FROM devices WHERE user_id = ?1 AND name = ?2",
+            params![self.user.0, name],
+        )?;
+        if removed == 0 {
+            return Err(StoreError::NotFound(format!("device `{name}`")));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            "user",
+            "device.remove",
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+/// One workspace's rows: its agent tokens and allowed selectors.
+pub struct WorkspaceScope<'a> {
+    store: &'a Store,
+    user: UserId,
+    workspace: WorkspaceId,
+}
+
+impl WorkspaceScope<'_> {
+    pub fn id(&self) -> WorkspaceId {
+        self.workspace
+    }
+
+    /// Create an agent token; the secret is returned once and only its hash kept.
+    pub fn create_token(&self, name: &str, actor: &str) -> Result<Secret> {
+        let secret = new_secret(AGENT_TOKEN_PREFIX)?;
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let inserted = transaction.execute(
+            "INSERT INTO agent_tokens (user_id, workspace_id, name, secret_hash, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                self.user.0,
+                self.workspace.0,
+                name,
+                hash(secret.expose()),
+                now()
+            ],
+        );
+        if let Err(error) = inserted {
+            return Err(unique_violation(error, || format!("token `{name}`")));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            "token.create",
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(secret)
+    }
+
+    /// Live tokens, never their secrets.
+    pub fn tokens(&self) -> Result<Vec<AgentToken>> {
+        let connection = self.store.lock();
+        let mut statement = connection.prepare(
+            "SELECT name, created_at, last_used_at, last_used_from FROM agent_tokens
+             WHERE user_id = ?1 AND workspace_id = ?2 AND revoked_at IS NULL ORDER BY name",
+        )?;
+        let tokens = statement
+            .query_map(params![self.user.0, self.workspace.0], |row| {
+                Ok(AgentToken {
+                    name: row.get(0)?,
+                    created_at: row.get(1)?,
+                    last_used_at: row.get(2)?,
+                    last_used_from: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(tokens)
+    }
+
+    pub fn revoke_token(&self, name: &str, actor: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let revoked = transaction.execute(
+            "UPDATE agent_tokens SET revoked_at = ?1
+             WHERE user_id = ?2 AND workspace_id = ?3 AND name = ?4 AND revoked_at IS NULL",
+            params![now(), self.user.0, self.workspace.0, name],
+        )?;
+        if revoked == 0 {
+            return Err(StoreError::NotFound(format!("token `{name}`")));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            "token.revoke",
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store_with_two_users() -> (Store, User, User) {
+        let store = Store::open_in_memory().unwrap();
+        let alice = store.create_user("alice", None, true).unwrap();
+        let bob = store.create_user("bob", None, false).unwrap();
+        (store, alice, bob)
+    }
+
+    #[test]
+    fn migrations_run_once_and_a_newer_schema_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().join("server");
+        Store::open(&data).unwrap();
+        // Reopening runs nothing new.
+        Store::open(&data).unwrap();
+
+        let connection = Connection::open(data.join(DATABASE_FILE)).unwrap();
+        connection.pragma_update(None, "user_version", 99).unwrap();
+        drop(connection);
+        assert!(matches!(
+            Store::open(&data),
+            Err(StoreError::NewerSchema { found: 99, .. })
+        ));
+    }
+
+    #[test]
+    fn every_user_gets_a_default_workspace() {
+        let (store, alice, _) = store_with_two_users();
+        assert!(store.user(alice.id).workspace(DEFAULT_WORKSPACE).is_ok());
+        assert!(matches!(
+            store.create_user("alice", None, false),
+            Err(StoreError::AlreadyExists(_))
+        ));
+    }
+
+    #[test]
+    fn tokens_are_shown_once_stored_hashed_and_authenticate_to_their_workspace() {
+        let (store, alice, _) = store_with_two_users();
+        let workspace = store.user(alice.id).workspace(DEFAULT_WORKSPACE).unwrap();
+        let secret = workspace.create_token("laptop-claude", "cli").unwrap();
+        assert!(secret.expose().starts_with(AGENT_TOKEN_PREFIX));
+        assert_eq!(secret.expose().len(), AGENT_TOKEN_PREFIX.len() + 64);
+        assert!(!format!("{secret:?}").contains(secret.expose()));
+
+        let stored: Vec<u8> = store
+            .lock()
+            .query_row("SELECT secret_hash FROM agent_tokens", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored, hash(secret.expose()));
+
+        let identity = store
+            .authenticate_agent(secret.expose(), Some("192.168.1.30"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(identity.user, alice.id);
+        assert_eq!(identity.workspace, workspace.id());
+        let listed = workspace.tokens().unwrap();
+        assert_eq!(listed[0].last_used_from.as_deref(), Some("192.168.1.30"));
+
+        assert!(
+            store
+                .authenticate_agent("ask_agent_wrong", None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .authenticate_agent("no-prefix", None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            workspace.create_token("laptop-claude", "cli"),
+            Err(StoreError::AlreadyExists(_))
+        ));
+    }
+
+    #[test]
+    fn a_revoked_token_stops_working_and_its_name_can_be_reused() {
+        let (store, alice, _) = store_with_two_users();
+        let workspace = store.user(alice.id).workspace(DEFAULT_WORKSPACE).unwrap();
+        let secret = workspace.create_token("ci", "cli").unwrap();
+        let identity = store
+            .authenticate_agent(secret.expose(), None)
+            .unwrap()
+            .unwrap();
+        workspace.revoke_token("ci", "cli").unwrap();
+        assert!(
+            store
+                .authenticate_agent(secret.expose(), None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!store.agent_token_is_live(identity.token_id).unwrap());
+        assert!(workspace.tokens().unwrap().is_empty());
+        workspace.create_token("ci", "cli").unwrap();
+        assert!(matches!(
+            workspace.revoke_token("missing", "cli"),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn one_users_scope_never_reaches_another_users_rows() {
+        let (store, alice, bob) = store_with_two_users();
+        let alice_scope = store.user(alice.id);
+        let bob_scope = store.user(bob.id);
+        alice_scope
+            .workspace(DEFAULT_WORKSPACE)
+            .unwrap()
+            .create_token("shared-name", "cli")
+            .unwrap();
+        alice_scope
+            .add_browser_device("iphone", &["phones"])
+            .unwrap();
+
+        let bob_workspace = bob_scope.workspace(DEFAULT_WORKSPACE).unwrap();
+        assert!(bob_workspace.tokens().unwrap().is_empty());
+        assert!(matches!(
+            bob_workspace.revoke_token("shared-name", "cli"),
+            Err(StoreError::NotFound(_))
+        ));
+        assert!(bob_scope.devices().unwrap().is_empty());
+        assert!(matches!(
+            bob_scope.remove_device("iphone"),
+            Err(StoreError::NotFound(_))
+        ));
+        // The same names are free in bob's own space.
+        bob_workspace.create_token("shared-name", "cli").unwrap();
+        bob_scope.add_browser_device("iphone", &[]).unwrap();
+
+        // A workspace ID from another user isn't reachable either.
+        let alice_workspace = alice_scope.workspace(DEFAULT_WORKSPACE).unwrap().id();
+        assert!(matches!(
+            bob_scope.workspace_by_id(alice_workspace),
+            Err(StoreError::NotFound(_))
+        ));
+        assert_eq!(alice_scope.devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn devices_keep_kind_rules_tags_and_unique_names() {
+        let (store, alice, _) = store_with_two_users();
+        let scope = store.user(alice.id);
+        let (phone, credential) = scope
+            .add_browser_device("iphone", &["phones", "default"])
+            .unwrap();
+        assert!(credential.expose().starts_with(DEVICE_CREDENTIAL_PREFIX));
+        assert!(phone.enabled);
+        assert_eq!(phone.tags, ["default", "phones"]);
+
+        let speakers = scope
+            .add_server_output("desk-speakers", "alsa:usb-1234")
+            .unwrap();
+        assert_eq!(speakers.kind, DeviceKind::Server);
+        assert!(!speakers.enabled, "new server outputs start switched off");
+        assert!(matches!(
+            scope.add_server_output("iphone", "alsa:other"),
+            Err(StoreError::AlreadyExists(_))
+        ));
+        assert!(matches!(
+            scope.add_server_output("other", "alsa:usb-1234"),
+            Err(StoreError::AlreadyExists(_))
+        ));
+
+        scope.remove_device("iphone").unwrap();
+        assert_eq!(scope.devices().unwrap().len(), 1);
+        let tags: i64 = store
+            .lock()
+            .query_row("SELECT count(*) FROM device_tags", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tags, 0, "tags go with their device");
+    }
+
+    #[test]
+    fn the_audit_log_is_append_only_and_holds_no_secrets() {
+        let (store, alice, _) = store_with_two_users();
+        let workspace = store.user(alice.id).workspace(DEFAULT_WORKSPACE).unwrap();
+        let secret = workspace.create_token("ci", "cli").unwrap();
+        workspace.revoke_token("ci", "cli").unwrap();
+        let entries = store.audit_entries(10).unwrap();
+        let actions: Vec<&str> = entries.iter().map(|entry| entry.action.as_str()).collect();
+        assert_eq!(actions[..2], ["token.revoke", "token.create"]);
+        assert!(
+            entries
+                .iter()
+                .all(|entry| !entry.detail.contains(secret.expose()))
+        );
+
+        let connection = store.lock();
+        assert!(
+            connection
+                .execute("UPDATE audit_log SET detail = 'x'", [])
+                .is_err()
+        );
+        assert!(connection.execute("DELETE FROM audit_log", []).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_directory_is_created_private_and_loose_permissions_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().join("nested/server");
+        let open = Store::open(&data).unwrap();
+        open.create_user("alice", None, true).unwrap();
+        // While open, SQLite's -wal and -shm files exist too; a second
+        // process (the CLI while the server runs) must find them private.
+        let names: Vec<String> = fs::read_dir(&data)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|name| name.ends_with("-wal")), "{names:?}");
+        assert!(Store::open(&data).is_ok(), "a second opener accepts the live WAL files");
+        drop(open);
+        assert_eq!(
+            fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for entry in fs::read_dir(&data).unwrap() {
+            let entry = entry.unwrap();
+            assert_eq!(
+                entry.metadata().unwrap().permissions().mode() & 0o077,
+                0,
+                "{:?} is not private",
+                entry.file_name()
+            );
+        }
+
+        fs::set_permissions(data.join(DATABASE_FILE), fs::Permissions::from_mode(0o644)).unwrap();
+        let error = Store::open(&data).err().unwrap().to_string();
+        assert!(error.contains("chmod 600"), "{error}");
+        fs::set_permissions(data.join(DATABASE_FILE), fs::Permissions::from_mode(0o600)).unwrap();
+
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        let error = Store::open(&data).err().unwrap().to_string();
+        assert!(error.contains("chmod 700"), "{error}");
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&data, &link).unwrap();
+        assert!(
+            Store::open(&link)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("symbolic link")
+        );
+        assert!(Store::open(Path::new("relative/dir")).is_err());
+    }
+}
