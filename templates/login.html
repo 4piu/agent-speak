@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Agent Speak{% endblock %}
+{% block body %}
+<div class="center">
+{% include "brand.html" %}
+<form class="card" method="post" action="/login">
+<h1>Sign in</h1>
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<div class="field">
+<label for="name">Username</label>
+<input class="input" id="name" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{{ name }}">
+</div>
+<div class="field">
+<label for="password">Password</label>
+<input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
+</div>
+<button class="button primary" type="submit">Sign in</button>
+<p class="note">No account? Run <code>agent-speak admin create</code> on the server.</p>
+</form>
+{% include "theme_switch.html" %}
+</div>
+{% endblock %}

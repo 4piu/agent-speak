@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block body %}
+<header class="topbar">
+{% include "brand.html" %}
+<span class="spacer"></span>
+{% include "theme_switch.html" %}
+<form method="post" action="/logout"><button class="button" type="submit">Sign out</button></form>
+</header>
+<main>
+<h1>Home</h1>
+<p>Signed in as {{ name }}. The rest of the web UI is on its way.</p>
+</main>
+{% endblock %}

@@ -13,7 +13,7 @@ categories = ["multimedia::audio"]
 publish = false
 
 [dependencies]
-axum = { version = "0.8.8", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8.8", default-features = false, features = ["form", "http1", "query", "tokio"] }
 clap = { version = "4.6.5", features = ["derive"] }
 crossbeam-channel = "0.5.15"
 getrandom = "0.4.3"
@@ -38,6 +38,7 @@ symphonia-adapter-libopus = { version = "0.2.0", features = ["bundled"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 argon2 = "0.6.0"
 rpassword = "7.5.5"
+askama = "0.16.1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }

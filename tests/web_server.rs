@@ -116,6 +116,13 @@ fn request(
     (status, head)
 }
 
+fn cookie_from(head: &str) -> Option<String> {
+    head.lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .and_then(|cookie| cookie.split(';').next())
+        .map(str::to_owned)
+}
+
 fn mcp_headers<'a>(token: &'a str, extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut headers = vec![
         ("Content-Type", "application/json"),
@@ -148,8 +155,8 @@ fn web_mode_guards_every_request_and_serves_mcp_to_agent_tokens() {
     let server = start(&data, &config);
     let port = server.port;
 
-    // The page, with the security headers.
-    let (status, head) = request(port, "GET", "/", &[], "");
+    // The sign-in page, with the security headers.
+    let (status, head) = request(port, "GET", "/login", &[], "");
     assert_eq!(status, 200);
     assert!(
         head.contains("content-security-policy: default-src 'none'"),
@@ -161,11 +168,11 @@ fn web_mode_guards_every_request_and_serves_mcp_to_agent_tokens() {
 
     // The Host rule.
     assert_eq!(
-        request(port, "GET", "/", &[("Host", "evil.example")], "").0,
+        request(port, "GET", "/login", &[("Host", "evil.example")], "").0,
         421
     );
     assert_eq!(
-        request(port, "GET", "/", &[("Host", "localhost:1")], "").0,
+        request(port, "GET", "/login", &[("Host", "localhost:1")], "").0,
         200
     );
 
@@ -261,4 +268,116 @@ fn web_mode_guards_every_request_and_serves_mcp_to_agent_tokens() {
         request(port, "POST", "/mcp", &mcp_headers(&bearer, &[]), INITIALIZE).0,
         401
     );
+}
+
+#[test]
+fn signing_in_and_out_of_the_web_ui() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    assert!(
+        agent_speak(
+            &["admin", "create", "admin", "--password-stdin"],
+            &data,
+            Some("a long enough passphrase\n")
+        )
+        .status
+        .success()
+    );
+    let server = start(&data, &config);
+    let port = server.port;
+    let origin = format!("http://127.0.0.1:{port}");
+    let form = [
+        ("Origin", origin.as_str()),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+    ];
+
+    let (status, head) = request(port, "GET", "/", &[], "");
+    assert_eq!(status, 303);
+    assert!(head.contains("location: /login"));
+    let (status, head) = request(port, "GET", "/static/app.css", &[], "");
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: text/css"));
+
+    // Wrong password, and a sign-in posted from another site.
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/login",
+            &form,
+            "name=admin&password=wrong-password-1"
+        )
+        .0,
+        401
+    );
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/login",
+            &[
+                ("Origin", "http://evil.example"),
+                ("Content-Type", "application/x-www-form-urlencoded")
+            ],
+            "name=admin&password=a+long+enough+passphrase"
+        )
+        .0,
+        403
+    );
+
+    let (status, head) = request(
+        port,
+        "POST",
+        "/login",
+        &form,
+        "name=admin&password=a+long+enough+passphrase",
+    );
+    assert_eq!(status, 303, "{head}");
+    assert!(
+        head.contains("httponly") && head.contains("samesite=strict"),
+        "{head}"
+    );
+    let cookie = cookie_from(&head).expect("a session cookie");
+    assert!(cookie.starts_with("ask_session=ask_session_"));
+
+    let (status, _) = request(port, "GET", "/", &[("Cookie", &cookie)], "");
+    assert_eq!(status, 200);
+    assert_eq!(
+        request(port, "GET", "/login", &[("Cookie", &cookie)], "").0,
+        303,
+        "already signed in"
+    );
+
+    let mut out = form.to_vec();
+    out.push(("Cookie", &cookie));
+    let (status, head) = request(port, "POST", "/logout", &out, "");
+    assert_eq!(status, 303);
+    assert!(head.contains("max-age=0"));
+    assert_eq!(
+        request(port, "GET", "/", &[("Cookie", &cookie)], "").0,
+        303,
+        "the old cookie is dead"
+    );
+
+    // Repeated failures slow further attempts down, even with the right password.
+    for _ in 0..4 {
+        request(
+            port,
+            "POST",
+            "/login",
+            &form,
+            "name=admin&password=wrong-password-1",
+        );
+    }
+    let (status, head) = request(
+        port,
+        "POST",
+        "/login",
+        &form,
+        "name=admin&password=a+long+enough+passphrase",
+    );
+    assert_eq!(status, 429);
+    assert!(head.contains("retry-after:"));
 }

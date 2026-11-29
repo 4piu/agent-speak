@@ -1,0 +1,422 @@
+//! Signing in to the web UI (security-model.md §6, §6.1).
+//!
+//! - One account, created only locally with `admin create`.
+//! - A session is a random `ask_session_` secret in an `HttpOnly`,
+//!   `SameSite=Strict` cookie (`Secure`, and the `__Host-` name, over HTTPS);
+//!   the store keeps only its hash. It ends after [`SESSION_IDLE`] without use,
+//!   after [`SESSION_LIFETIME`] at most, or on sign-out.
+//! - Failed sign-ins slow down per account and per address, with no lockout,
+//!   and only a few password checks run at once.
+//! - CSRF is covered by `SameSite=Strict` plus the `Origin` guard.
+
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+use askama::Template;
+use axum::{
+    Form,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Redirect, Response},
+};
+use serde::Deserialize;
+use tokio::sync::Semaphore;
+
+use super::Client;
+use crate::{
+    accounts::{MAXIMUM_PASSWORD_BYTES, hash_password, verify_password},
+    store::{Session, Store},
+};
+
+pub const SESSION_IDLE: i64 = 3 * 24 * 60 * 60;
+pub const SESSION_LIFETIME: i64 = 30 * 24 * 60 * 60;
+/// Sensitive actions need a password entered this recently (security-model.md §6.1).
+pub const FRESH_SIGN_IN: i64 = 15 * 60;
+
+const COOKIE: &str = "ask_session";
+const SECURE_COOKIE: &str = "__Host-ask_session";
+/// Failures allowed before delays start.
+const FREE_FAILURES: u32 = 3;
+const MAXIMUM_DELAY: Duration = Duration::from_secs(60);
+const MAXIMUM_TRACKED: usize = 10_000;
+/// Argon2id takes about 19 MiB and tens of milliseconds per check.
+const CONCURRENT_PASSWORD_CHECKS: usize = 2;
+
+#[derive(Clone)]
+pub struct AuthState {
+    pub store: Arc<Store>,
+    throttle: Arc<Throttle>,
+    checks: Arc<Semaphore>,
+}
+
+impl AuthState {
+    pub fn new(store: Arc<Store>) -> Self {
+        Self {
+            store,
+            throttle: Arc::new(Throttle::default()),
+            checks: Arc::new(Semaphore::new(CONCURRENT_PASSWORD_CHECKS)),
+        }
+    }
+
+    /// The signed-in session behind the request's cookie, if any.
+    pub async fn session(&self, headers: &HeaderMap) -> Option<Session> {
+        let secret = session_cookie(headers)?;
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.session(&secret, SESSION_IDLE))
+            .await
+            .ok()?
+            .ok()?
+    }
+}
+
+/// Whether a session's password was entered recently enough for a sensitive action.
+pub fn is_fresh(session: &Session, now: i64) -> bool {
+    now - session.created_at < FRESH_SIGN_IN
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SECURE_COOKIE || *name == COOKIE)
+        .map(|(_, value)| value.to_owned())
+}
+
+fn set_cookie(secret: &str, https: bool) -> HeaderValue {
+    let value = if https {
+        format!(
+            "{SECURE_COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age={SESSION_LIFETIME}"
+        )
+    } else {
+        format!("{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_LIFETIME}")
+    };
+    HeaderValue::from_str(&value).expect("session secrets are ASCII")
+}
+
+fn clear_cookie(https: bool) -> HeaderValue {
+    HeaderValue::from_static(if https {
+        "__Host-ask_session=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0"
+    } else {
+        "ask_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    })
+}
+
+/// Failed sign-ins per key (an account name or an address), with increasing
+/// delays after a few free tries: 1 s, 2 s, 4 s … up to a minute. Never a
+/// lockout, so a guesser can't keep the owner out for long.
+#[derive(Default)]
+struct Throttle {
+    entries: Mutex<HashMap<String, Failures>>,
+}
+
+struct Failures {
+    count: u32,
+    blocked_until: Instant,
+}
+
+impl Throttle {
+    /// How long until any of these keys may try again.
+    fn wait(&self, keys: &[String]) -> Option<Duration> {
+        let now = Instant::now();
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        keys.iter()
+            .filter_map(|key| entries.get(key))
+            .map(|failures| failures.blocked_until.saturating_duration_since(now))
+            .filter(|wait| !wait.is_zero())
+            .max()
+    }
+
+    fn fail(&self, keys: &[String]) {
+        let now = Instant::now();
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if entries.len() >= MAXIMUM_TRACKED {
+            entries.retain(|_, failures| failures.blocked_until > now);
+            if entries.len() >= MAXIMUM_TRACKED {
+                // Still full: forget the oldest-blocked half rather than grow.
+                let mut ends: Vec<Instant> = entries
+                    .values()
+                    .map(|failures| failures.blocked_until)
+                    .collect();
+                ends.sort();
+                let cutoff = ends[ends.len() / 2];
+                entries.retain(|_, failures| failures.blocked_until > cutoff);
+            }
+        }
+        for key in keys {
+            let failures = entries.entry(key.clone()).or_insert(Failures {
+                count: 0,
+                blocked_until: now,
+            });
+            failures.count += 1;
+            if failures.count > FREE_FAILURES {
+                let exponent = (failures.count - FREE_FAILURES - 1).min(6);
+                failures.blocked_until =
+                    now + Duration::from_secs(1 << exponent).min(MAXIMUM_DELAY);
+            }
+        }
+    }
+
+    fn succeed(&self, keys: &[String]) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for key in keys {
+            entries.remove(key);
+        }
+    }
+}
+
+fn throttle_keys(name: &str, address: IpAddr) -> Vec<String> {
+    vec![
+        format!("name:{}", name.to_ascii_lowercase()),
+        format!("address:{address}"),
+    ]
+}
+
+/// A hash to verify against when the name doesn't exist, so the response
+/// time doesn't reveal which names do.
+fn decoy_hash() -> &'static str {
+    static DECOY: OnceLock<String> = OnceLock::new();
+    DECOY.get_or_init(|| {
+        hash_password("decoy password, never valid").expect("the decoy password is valid")
+    })
+}
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct LoginPage<'a> {
+    name: &'a str,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "home.html")]
+struct HomePage<'a> {
+    name: &'a str,
+}
+
+fn page(status: StatusCode, template: impl Template) -> Response {
+    match template.render() {
+        Ok(html) => (status, Html(html)).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "page failed to render\n").into_response(),
+    }
+}
+
+pub async fn login_page(State(auth): State<AuthState>, headers: HeaderMap) -> Response {
+    if auth.session(&headers).await.is_some() {
+        return Redirect::to("/").into_response();
+    }
+    page(
+        StatusCode::OK,
+        LoginPage {
+            name: "",
+            error: None,
+        },
+    )
+}
+
+#[derive(Deserialize)]
+pub struct LoginForm {
+    name: String,
+    password: String,
+}
+
+pub async fn login(
+    State(auth): State<AuthState>,
+    axum::Extension(client): axum::Extension<Client>,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let keys = throttle_keys(&form.name, client.address);
+    if let Some(wait) = auth.throttle.wait(&keys) {
+        let seconds = wait.as_secs().max(1);
+        let mut response = page(
+            StatusCode::TOO_MANY_REQUESTS,
+            LoginPage {
+                name: &form.name,
+                error: Some(format!("Too many attempts. Try again in {seconds} s.")),
+            },
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+        return response;
+    }
+
+    let Ok(_permit) = auth.checks.clone().acquire_owned().await else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "shutting down\n").into_response();
+    };
+    let store = auth.store.clone();
+    let name = form.name.clone();
+    let password = form.password;
+    let checked = tokio::task::spawn_blocking(move || {
+        let found = store.user_with_password(&name).ok().flatten();
+        let stored = found
+            .as_ref()
+            .and_then(|(_, hash)| hash.clone())
+            .unwrap_or_else(|| decoy_hash().to_owned());
+        let matches =
+            password.len() <= MAXIMUM_PASSWORD_BYTES && verify_password(&password, &stored);
+        match found {
+            Some((user, Some(_))) if matches => store
+                .create_session(user.id, SESSION_LIFETIME)
+                .ok()
+                .map(|secret| secret.expose().to_owned()),
+            _ => {
+                let _ = store.record(
+                    None,
+                    "web",
+                    "session.refused",
+                    &name.chars().take(64).collect::<String>(),
+                );
+                None
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    match checked {
+        Some(secret) => {
+            auth.throttle.succeed(&keys);
+            let mut response = Redirect::to("/").into_response();
+            response
+                .headers_mut()
+                .insert(header::SET_COOKIE, set_cookie(&secret, client.https));
+            response
+        }
+        None => {
+            auth.throttle.fail(&keys);
+            page(
+                StatusCode::UNAUTHORIZED,
+                LoginPage {
+                    name: &form.name,
+                    error: Some("Wrong username or password.".into()),
+                },
+            )
+        }
+    }
+}
+
+pub async fn logout(
+    State(auth): State<AuthState>,
+    axum::Extension(client): axum::Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(secret) = session_cookie(&headers) {
+        let store = auth.store.clone();
+        let _ = tokio::task::spawn_blocking(move || store.end_session(&secret)).await;
+    }
+    let mut response = Redirect::to("/login").into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, clear_cookie(client.https));
+    response
+}
+
+pub async fn home(State(auth): State<AuthState>, headers: HeaderMap) -> Response {
+    match auth.session(&headers).await {
+        Some(session) => page(
+            StatusCode::OK,
+            HomePage {
+                name: &session.user.name,
+            },
+        ),
+        None => Redirect::to("/login").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delays_start_after_free_tries_grow_and_cap() {
+        let throttle = Throttle::default();
+        let keys = vec!["name:admin".to_owned()];
+        for _ in 0..FREE_FAILURES {
+            throttle.fail(&keys);
+            assert!(throttle.wait(&keys).is_none());
+        }
+        throttle.fail(&keys);
+        let first = throttle.wait(&keys).unwrap();
+        assert!(first <= Duration::from_secs(1) && first > Duration::from_millis(500));
+        throttle.fail(&keys);
+        assert!(throttle.wait(&keys).unwrap() > Duration::from_secs(1));
+        for _ in 0..20 {
+            throttle.fail(&keys);
+        }
+        assert!(throttle.wait(&keys).unwrap() <= MAXIMUM_DELAY);
+        throttle.succeed(&keys);
+        assert!(throttle.wait(&keys).is_none());
+    }
+
+    #[test]
+    fn per_address_and_per_name_keys_are_both_checked() {
+        let throttle = Throttle::default();
+        let address: IpAddr = "192.168.1.30".parse().unwrap();
+        for _ in 0..=FREE_FAILURES {
+            throttle.fail(&throttle_keys("admin", address));
+        }
+        // Another name from the same address is slowed too, and so is the
+        // same name (any case) from elsewhere.
+        assert!(throttle.wait(&throttle_keys("other", address)).is_some());
+        assert!(
+            throttle
+                .wait(&throttle_keys("ADMIN", "10.0.0.9".parse().unwrap()))
+                .is_some()
+        );
+        assert!(
+            throttle
+                .wait(&throttle_keys("other", "10.0.0.9".parse().unwrap()))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn cookies_are_http_only_strict_and_secure_over_https() {
+        let plain = set_cookie("ask_session_x", false);
+        let plain = plain.to_str().unwrap();
+        assert!(plain.starts_with("ask_session=ask_session_x;"));
+        assert!(plain.contains("HttpOnly") && plain.contains("SameSite=Strict"));
+        assert!(!plain.contains("Secure"));
+        let secure = set_cookie("ask_session_x", true);
+        let secure = secure.to_str().unwrap();
+        assert!(secure.starts_with("__Host-ask_session=") && secure.contains("; Secure"));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "theme=dark; ask_session=ask_session_abc".parse().unwrap(),
+        );
+        assert_eq!(session_cookie(&headers).as_deref(), Some("ask_session_abc"));
+    }
+
+    #[test]
+    fn freshness_is_measured_from_the_password_entry() {
+        let session = Session {
+            user: crate::store::User {
+                id: crate::store::UserId::for_tests(1),
+                name: "admin".into(),
+                is_admin: true,
+            },
+            created_at: 1_000,
+        };
+        assert!(is_fresh(&session, 1_000 + FRESH_SIGN_IN - 1));
+        assert!(!is_fresh(&session, 1_000 + FRESH_SIGN_IN));
+    }
+}

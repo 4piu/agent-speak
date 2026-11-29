@@ -10,6 +10,8 @@
 //! 3. **the `Origin` rule** for state-changing requests and `/mcp`;
 //! 4. **security headers** on every response, and no CORS.
 
+pub mod auth;
+
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -20,8 +22,8 @@ use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
-    routing::get,
+    response::{IntoResponse, Response},
+    routing::{get, post},
 };
 
 use crate::{
@@ -311,12 +313,28 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
         .then(|| token.to_owned())
 }
 
-const PLACEHOLDER: &str = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n\
-<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<title>Agent Speak</title>\n<h1>Agent Speak</h1>\n<p>The web UI is on its way.</p>\n</html>\n";
+/// Built-in files: small, and versioned with the binary.
+fn static_file(body: &'static str, content_type: &'static str) -> Response {
+    let mut response = body.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    // Revalidate rather than store, so an upgrade shows at once.
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
 
-async fn home() -> Html<&'static str> {
-    Html(PLACEHOLDER)
+async fn app_css() -> Response {
+    static_file(
+        include_str!("../../static/app.css"),
+        "text/css; charset=utf-8",
+    )
+}
+
+async fn theme_js() -> Response {
+    static_file(
+        include_str!("../../static/theme.js"),
+        "text/javascript; charset=utf-8",
+    )
 }
 
 async fn not_found() -> Response {
@@ -326,9 +344,16 @@ async fn not_found() -> Response {
 /// The whole web app: `/mcp` behind agent tokens, the pages, and the guards
 /// around everything.
 pub fn router(mcp: Router, auth: McpAuth, policy: WebPolicy) -> Router {
+    let pages = Router::new()
+        .route("/", get(auth::home))
+        .route("/login", get(auth::login_page).post(auth::login))
+        .route("/logout", post(auth::logout))
+        .with_state(auth::AuthState::new(auth.store.clone()));
     let mcp = mcp.layer(middleware::from_fn_with_state(auth, require_agent));
     Router::new()
-        .route("/", get(home))
+        .route("/static/app.css", get(app_css))
+        .route("/static/theme.js", get(theme_js))
+        .merge(pages)
         .merge(mcp)
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAXIMUM_BODY_BYTES))

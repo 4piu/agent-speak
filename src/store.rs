@@ -284,6 +284,13 @@ pub struct UserId(i64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WorkspaceId(i64);
 
+#[cfg(test)]
+impl UserId {
+    pub(crate) fn for_tests(id: i64) -> Self {
+        Self(id)
+    }
+}
+
 /// Who a request comes from, once a credential has been checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AgentIdentity {
@@ -530,6 +537,127 @@ impl Store {
             .unwrap_or(false))
     }
 
+    /// A user and their password hash, for sign-in.
+    pub fn user_with_password(&self, name: &str) -> Result<Option<(User, Option<String>)>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT id, name, is_admin, password_hash FROM users WHERE name = ?1",
+                params![name],
+                |row| {
+                    Ok((
+                        User {
+                            id: UserId(row.get(0)?),
+                            name: row.get(1)?,
+                            is_admin: row.get(2)?,
+                        },
+                        row.get(3)?,
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    /// Start a sign-in session that ends `lifetime` seconds from now at the
+    /// latest. The secret goes in a cookie; only its hash is kept.
+    pub fn create_session(&self, user: UserId, lifetime: i64) -> Result<Secret> {
+        let secret = new_secret(SESSION_PREFIX)?;
+        let at = now();
+        let connection = self.lock();
+        // Expired sessions are cleared whenever a new one starts.
+        connection.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![at])?;
+        connection.execute(
+            "INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at)
+             VALUES (?1, ?2, ?3, ?3, ?4)",
+            params![hash(secret.expose()), user.0, at, at + lifetime],
+        )?;
+        append_audit(&connection, Some(user), None, "user", "session.start", "")?;
+        Ok(secret)
+    }
+
+    /// The session behind a cookie, if it's still within its lifetime and
+    /// was used within `idle` seconds. Use is recorded at most once a minute.
+    pub fn session(&self, secret: &str, idle: i64) -> Result<Option<Session>> {
+        if !secret.starts_with(SESSION_PREFIX) {
+            return Ok(None);
+        }
+        let at = now();
+        let connection = self.lock();
+        let found = connection
+            .query_row(
+                "SELECT u.id, u.name, u.is_admin, s.created_at, s.last_seen_at, s.expires_at
+                 FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?1",
+                params![hash(secret)],
+                |row| {
+                    Ok((
+                        Session {
+                            user: User {
+                                id: UserId(row.get(0)?),
+                                name: row.get(1)?,
+                                is_admin: row.get(2)?,
+                            },
+                            created_at: row.get(3)?,
+                        },
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((session, last_seen, expires)) = found else {
+            return Ok(None);
+        };
+        if expires <= at || last_seen + idle <= at {
+            connection.execute(
+                "DELETE FROM sessions WHERE id_hash = ?1",
+                params![hash(secret)],
+            )?;
+            return Ok(None);
+        }
+        if last_seen + 60 <= at {
+            connection.execute(
+                "UPDATE sessions SET last_seen_at = ?1 WHERE id_hash = ?2",
+                params![at, hash(secret)],
+            )?;
+        }
+        Ok(Some(session))
+    }
+
+    /// Sign out: the cookie stops working at once.
+    pub fn end_session(&self, secret: &str) -> Result<()> {
+        let connection = self.lock();
+        let user: Option<i64> = connection
+            .query_row(
+                "DELETE FROM sessions WHERE id_hash = ?1 RETURNING user_id",
+                params![hash(secret)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(user) = user {
+            append_audit(
+                &connection,
+                Some(UserId(user)),
+                None,
+                "user",
+                "session.end",
+                "",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Add an audit entry that isn't part of another change.
+    pub fn record(
+        &self,
+        user: Option<UserId>,
+        actor: &str,
+        action: &str,
+        detail: &str,
+    ) -> Result<()> {
+        append_audit(&self.lock(), user, None, actor, action, detail)?;
+        Ok(())
+    }
+
     /// Audit entries, newest first.
     pub fn audit_entries(&self, limit: usize) -> Result<Vec<AuditEntry>> {
         let connection = self.lock();
@@ -547,6 +675,14 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         Ok(entries)
     }
+}
+
+/// A live sign-in session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub user: User,
+    /// When the password was entered; "fresh" checks use this.
+    pub created_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1040,6 +1176,50 @@ mod tests {
             .query_row("SELECT count(*) FROM device_tags", [], |row| row.get(0))
             .unwrap();
         assert_eq!(tags, 0, "tags go with their device");
+    }
+
+    #[test]
+    fn sessions_expire_by_lifetime_and_idleness_and_end_on_sign_out() {
+        let (store, alice, _) = store_with_two_users();
+        let secret = store.create_session(alice.id, 3600).unwrap();
+        assert!(secret.expose().starts_with(SESSION_PREFIX));
+        assert_eq!(
+            store.session(secret.expose(), 600).unwrap().unwrap().user,
+            alice
+        );
+        assert!(store.session("ask_session_wrong", 600).unwrap().is_none());
+        assert!(store.session("other", 600).unwrap().is_none());
+
+        // Idle for longer than allowed.
+        store
+            .lock()
+            .execute("UPDATE sessions SET last_seen_at = last_seen_at - 700", [])
+            .unwrap();
+        assert!(store.session(secret.expose(), 600).unwrap().is_none());
+        let left: i64 = store
+            .lock()
+            .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "a dead session is deleted when seen");
+
+        // Past its absolute lifetime, however recently used.
+        let secret = store.create_session(alice.id, 3600).unwrap();
+        store
+            .lock()
+            .execute("UPDATE sessions SET expires_at = expires_at - 3601", [])
+            .unwrap();
+        assert!(store.session(secret.expose(), 600).unwrap().is_none());
+
+        let secret = store.create_session(alice.id, 3600).unwrap();
+        store.end_session(secret.expose()).unwrap();
+        assert!(store.session(secret.expose(), 600).unwrap().is_none());
+        let actions: Vec<String> = store
+            .audit_entries(3)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect();
+        assert_eq!(actions[0], "session.end");
     }
 
     #[test]
