@@ -391,7 +391,7 @@ mod native {
                 .engine
                 .SynthesizeTextToStreamAsync(&HSTRING::from(text))
                 .map_err(|error| winrt_error("system TTS synthesis could not be started", error))?
-                .get()
+                .join()
                 .map_err(|error| winrt_error("system TTS synthesis failed", error))?;
             let byte_length = stream.Size().map_err(|error| {
                 winrt_error("synthesized speech stream size is unavailable", error)
@@ -408,7 +408,7 @@ mod native {
                 .map_err(|error| {
                     winrt_error("synthesized speech stream load could not be started", error)
                 })?
-                .get()
+                .join()
                 .map_err(|error| winrt_error("synthesized speech stream load failed", error))?;
             if loaded != byte_length {
                 return Err(PlaybackError::Backend(format!(
