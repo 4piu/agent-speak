@@ -19,7 +19,7 @@ use crate::config::{
     OutputTargetKind, OutputsConfig, ValidatedConfig, built_in_config, load_config,
     load_discovered_config,
 };
-use crate::net::IpNet;
+use crate::net::{IpNet, PublicName};
 use crate::playback::{
     OutputDevice, PlaybackError, SystemVoice, list_output_devices, list_system_voices,
 };
@@ -368,7 +368,7 @@ pub struct ServeArgs {
 
     /// Serve MCP over HTTP on this address, such as `127.0.0.1:8787` (port 0
     /// picks a free one). Repeatable. Turns off stdio unless `--stdio` is given.
-    #[arg(long = "http", value_name = "ADDR", requires = "descriptor_file")]
+    #[arg(long = "http", value_name = "ADDR")]
     pub http: Vec<SocketAddr>,
 
     /// Also serve MCP over standard input and output when `--http` is given.
@@ -379,7 +379,8 @@ pub struct ServeArgs {
     #[arg(long)]
     pub no_stdio: bool,
 
-    /// Write the private endpoint and bearer token descriptor for `--http` here.
+    /// Write the private endpoint and bearer token descriptor for `--http`
+    /// here. Required without `--web`; with `--web`, agents use their own tokens.
     #[arg(long, value_name = "ABSOLUTE_PATH", requires = "http")]
     pub descriptor_file: Option<PathBuf>,
 
@@ -394,7 +395,7 @@ pub struct ServeArgs {
     /// A name browsers use to reach the server, such as
     /// `https://speak.example.net`. Repeatable.
     #[arg(long = "public-name", value_name = "NAME", requires = "web")]
-    pub public_names: Vec<String>,
+    pub public_names: Vec<PublicName>,
 
     /// Trust forwarded headers from this proxy address or CIDR block, in
     /// addition to loopback. Repeatable.
@@ -424,26 +425,54 @@ pub struct ServePlan {
     pub stdio: bool,
     pub http: Vec<SocketAddr>,
     pub descriptor_file: Option<PathBuf>,
+    pub web: Option<WebPlan>,
+}
+
+/// The web server's settings; present only with `--web`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebPlan {
+    /// `None` means the per-user default location.
+    pub data_dir: Option<PathBuf>,
+    pub public_names: Vec<PublicName>,
+    pub trusted_proxies: Vec<IpNet>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ServeError {
     #[error("nothing to serve: `--no-stdio` needs `--http ADDR`")]
     NothingToServe,
+    #[error("`--web` needs `--http ADDR` to listen on")]
+    WebNeedsHttp,
+    #[error("`--http` without `--web` needs `--descriptor-file` for its token")]
+    HttpNeedsDescriptor,
+    #[error("`--descriptor-file` needs `--http ADDR`")]
+    DescriptorNeedsHttp,
     #[error(transparent)]
     NotYetAvailable(#[from] NotYetAvailableFlag),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("`{0}` isn't available yet; it arrives with the web server")]
+#[error("`{0}` isn't available yet; built-in HTTPS arrives in a later phase")]
 pub struct NotYetAvailableFlag(pub &'static str);
 
 impl ServeArgs {
     /// Apply the transport rules: stdio is on unless `--http` is given;
     /// `--stdio` adds it back and `--no-stdio` turns it off.
     pub fn plan(&self) -> Result<ServePlan, ServeError> {
-        if self.web {
-            return Err(NotYetAvailableFlag("--web").into());
+        if self.tls_cert.is_some() {
+            return Err(NotYetAvailableFlag("--tls-cert").into());
+        }
+        if self.acme.is_some() {
+            return Err(NotYetAvailableFlag("--acme").into());
+        }
+        if self.descriptor_file.is_some() && self.http.is_empty() {
+            return Err(ServeError::DescriptorNeedsHttp);
+        }
+        if self.web && self.http.is_empty() {
+            return Err(ServeError::WebNeedsHttp);
+        }
+        if !self.web && !self.http.is_empty() && self.descriptor_file.is_none() {
+            return Err(ServeError::HttpNeedsDescriptor);
         }
         let stdio = if self.http.is_empty() {
             !self.no_stdio
@@ -457,6 +486,11 @@ impl ServeArgs {
             stdio,
             http: self.http.clone(),
             descriptor_file: self.descriptor_file.clone(),
+            web: self.web.then(|| WebPlan {
+                data_dir: self.data_dir.clone(),
+                public_names: self.public_names.clone(),
+                trusted_proxies: self.trusted_proxies.clone(),
+            }),
         })
     }
 
@@ -1209,9 +1243,11 @@ mod tests {
     }
 
     #[test]
-    fn web_flags_parse_but_the_web_server_is_not_available_yet() {
-        let error = plan(&[
+    fn web_mode_listens_with_agent_tokens_and_tls_waits_for_a_later_phase() {
+        let web = plan(&[
             "--web",
+            "--http",
+            "0.0.0.0:8787",
             "--data-dir",
             "/var/lib/agent-speak",
             "--public-name",
@@ -1221,22 +1257,56 @@ mod tests {
             "--trusted-proxy",
             "192.168.1.5",
         ])
-        .unwrap_err();
-        assert!(error.contains("--web"), "{error}");
+        .unwrap();
+        assert!(!web.stdio);
+        assert_eq!(web.descriptor_file, None, "agents use their own tokens");
+        let settings = web.web.unwrap();
+        assert_eq!(
+            settings.data_dir,
+            Some(PathBuf::from("/var/lib/agent-speak"))
+        );
+        assert_eq!(settings.public_names[0].host, "speak.example.net");
+        assert_eq!(settings.trusted_proxies.len(), 2);
+
+        assert!(plan(&["--web"]).unwrap_err().contains("needs `--http"));
         assert!(
-            plan(&["--web", "--tls-cert", "/c.pem", "--tls-key", "/k.pem"])
+            plan(&["--http", "127.0.0.1:0"])
                 .unwrap_err()
-                .contains("--web")
+                .contains("--descriptor-file")
         );
         assert!(
             plan(&[
                 "--web",
-                "--acme",
-                "speak.example.net",
-                "--acme-email",
-                "me@example.net"
+                "--public-name",
+                "bad/name",
+                "--http",
+                "127.0.0.1:0"
             ])
             .is_err()
+        );
+        assert!(
+            plan(&[
+                "--web",
+                "--http",
+                "127.0.0.1:0",
+                "--tls-cert",
+                "/c.pem",
+                "--tls-key",
+                "/k.pem"
+            ])
+            .unwrap_err()
+            .contains("later phase")
+        );
+        assert!(
+            plan(&[
+                "--web",
+                "--http",
+                "127.0.0.1:0",
+                "--acme",
+                "speak.example.net"
+            ])
+            .unwrap_err()
+            .contains("later phase")
         );
     }
 

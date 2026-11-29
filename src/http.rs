@@ -63,23 +63,44 @@ pub struct HttpAuthorizationDescriptor {
 #[derive(Clone)]
 struct BearerToken(Arc<str>);
 
+/// What web mode adds: the store for agent tokens, and the request guards.
+pub struct WebSetup {
+    pub store: Arc<crate::store::Store>,
+    pub policy: crate::web::WebPolicy,
+}
+
 /// Running authenticated MCP listeners that share one bearer token.
 pub struct HttpMcpServer {
-    descriptor_path: PathBuf,
+    descriptor_path: Option<PathBuf>,
     cancellation: CancellationToken,
     task: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl HttpMcpServer {
     /// Bind every address first, so a taken port fails before anything is
-    /// published, then write the descriptor for the first one.
+    /// published, then write the descriptor (if any) for the first one.
+    ///
+    /// Without `web`, this is the desktop transport: `/mcp` only, guarded by
+    /// the descriptor's token, which is then required. With `web`, it's the
+    /// whole web app (`crate::web`): agents use their own tokens, and the
+    /// descriptor's token, when published, also works for local integrations.
     pub async fn start(
         addresses: &[SocketAddr],
-        descriptor_path: impl AsRef<Path>,
+        descriptor_path: Option<&Path>,
         server: AgentSpeakServer,
+        web: Option<WebSetup>,
     ) -> io::Result<Self> {
-        let descriptor_path = descriptor_path.as_ref().to_owned();
-        validate_descriptor_path(&descriptor_path)?;
+        let descriptor_path = descriptor_path.map(Path::to_owned);
+        match &descriptor_path {
+            Some(path) => validate_descriptor_path(path)?,
+            None if web.is_none() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the desktop HTTP transport needs a descriptor file",
+                ));
+            }
+            None => {}
+        }
         if addresses.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -111,9 +132,10 @@ impl HttpMcpServer {
 
         let cancellation = CancellationToken::new();
         let config = StreamableHttpServerConfig::default();
-        let config = match allowed_hosts(&bound) {
-            Some(hosts) => config.with_allowed_hosts(hosts),
-            None => config.disable_allowed_hosts(),
+        // In web mode the web guards apply one Host rule to every route.
+        let config = match (web.is_some(), allowed_hosts(&bound)) {
+            (false, Some(hosts)) => config.with_allowed_hosts(hosts),
+            _ => config.disable_allowed_hosts(),
         };
         let config = config
             .with_json_response(true)
@@ -125,30 +147,45 @@ impl HttpMcpServer {
                 Arc::new(LocalSessionManager::default()),
                 config,
             );
-        let router =
-            Router::new()
-                .nest_service(MCP_PATH, service)
-                .layer(middleware::from_fn_with_state(
+        let mcp = Router::new().nest_service(MCP_PATH, service);
+        let (router, path) = match web {
+            None => (
+                mcp.layer(middleware::from_fn_with_state(
                     BearerToken(Arc::from(token)),
                     require_bearer,
-                ));
+                )),
+                MCP_PATH,
+            ),
+            Some(setup) => {
+                let auth = crate::web::McpAuth {
+                    store: setup.store,
+                    descriptor_token: descriptor_path.as_ref().map(|_| Arc::from(token.as_str())),
+                };
+                (crate::web::router(mcp, auth, setup.policy), "/")
+            }
+        };
 
-        write_private_json(&descriptor_path, &descriptor)?;
+        if let Some(path) = &descriptor_path {
+            write_private_json(path, &descriptor)?;
+        }
         for address in &bound {
             // Facts only: the protocol of each address, no judgement (design.md §13.1).
-            eprintln!("listening on http://{address}{MCP_PATH} (HTTP)");
+            eprintln!("listening on http://{address}{path} (HTTP)");
         }
         let mut servers = tokio::task::JoinSet::new();
         for listener in listeners {
             let router = router.clone();
             let graceful_cancellation = cancellation.clone();
             servers.spawn(async move {
-                axum::serve(listener, router)
-                    .with_graceful_shutdown(async move {
-                        graceful_cancellation.cancelled_owned().await;
-                    })
-                    .await
-                    .map_err(io::Error::other)
+                axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(async move {
+                    graceful_cancellation.cancelled_owned().await;
+                })
+                .await
+                .map_err(io::Error::other)
             });
         }
         // The first listener to fail stops the rest; a clean shutdown ends them all.
@@ -188,7 +225,10 @@ impl HttpMcpServer {
             }
         };
         self.cancellation.cancel();
-        let cleanup = remove_descriptor(&self.descriptor_path);
+        let cleanup = self
+            .descriptor_path
+            .as_deref()
+            .map_or(Ok(()), remove_descriptor);
         result.and(cleanup)
     }
 
@@ -203,7 +243,9 @@ impl Drop for HttpMcpServer {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        let _ = remove_descriptor(&self.descriptor_path);
+        if let Some(path) = &self.descriptor_path {
+            let _ = remove_descriptor(path);
+        }
     }
 }
 
@@ -295,7 +337,7 @@ fn authorized(headers: &axum::http::HeaderMap, expected: &str) -> bool {
     scheme.eq_ignore_ascii_case("bearer") && constant_time_equal(token, expected)
 }
 
-fn unauthorized_response() -> Response {
+pub(crate) fn unauthorized_response() -> Response {
     let mut response = (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     response.headers_mut().insert(
         header::WWW_AUTHENTICATE,
@@ -368,7 +410,7 @@ mod tests {
         let descriptor_path = directory.path().join("http.json");
         let agent = inert_server();
         let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let http = HttpMcpServer::start(&[loopback], &descriptor_path, agent.clone())
+        let http = HttpMcpServer::start(&[loopback], Some(&descriptor_path), agent.clone(), None)
             .await
             .unwrap();
         let descriptor: HttpMcpDescriptor =
@@ -432,7 +474,7 @@ mod tests {
             "127.0.0.1:0".parse().unwrap(),
             "127.0.0.1:0".parse().unwrap(),
         ];
-        let http = HttpMcpServer::start(&addresses, &descriptor_path, agent.clone())
+        let http = HttpMcpServer::start(&addresses, Some(&descriptor_path), agent.clone(), None)
             .await
             .unwrap();
         let descriptor: HttpMcpDescriptor =
@@ -451,8 +493,9 @@ mod tests {
         let agent = inert_server();
         let error = HttpMcpServer::start(
             &[taken.local_addr().unwrap()],
-            &descriptor_path,
+            Some(&descriptor_path),
             agent.clone(),
+            None,
         )
         .await
         .err()

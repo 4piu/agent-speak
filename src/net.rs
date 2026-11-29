@@ -110,6 +110,114 @@ impl fmt::Display for IpNet {
     }
 }
 
+/// A name browsers use to reach the server: `https://speak.example.net`,
+/// `speak.example.net`, or with a port. With a scheme, it also says how
+/// browsers reach it (for example HTTPS at a proxy in front of plain HTTP).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicName {
+    pub https: Option<bool>,
+    /// Lowercase, without a trailing dot.
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("`{0}` isn't a host name, such as `speak.example.net` or `https://speak.example.net`")]
+pub struct PublicNameError(String);
+
+impl FromStr for PublicName {
+    type Err = PublicNameError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let error = || PublicNameError(text.chars().take(120).collect());
+        let (https, rest) = if let Some(rest) = text.strip_prefix("https://") {
+            (Some(true), rest)
+        } else if let Some(rest) = text.strip_prefix("http://") {
+            (Some(false), rest)
+        } else {
+            (None, text)
+        };
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        let authority = split_authority(rest).ok_or_else(error)?;
+        let valid_dns = |host: &str| {
+            !host.is_empty()
+                && host.len() <= 253
+                && host.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
+        };
+        if authority.host.parse::<IpAddr>().is_err() && !valid_dns(&authority.host) {
+            return Err(error());
+        }
+        Ok(Self {
+            https,
+            host: authority.host,
+            port: authority.port,
+        })
+    }
+}
+
+impl fmt::Display for PublicName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.https {
+            Some(true) => formatter.write_str("https://")?,
+            Some(false) => formatter.write_str("http://")?,
+            None => {}
+        }
+        if self.host.contains(':') {
+            write!(formatter, "[{}]", self.host)?;
+        } else {
+            formatter.write_str(&self.host)?;
+        }
+        if let Some(port) = self.port {
+            write!(formatter, ":{port}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A `Host` header or URL authority, split into a normalized host (lowercase,
+/// no trailing dot, IPv6 without brackets) and an optional port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authority {
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+pub fn split_authority(text: &str) -> Option<Authority> {
+    if text.is_empty() || text.contains(['/', '?', '#', '@', ' ']) {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        host.parse::<std::net::Ipv6Addr>().ok()?;
+        match after {
+            "" => (host, None),
+            _ => (host, Some(after.strip_prefix(':')?)),
+        }
+    } else {
+        match text.rsplit_once(':') {
+            // A bare IPv6 address isn't a valid authority.
+            Some((host, _)) if host.contains(':') => return None,
+            Some((host, port)) => (host, Some(port)),
+            None => (text, None),
+        }
+    };
+    let port = match port {
+        Some(port) => Some(port.parse::<u16>().ok()?),
+        None => None,
+    };
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    Some(Authority { host, port })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +259,51 @@ mod tests {
                 "10.0.9.0/24".into()
             ))
         );
+    }
+
+    #[test]
+    fn public_names_parse_with_or_without_scheme_and_port() {
+        let name: PublicName = "https://Speak.Example.NET/".parse().unwrap();
+        assert_eq!(
+            name,
+            PublicName {
+                https: Some(true),
+                host: "speak.example.net".into(),
+                port: None
+            }
+        );
+        let name: PublicName = "speak.example.net:8443".parse().unwrap();
+        assert_eq!((name.https, name.port), (None, Some(8443)));
+        let name: PublicName = "http://[fd7a::5]:8787".parse().unwrap();
+        assert_eq!(name.host, "fd7a::5");
+        assert_eq!(name.to_string(), "http://[fd7a::5]:8787");
+        for bad in [
+            "",
+            "https://",
+            "speak.example.net/path",
+            "user@host",
+            "-bad.example",
+            "a..b",
+            "host:99999",
+            "ftp://x",
+        ] {
+            assert!(bad.parse::<PublicName>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn authorities_normalize_case_dots_ports_and_brackets() {
+        let split = |text: &str| split_authority(text).map(|a| (a.host, a.port));
+        assert_eq!(split("Example.COM."), Some(("example.com".into(), None)));
+        assert_eq!(
+            split("127.0.0.1:8787"),
+            Some(("127.0.0.1".into(), Some(8787)))
+        );
+        assert_eq!(split("[::1]:8787"), Some(("::1".into(), Some(8787))));
+        assert_eq!(split("[::1]"), Some(("::1".into(), None)));
+        assert_eq!(split("::1"), None);
+        assert_eq!(split("host:"), None);
+        assert_eq!(split("a/b"), None);
     }
 
     #[test]

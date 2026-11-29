@@ -158,11 +158,38 @@ async fn run_transports(
     plan: &ServePlan,
     shutdown: ShutdownSignal,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let http = match (&plan.descriptor_file, plan.http.is_empty()) {
-        (Some(descriptor), false) => Some(
-            agent_speak::http::HttpMcpServer::start(&plan.http, descriptor, server.clone()).await?,
-        ),
-        _ => None,
+    let web = match &plan.web {
+        None => None,
+        Some(web) => {
+            let data_dir = match &web.data_dir {
+                Some(path) => std::path::absolute(path)?,
+                None => agent_speak::store::default_data_dir()?,
+            };
+            let store =
+                tokio::task::spawn_blocking(move || agent_speak::store::Store::open(&data_dir))
+                    .await??;
+            Some(agent_speak::http::WebSetup {
+                store: std::sync::Arc::new(store),
+                policy: agent_speak::web::WebPolicy {
+                    public_names: web.public_names.clone(),
+                    trusted_proxies: web.trusted_proxies.clone(),
+                    tls: false,
+                },
+            })
+        }
+    };
+    let http = if plan.http.is_empty() {
+        None
+    } else {
+        Some(
+            agent_speak::http::HttpMcpServer::start(
+                &plan.http,
+                plan.descriptor_file.as_deref(),
+                server.clone(),
+                web,
+            )
+            .await?,
+        )
     };
     if !plan.stdio {
         let http = http.expect("the serve plan has HTTP when stdio is off");

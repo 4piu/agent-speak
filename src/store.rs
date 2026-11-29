@@ -503,9 +503,14 @@ impl Store {
             )
             .optional()?;
         if let Some(identity) = identity {
+            // Every MCP request authenticates; record use at most once a
+            // minute per token unless the source address changes.
+            let at = now();
             connection.execute(
-                "UPDATE agent_tokens SET last_used_at = ?1, last_used_from = ?2 WHERE id = ?3",
-                params![now(), from, identity.token_id],
+                "UPDATE agent_tokens SET last_used_at = ?1, last_used_from = ?2
+                 WHERE id = ?3 AND (last_used_at IS NULL OR last_used_at <= ?1 - 60
+                                    OR last_used_from IS NOT ?2)",
+                params![at, from, identity.token_id],
             )?;
         }
         Ok(identity)
