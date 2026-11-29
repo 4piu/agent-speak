@@ -72,7 +72,19 @@ mod tests {
         let token = random_token().unwrap();
         assert_eq!(token.len(), 64);
         assert!(constant_time_equal(&token, &token));
-        assert!(!constant_time_equal(&token, &format!("0{}", &token[1..])));
+        // Change the first hex digit to a different one; a fixed "0" would
+        // collide with the 1-in-16 tokens that already start with "0".
+        let first = if token.starts_with('0') { '1' } else { '0' };
+        assert!(!constant_time_equal(
+            &token,
+            &format!("{first}{}", &token[1..])
+        ));
+        // The last byte matters too, so the comparison cannot stop early.
+        let last = if token.ends_with('0') { '1' } else { '0' };
+        assert!(!constant_time_equal(
+            &token,
+            &format!("{}{last}", &token[..63])
+        ));
         assert!(!constant_time_equal(&token, &token[..63]));
     }
 
