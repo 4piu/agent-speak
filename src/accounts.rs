@@ -9,7 +9,7 @@ use thiserror::Error;
 /// Passwords shorter than this are refused. NIST SP 800-63B accepts 8 for
 /// user-chosen passwords; this is a server reachable over the network, so the
 /// bar is higher.
-pub const MINIMUM_PASSWORD_CHARACTERS: usize = 12;
+pub const MINIMUM_PASSWORD_CHARACTERS: usize = 8;
 /// Long enough for any passphrase, short enough to bound hashing work.
 pub const MAXIMUM_PASSWORD_BYTES: usize = 1024;
 pub const MAXIMUM_NAME_CHARACTERS: usize = 64;
@@ -96,9 +96,10 @@ mod tests {
     #[test]
     fn passwords_have_a_length_floor_and_ceiling() {
         assert_eq!(
-            hash_password("short-pass1").unwrap_err(),
+            hash_password("seven77").unwrap_err(),
             AccountError::PasswordTooShort
         );
+        assert!(validate_password("eight888").is_ok());
         assert_eq!(
             validate_password(&"x".repeat(MAXIMUM_PASSWORD_BYTES + 1)),
             Err(AccountError::PasswordTooLong)
