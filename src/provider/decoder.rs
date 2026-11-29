@@ -7,13 +7,17 @@ use std::{
 use crossbeam_channel::{Receiver, Sender};
 use symphonia::{
     core::{
-        audio::SampleBuffer,
-        codecs::{CODEC_TYPE_MP3, CODEC_TYPE_OPUS, CodecRegistry, DecoderOptions},
+        codecs::{
+            audio::{
+                AudioDecoderOptions,
+                well_known::{CODEC_ID_MP3, CODEC_ID_OPUS},
+            },
+            registry::CodecRegistry,
+        },
         errors::Error as SymphoniaError,
-        formats::FormatOptions,
+        formats::{FormatOptions, probe::Hint},
         io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
         meta::MetadataOptions,
-        probe::Hint,
     },
     default,
 };
@@ -186,36 +190,33 @@ fn decode_stream(
     );
     let mut hint = Hint::new();
     hint.mime_type(expected.mime());
-    let probed = default::get_probe()
-        .format(
+    let mut reader = default::get_probe()
+        .probe(
             &hint,
             source,
-            &FormatOptions {
-                enable_gapless: true,
-                ..FormatOptions::default()
-            },
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|_| "encoded audio has an invalid or unsupported container".to_owned())?;
-    let mut reader = probed.format;
     let expected_codec = match expected {
-        EncodedFormat::Mp3 => CODEC_TYPE_MP3,
-        EncodedFormat::OggOpus => CODEC_TYPE_OPUS,
+        EncodedFormat::Mp3 => CODEC_ID_MP3,
+        EncodedFormat::OggOpus => CODEC_ID_OPUS,
     };
-    let track = reader
+    let (track_id, codec_params) = reader
         .tracks()
         .iter()
-        .find(|track| track.codec_params.codec == expected_codec)
+        .find_map(|track| {
+            let params = track.codec_params.as_ref()?.audio()?;
+            (params.codec == expected_codec).then(|| (track.id, params.clone()))
+        })
         .ok_or_else(|| {
             "encoded audio container does not contain the negotiated codec".to_owned()
         })?;
-    let track_id = track.id;
-    let codec_params = track.codec_params.clone();
     let mut codecs = CodecRegistry::new();
     default::register_enabled_codecs(&mut codecs);
-    codecs.register_all::<OpusDecoder>();
+    codecs.register_audio_decoder::<OpusDecoder>();
     let mut decoder = codecs
-        .make(&codec_params, &DecoderOptions::default())
+        .make_audio_decoder(&codec_params, &AudioDecoderOptions::default().gapless(true))
         .map_err(|_| "encoded audio codec parameters are unsupported".to_owned())?;
 
     let mut stream_format = None;
@@ -224,13 +225,14 @@ fn decode_stream(
     let mut produced_audio = false;
     loop {
         let packet = match reader.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
             Err(SymphoniaError::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
                 break;
             }
             Err(_) => return Err("encoded audio container is malformed or truncated".into()),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = decoder
@@ -239,21 +241,20 @@ fn decode_stream(
         if decoded.frames() == 0 {
             continue;
         }
-        let spec = *decoded.spec();
-        let channels = u16::try_from(spec.channels.count())
+        let rate = decoded.spec().rate();
+        let channels = u16::try_from(decoded.spec().channels().count())
             .map_err(|_| "decoded channel count is unsupported".to_owned())?;
-        if !(8_000..=96_000).contains(&spec.rate) || !(1..=2).contains(&channels) {
+        if !(8_000..=96_000).contains(&rate) || !(1..=2).contains(&channels) {
             return Err("decoded sample rate or channel count is unsupported".into());
         }
-        if stream_format.get_or_insert((spec.rate, channels)) != &(spec.rate, channels) {
+        if stream_format.get_or_insert((rate, channels)) != &(rate, channels) {
             return Err("decoded audio changes sample format mid-stream".into());
         }
         decoded_frames = decoded_frames
             .checked_add(decoded.frames() as u64)
             .ok_or_else(|| "decoded duration overflow".to_owned())?;
         if maximum_audio_seconds != 0
-            && u128::from(decoded_frames)
-                > u128::from(spec.rate) * u128::from(maximum_audio_seconds)
+            && u128::from(decoded_frames) > u128::from(rate) * u128::from(maximum_audio_seconds)
         {
             return Err("decoded audio exceeds the configured duration limit".into());
         }
@@ -264,16 +265,16 @@ fn decode_stream(
             return Err("decoded audio exceeds the absolute decoded-size limit".into());
         }
 
-        let mut samples = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
-        samples.copy_interleaved_ref(decoded);
+        let mut samples = Vec::<i16>::new();
+        decoded.copy_to_vec_interleaved(&mut samples);
         let mut bytes = Vec::with_capacity(samples.len() * 2);
-        for sample in samples.samples() {
+        for sample in &samples {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
         if !bytes.is_empty() {
             output
                 .send(DecodedMessage::Pcm {
-                    sample_rate_hz: spec.rate,
+                    sample_rate_hz: rate,
                     channels,
                     bytes,
                 })

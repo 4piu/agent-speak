@@ -90,9 +90,8 @@ pub fn list_output_devices() -> Result<Vec<OutputDevice>, PlaybackError> {
                 // device class (for example, "Speakers (USB Audio)").
                 description
                     .extended()
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| description.name().to_owned())
+                    .next()
+                    .map_or_else(|| description.name().to_owned(), str::to_owned)
             })
             .unwrap_or_else(|_| "<name unavailable>".into());
         outputs.push(OutputDevice {
