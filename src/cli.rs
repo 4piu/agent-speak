@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
 
+use crate::accounts::{AccountError, hash_password, validate_name, validate_password};
 use crate::config::{
     BuiltInConfigOverrides, ConfigError, LogLevel, OutputCategory, OutputTargetConfig,
     OutputTargetKind, OutputsConfig, ValidatedConfig, built_in_config, load_config,
@@ -26,6 +27,7 @@ use crate::provider::{
     CatalogScope, PrepareOptions, ProviderError, import_asset, inspect_provider, list_catalog,
     prepare_provider, remove_provider,
 };
+use crate::store::{DEFAULT_WORKSPACE, Store, StoreError, UserId, default_data_dir};
 
 /// Agent-controlled, user-policy-constrained local audio playback.
 #[derive(Debug, Parser)]
@@ -92,8 +94,8 @@ pub struct AdminArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AdminCommand {
-    /// Create a web UI account; the password is read from the terminal.
-    Create(NameArgs),
+    /// Create the web UI account; the password is read from the terminal.
+    Create(AdminCreateArgs),
 }
 
 #[derive(Debug, Args)]
@@ -107,22 +109,212 @@ pub enum TokenCommand {
     /// Create an agent token; it is shown once.
     Create(NameArgs),
     /// List agent tokens (names and last use, never the secret).
-    List,
+    List(DataDirArgs),
     /// Revoke an agent token.
     Revoke(NameArgs),
 }
 
 #[derive(Debug, Args)]
-pub struct NameArgs {
-    /// Name of the account, token or device.
-    #[arg(value_name = "NAME")]
-    pub name: String,
+pub struct DataDirArgs {
+    /// The server's data directory (default: the per-user data location).
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
 }
 
-/// A command that is defined but arrives with a later piece of the server.
+impl DataDirArgs {
+    pub fn open(&self) -> Result<Store, StoreError> {
+        let path = match &self.data_dir {
+            Some(path) => std::path::absolute(path)?,
+            None => default_data_dir()?,
+        };
+        Store::open(&path)
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct NameArgs {
+    /// Name of the token or device.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+
+    #[command(flatten)]
+    pub data: DataDirArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct AdminCreateArgs {
+    /// Account name, used to sign in.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+
+    /// Read the password from the first line of standard input instead of
+    /// prompting, for scripts.
+    #[arg(long)]
+    pub password_stdin: bool,
+
+    #[command(flatten)]
+    pub data: DataDirArgs,
+}
+
 #[derive(Debug, Error)]
-#[error("`agent-speak {0}` isn't available yet; it arrives with the web server")]
-pub struct NotYetAvailable(pub &'static str);
+pub enum AccountCommandError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Account(#[from] AccountError),
+    #[error("reading the password: {0}")]
+    Password(io::Error),
+    #[error("an account already exists (`{0}`); Agent Speak has one account for now")]
+    AccountExists(String),
+    #[error("no account yet; run `agent-speak admin create NAME` first")]
+    NoAccount,
+}
+
+impl AdminCreateArgs {
+    /// Create the single admin account and its `default` workspace.
+    pub fn run(&self) -> Result<String, AccountCommandError> {
+        validate_name(&self.name)?;
+        let store = self.data.open()?;
+        if let Some(existing) = store.users()?.into_iter().next() {
+            return Err(AccountCommandError::AccountExists(existing.name));
+        }
+        let password = if self.password_stdin {
+            let mut line = String::new();
+            io::stdin()
+                .read_line(&mut line)
+                .map_err(AccountCommandError::Password)?;
+            line.trim_end_matches(['\r', '\n']).to_owned()
+        } else {
+            let first =
+                rpassword::prompt_password("Password: ").map_err(AccountCommandError::Password)?;
+            validate_password(&first)?;
+            let second = rpassword::prompt_password("Repeat password: ")
+                .map_err(AccountCommandError::Password)?;
+            if first != second {
+                return Err(AccountError::PasswordMismatch.into());
+            }
+            first
+        };
+        let hash = hash_password(&password)?;
+        let user = store.create_user(&self.name, Some(&hash), true)?;
+        Ok(format!(
+            "created account `{}` with workspace `{DEFAULT_WORKSPACE}`\n",
+            user.name
+        ))
+    }
+}
+
+/// The one account's `default` workspace, where phase 1 keeps every token.
+fn sole_user(store: &Store) -> Result<UserId, AccountCommandError> {
+    store
+        .users()?
+        .into_iter()
+        .next()
+        .map(|user| user.id)
+        .ok_or(AccountCommandError::NoAccount)
+}
+
+impl TokenArgs {
+    /// Returns what to print on stdout and an optional note for stderr.
+    pub fn run(&self) -> Result<(String, Option<&'static str>), AccountCommandError> {
+        match &self.command {
+            TokenCommand::Create(args) => {
+                validate_name(&args.name)?;
+                let store = args.data.open()?;
+                let user = sole_user(&store)?;
+                let secret = store
+                    .user(user)
+                    .workspace(DEFAULT_WORKSPACE)?
+                    .create_token(&args.name, "cli")?;
+                Ok((
+                    format!("{}\n", secret.expose()),
+                    Some("This token is shown once; Agent Speak keeps only its hash."),
+                ))
+            }
+            TokenCommand::List(data) => {
+                let store = data.open()?;
+                let user = sole_user(&store)?;
+                let tokens = store.user(user).workspace(DEFAULT_WORKSPACE)?.tokens()?;
+                Ok((render_token_table(&tokens), None))
+            }
+            TokenCommand::Revoke(args) => {
+                let store = args.data.open()?;
+                let user = sole_user(&store)?;
+                store
+                    .user(user)
+                    .workspace(DEFAULT_WORKSPACE)?
+                    .revoke_token(&args.name, "cli")?;
+                Ok((format!("revoked token `{}`\n", args.name), None))
+            }
+        }
+    }
+}
+
+impl NameArgs {
+    /// `device remove`: the device's credential stops working at once.
+    pub fn remove_device(&self) -> Result<String, AccountCommandError> {
+        let store = self.data.open()?;
+        let user = sole_user(&store)?;
+        store.user(user).remove_device(&self.name)?;
+        Ok(format!("removed device `{}`\n", self.name))
+    }
+}
+
+fn render_token_table(tokens: &[crate::store::AgentToken]) -> String {
+    if tokens.is_empty() {
+        return "no agent tokens\n".into();
+    }
+    let when = |at: Option<i64>| {
+        at.and_then(|at| time::OffsetDateTime::from_unix_timestamp(at).ok())
+            .and_then(|at| {
+                at.format(&time::format_description::well_known::Rfc3339)
+                    .ok()
+            })
+            .unwrap_or_else(|| "never".into())
+    };
+    let rows: Vec<[String; 4]> = tokens
+        .iter()
+        .map(|token| {
+            [
+                token.name.clone(),
+                when(Some(token.created_at)),
+                when(token.last_used_at),
+                token
+                    .last_used_from
+                    .as_deref()
+                    .map(single_line)
+                    .unwrap_or_else(|| "-".into()),
+            ]
+        })
+        .collect();
+    let headers = ["NAME", "CREATED", "LAST USED", "FROM"];
+    let widths: Vec<usize> = (0..4)
+        .map(|column| {
+            rows.iter()
+                .map(|row| row[column].chars().count())
+                .chain([headers[column].len()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut out = String::new();
+    let mut line = |cells: [&str; 4]| {
+        let mut text = String::new();
+        for (column, cell) in cells.iter().enumerate() {
+            if column > 0 {
+                text.push_str("  ");
+            }
+            text.push_str(&format!("{cell:<width$}", width = widths[column]));
+        }
+        out.push_str(text.trim_end());
+        out.push('\n');
+    };
+    line(headers);
+    for row in &rows {
+        line([&row[0], &row[1], &row[2], &row[3]]);
+    }
+    out
+}
 
 #[derive(Debug, Args)]
 pub struct ServeArgs {

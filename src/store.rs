@@ -1076,7 +1076,10 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().any(|name| name.ends_with("-wal")), "{names:?}");
-        assert!(Store::open(&data).is_ok(), "a second opener accepts the live WAL files");
+        assert!(
+            Store::open(&data).is_ok(),
+            "a second opener accepts the live WAL files"
+        );
         drop(open);
         assert_eq!(
             fs::metadata(&data).unwrap().permissions().mode() & 0o777,

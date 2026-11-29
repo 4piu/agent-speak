@@ -1,10 +1,7 @@
 use std::{error::Error, io};
 
 use agent_speak::{
-    cli::{
-        AdminCommand, Cli, Command, ConfigCommand, DeviceCommand, NotYetAvailable, ServePlan,
-        TokenCommand,
-    },
+    cli::{AdminCommand, Cli, Command, ConfigCommand, DeviceCommand, ServePlan},
     config::{LogLevel, TtsProvider, ValidatedConfig},
     mcp::{AgentSpeakServer, preflight_config_media},
 };
@@ -39,17 +36,25 @@ async fn application_main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 print!("{}", args.render()?);
                 Ok(())
             }
-            DeviceCommand::Remove(_) => Err(NotYetAvailable("device remove").into()),
+            DeviceCommand::Remove(args) => {
+                print!("{}", args.remove_device()?);
+                Ok(())
+            }
         },
         Command::Admin(args) => match args.command {
-            AdminCommand::Create(_) => Err(NotYetAvailable("admin create").into()),
+            AdminCommand::Create(args) => {
+                print!("{}", args.run()?);
+                Ok(())
+            }
         },
-        Command::Token(args) => Err(NotYetAvailable(match args.command {
-            TokenCommand::Create(_) => "token create",
-            TokenCommand::List => "token list",
-            TokenCommand::Revoke(_) => "token revoke",
-        })
-        .into()),
+        Command::Token(args) => {
+            let (out, note) = args.run()?;
+            if let Some(note) = note {
+                eprintln!("{note}");
+            }
+            print!("{out}");
+            Ok(())
+        }
         Command::Voices(args) => {
             print!("{}", args.render()?);
             Ok(())
