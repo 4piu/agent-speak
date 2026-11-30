@@ -57,6 +57,8 @@ pub const MAXIMUM_SESSIONS: usize = 64;
 const TICK: Duration = Duration::from_millis(10);
 /// Open ICE-TCP connections the server accepts.
 pub const MAXIMUM_TCP_CONNECTIONS: usize = 128;
+/// Connections from one address that no session has claimed yet.
+pub const MAXIMUM_UNCLAIMED_PER_ADDRESS: usize = 8;
 /// A TCP connection whose first frames no session claims is closed.
 const UNCLAIMED_TCP: Duration = Duration::from_secs(10);
 /// The largest RFC 4571 frame accepted; datagrams here stay under 1.5 KiB.
@@ -560,7 +562,13 @@ impl Worker {
         loop {
             match self.tcp.accept() {
                 Ok((stream, peer)) => {
+                    let unclaimed_here = self
+                        .links
+                        .iter()
+                        .filter(|link| !link.claimed && link.peer.ip() == peer.ip().to_canonical())
+                        .count();
                     if self.links.len() >= MAXIMUM_TCP_CONNECTIONS
+                        || unclaimed_here >= MAXIMUM_UNCLAIMED_PER_ADDRESS
                         || stream.set_nonblocking(true).is_err()
                     {
                         continue;
@@ -1036,6 +1044,24 @@ mod tests {
             matches!(oversized.read(&mut buffer), Ok(0) | Err(_)),
             "closed without a reply"
         );
+
+        // A flood from one address: only the first few are kept open.
+        let flood: Vec<TcpStream> = (0..MAXIMUM_UNCLAIMED_PER_ADDRESS + 4)
+            .map(|_| TcpStream::connect(hub.tcp_local_addr()).unwrap())
+            .collect();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let open = flood
+            .iter()
+            .filter(|stream| {
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(50)))
+                    .unwrap();
+                let mut byte = [0_u8; 1];
+                // Still open: the read times out rather than ending.
+                matches!((&**stream).read(&mut byte), Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
+            })
+            .count();
+        assert_eq!(open, MAXIMUM_UNCLAIMED_PER_ADDRESS);
     }
 
     #[tokio::test]
