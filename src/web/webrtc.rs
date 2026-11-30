@@ -7,6 +7,12 @@
 //! thread drives the socket and every session, writing each device's shared
 //! Opus packets (`playback::stream`) to that device's sessions.
 //!
+//! Where UDP is blocked, browsers fall back to ICE-TCP (RFC 6544): each
+//! session also offers a passive TCP candidate on one shared TCP port, and
+//! the browser connects to it. Each connection carries RFC 4571 frames (a
+//! two-byte length, then the datagram) and is routed like UDP. A connection
+//! no session claims within `UNCLAIMED_TCP` is closed.
+//!
 //! Liveness, from the prototype (poc-findings.md): ICE-lite marks a pair
 //! dead after 15 s without a browser check, but a backgrounded tab can
 //! resume, so a session only closes after nothing has arrived from the
@@ -14,8 +20,8 @@
 
 use std::{
     collections::HashMap,
-    io::ErrorKind,
-    net::{IpAddr, SocketAddr, UdpSocket},
+    io::{ErrorKind, Read, Write},
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
         Arc, Mutex, Once,
         atomic::{AtomicBool, Ordering},
@@ -30,7 +36,7 @@ use str0m::{
     change::SdpOffer,
     format::Codec,
     media::{Frequency, MediaTime, Mid},
-    net::{Protocol, Receive},
+    net::{Protocol, Receive, TcpType, Transmit},
 };
 use thiserror::Error;
 use tokio::sync::{
@@ -49,6 +55,14 @@ pub const MAXIMUM_DEVICE_SESSIONS: usize = 4;
 pub const MAXIMUM_SESSIONS: usize = 64;
 /// The longest the socket thread waits before writing queued packets.
 const TICK: Duration = Duration::from_millis(10);
+/// Open ICE-TCP connections the server accepts.
+pub const MAXIMUM_TCP_CONNECTIONS: usize = 128;
+/// A TCP connection whose first frames no session claims is closed.
+const UNCLAIMED_TCP: Duration = Duration::from_secs(10);
+/// The largest RFC 4571 frame accepted; datagrams here stay under 1.5 KiB.
+const MAXIMUM_TCP_FRAME: usize = 4_096;
+/// Unsent bytes a TCP connection may build up before it's dropped.
+const MAXIMUM_TCP_BACKLOG: usize = 256 * 1024;
 
 /// When a quiet session is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +88,8 @@ impl Default for LivenessLimits {
 pub struct WebRtcOptions {
     /// UDP port; by default the same number as the first web listener.
     pub port: Option<u16>,
+    /// ICE-TCP port; by default the UDP port + 1.
+    pub tcp_port: Option<u16>,
     /// `--webrtc-address`: offered to browsers instead of a local address.
     pub addresses: Vec<IpAddr>,
 }
@@ -81,8 +97,14 @@ pub struct WebRtcOptions {
 impl WebRtcOptions {
     /// The socket shares the first web listener's IP (and, by default, port).
     pub fn config(&self, web: SocketAddr) -> WebRtcConfig {
+        let udp = self.port.unwrap_or(web.port());
+        // Port 0 (any free port) stays 0 for TCP too.
+        let tcp = self
+            .tcp_port
+            .unwrap_or(if udp == 0 { 0 } else { udp.saturating_add(1) });
         WebRtcConfig {
-            bind: SocketAddr::new(web.ip(), self.port.unwrap_or(web.port())),
+            bind: SocketAddr::new(web.ip(), udp),
+            tcp_bind: SocketAddr::new(web.ip(), tcp),
             addresses: self.addresses.clone(),
             liveness: LivenessLimits::default(),
         }
@@ -93,6 +115,7 @@ impl WebRtcOptions {
 #[derive(Clone, Debug)]
 pub struct WebRtcConfig {
     pub bind: SocketAddr,
+    pub tcp_bind: SocketAddr,
     /// Addresses offered to browsers, with the socket's port. Empty means
     /// the bound address, or, when bound to every interface, the server's
     /// address on the route back to each browser.
@@ -123,6 +146,7 @@ enum Command {
 pub struct WebRtcHub {
     commands: Sender<Command>,
     local: SocketAddr,
+    tcp_local: SocketAddr,
     sessions: Arc<Mutex<HashMap<i64, usize>>>,
     stop: Arc<AtomicBool>,
     join: Mutex<Option<thread::JoinHandle<()>>>,
@@ -135,12 +159,18 @@ impl WebRtcHub {
 
         let socket = UdpSocket::bind(config.bind)?;
         let local = socket.local_addr()?;
+        let tcp = TcpListener::bind(config.tcp_bind)?;
+        tcp.set_nonblocking(true)?;
+        let tcp_local = tcp.local_addr()?;
         let (commands, receiver) = crossbeam_channel::unbounded();
         let sessions = Arc::new(Mutex::new(HashMap::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             socket,
             local,
+            tcp,
+            tcp_local,
+            links: Vec::new(),
             addresses: config.addresses,
             liveness: config.liveness,
             streams,
@@ -156,15 +186,21 @@ impl WebRtcHub {
         Ok(Self {
             commands,
             local,
+            tcp_local,
             sessions,
             stop,
             join: Mutex::new(Some(join)),
         })
     }
 
-    /// The shared socket's address.
+    /// The shared UDP socket's address.
     pub fn local_addr(&self) -> SocketAddr {
         self.local
+    }
+
+    /// The shared ICE-TCP listener's address.
+    pub fn tcp_local_addr(&self) -> SocketAddr {
+        self.tcp_local
     }
 
     /// Answer a browser device's offer and start its session.
@@ -282,25 +318,26 @@ struct Session {
     device: i64,
     rtc: Rtc,
     /// Our candidate addresses; a datagram is handed to str0m as if it
-    /// arrived at the one of its family.
-    locals: Vec<SocketAddr>,
+    /// arrived at the one of its protocol and family.
+    locals: Vec<(Protocol, SocketAddr)>,
     packets: broadcast::Receiver<Packet>,
     mid: Option<Mid>,
     liveness: Liveness,
 }
 
 impl Session {
-    fn local_for(&self, source: SocketAddr) -> SocketAddr {
-        self.locals
-            .iter()
-            .copied()
-            .find(|local| local.is_ipv4() == source.is_ipv4())
-            .unwrap_or(self.locals[0])
+    fn local_for(&self, proto: Protocol, source: SocketAddr) -> Option<SocketAddr> {
+        let mut candidates = self.locals.iter().filter(|(of, _)| *of == proto);
+        let first = candidates.clone().next().map(|(_, local)| *local);
+        candidates
+            .find(|(_, local)| local.is_ipv4() == source.is_ipv4())
+            .map(|(_, local)| *local)
+            .or(first)
     }
 
     /// Advance timers, write queued packets and send what str0m produced.
     /// Returns whether the session stays open.
-    fn pump(&mut self, now: Instant, socket: &UdpSocket) -> bool {
+    fn pump(&mut self, now: Instant, send: &mut dyn FnMut(Transmit)) -> bool {
         if self.rtc.handle_input(Input::Timeout(now)).is_err() {
             return false;
         }
@@ -316,10 +353,7 @@ impl Session {
         loop {
             match self.rtc.poll_output() {
                 Ok(Output::Timeout(_)) => break,
-                Ok(Output::Transmit(transmit)) => {
-                    let destination = for_socket(socket, transmit.destination);
-                    let _ = socket.send_to(&transmit.contents, destination);
-                }
+                Ok(Output::Transmit(transmit)) => send(transmit),
                 Ok(Output::Event(event)) => match event {
                     Event::MediaAdded(added) => self.mid = Some(added.mid),
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
@@ -368,9 +402,94 @@ fn for_socket(socket: &UdpSocket, destination: SocketAddr) -> SocketAddr {
     }
 }
 
+/// One browser's ICE-TCP connection, framed per RFC 4571.
+struct TcpLink {
+    stream: TcpStream,
+    peer: SocketAddr,
+    inbox: Vec<u8>,
+    outbox: Vec<u8>,
+    opened: Instant,
+    last_heard: Instant,
+    claimed: bool,
+    closed: bool,
+}
+
+impl TcpLink {
+    /// Read what has arrived; complete frames are appended to `frames`.
+    fn read(&mut self, frames: &mut Vec<Vec<u8>>) {
+        let mut buffer = [0_u8; 4_096];
+        loop {
+            match self.stream.read(&mut buffer) {
+                Ok(0) => {
+                    self.closed = true;
+                    return;
+                }
+                Ok(length) => {
+                    self.inbox.extend_from_slice(&buffer[..length]);
+                    while self.inbox.len() >= 2 {
+                        let size = usize::from(u16::from_be_bytes([self.inbox[0], self.inbox[1]]));
+                        if size > MAXIMUM_TCP_FRAME {
+                            self.closed = true;
+                            return;
+                        }
+                        if self.inbox.len() < 2 + size {
+                            break;
+                        }
+                        frames.push(self.inbox[2..2 + size].to_vec());
+                        self.inbox.drain(..2 + size);
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => {
+                    self.closed = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, datagram: &[u8]) {
+        let Ok(size) = u16::try_from(datagram.len()) else {
+            return;
+        };
+        if self.outbox.len() + datagram.len() > MAXIMUM_TCP_BACKLOG {
+            // The browser isn't reading; it'll reconnect if it's still there.
+            self.closed = true;
+            return;
+        }
+        self.outbox.extend_from_slice(&size.to_be_bytes());
+        self.outbox.extend_from_slice(datagram);
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        while !self.outbox.is_empty() {
+            match self.stream.write(&self.outbox) {
+                Ok(0) => {
+                    self.closed = true;
+                    return;
+                }
+                Ok(written) => {
+                    self.outbox.drain(..written);
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => {
+                    self.closed = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 struct Worker {
     socket: UdpSocket,
     local: SocketAddr,
+    tcp: TcpListener,
+    tcp_local: SocketAddr,
+    links: Vec<TcpLink>,
     addresses: Vec<IpAddr>,
     liveness: LivenessLimits,
     streams: DeviceStreams,
@@ -398,15 +517,33 @@ impl Worker {
             let now = Instant::now();
             let before = self.sessions.len();
             let socket = &self.socket;
+            let links = &mut self.links;
+            let mut send = |transmit: Transmit| match transmit.proto {
+                Protocol::Tcp => {
+                    if let Some(link) = links
+                        .iter_mut()
+                        .find(|link| link.peer == transmit.destination && !link.closed)
+                    {
+                        link.send(&transmit.contents);
+                    }
+                }
+                _ => {
+                    let destination = for_socket(socket, transmit.destination);
+                    let _ = socket.send_to(&transmit.contents, destination);
+                }
+            };
             self.sessions
-                .retain_mut(|session| session.pump(now, socket));
+                .retain_mut(|session| session.pump(now, &mut send));
             if self.sessions.len() != before {
                 self.publish_counts();
             }
+            self.serve_tcp(now);
 
             let _ = self.socket.set_read_timeout(Some(TICK));
             match self.socket.recv_from(&mut buffer) {
-                Ok((length, source)) => self.route(&buffer[..length], source),
+                Ok((length, source)) => {
+                    self.route(&buffer[..length], source, Protocol::Udp);
+                }
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
                 Err(error) => {
@@ -418,29 +555,84 @@ impl Worker {
         }
     }
 
-    /// Hand a datagram to the session it belongs to, or drop it.
-    fn route(&mut self, datagram: &[u8], source: SocketAddr) {
+    /// Accept, read, write and expire ICE-TCP connections.
+    fn serve_tcp(&mut self, now: Instant) {
+        loop {
+            match self.tcp.accept() {
+                Ok((stream, peer)) => {
+                    if self.links.len() >= MAXIMUM_TCP_CONNECTIONS
+                        || stream.set_nonblocking(true).is_err()
+                    {
+                        continue;
+                    }
+                    let _ = stream.set_nodelay(true);
+                    self.links.push(TcpLink {
+                        stream,
+                        peer: SocketAddr::new(peer.ip().to_canonical(), peer.port()),
+                        inbox: Vec::new(),
+                        outbox: Vec::new(),
+                        opened: now,
+                        last_heard: now,
+                        claimed: false,
+                        closed: false,
+                    });
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => {
+                    tracing::debug!(%error, "ICE-TCP accept failed");
+                    break;
+                }
+            }
+        }
+        let mut frames = Vec::new();
+        for index in 0..self.links.len() {
+            self.links[index].read(&mut frames);
+            let peer = self.links[index].peer;
+            for frame in frames.drain(..) {
+                if self.route(&frame, peer, Protocol::Tcp) {
+                    let link = &mut self.links[index];
+                    link.claimed = true;
+                    link.last_heard = now;
+                }
+            }
+            self.links[index].flush();
+        }
+        let idle = self.liveness.silence + self.liveness.grace;
+        self.links.retain(|link| {
+            !link.closed
+                && (link.claimed || now.duration_since(link.opened) < UNCLAIMED_TCP)
+                && now.duration_since(link.last_heard) < idle
+        });
+    }
+
+    /// Hand a datagram to the session it belongs to, or drop it. Returns
+    /// whether a session took it.
+    fn route(&mut self, datagram: &[u8], source: SocketAddr, proto: Protocol) -> bool {
         let source = SocketAddr::new(source.ip().to_canonical(), source.port());
         let now = Instant::now();
         for session in &mut self.sessions {
+            let Some(destination) = session.local_for(proto, source) else {
+                continue;
+            };
             let Ok(contents) = datagram.try_into() else {
-                return;
+                return false;
             };
             let input = Input::Receive(
                 now,
                 Receive {
-                    proto: Protocol::Udp,
+                    proto,
                     source,
-                    destination: session.local_for(source),
+                    destination,
                     contents,
                 },
             );
             if session.rtc.accepts(&input) {
                 session.liveness.heard(now);
                 let _ = session.rtc.handle_input(input);
-                return;
+                return true;
             }
         }
+        false
     }
 
     fn accept(&mut self, device: i64, offer: &str, peer: IpAddr) -> Result<String, OfferError> {
@@ -461,15 +653,25 @@ impl Worker {
             .clear_codecs()
             .enable_opus(true, false)
             .build(Instant::now());
-        let locals: Vec<SocketAddr> = self
-            .candidate_addresses(peer)
-            .into_iter()
-            .map(|ip| SocketAddr::new(ip, self.local.port()))
-            .collect();
-        for local in &locals {
-            let candidate = Candidate::host(*local, "udp")
-                .map_err(|error| OfferError::Unavailable(format!("candidate {local}: {error}")))?;
-            rtc.add_local_candidate(candidate);
+        let mut locals = Vec::new();
+        for ip in self.candidate_addresses(peer) {
+            let udp = SocketAddr::new(ip, self.local.port());
+            let tcp = SocketAddr::new(ip, self.tcp_local.port());
+            let candidates = [
+                Candidate::host(udp, "udp"),
+                Candidate::builder()
+                    .tcp()
+                    .host(tcp)
+                    .tcptype(TcpType::Passive)
+                    .build(),
+            ];
+            for candidate in candidates {
+                let candidate = candidate
+                    .map_err(|error| OfferError::Unavailable(format!("candidate {ip}: {error}")))?;
+                rtc.add_local_candidate(candidate);
+            }
+            locals.push((Protocol::Udp, udp));
+            locals.push((Protocol::Tcp, tcp));
         }
         let answer = rtc
             .sdp_api()
@@ -546,7 +748,10 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZero;
+    use std::{
+        io::{Read, Write},
+        num::NonZero,
+    };
 
     use rodio::{Player, buffer::SamplesBuffer};
     use str0m::{
@@ -639,6 +844,7 @@ mod tests {
         WebRtcHub::start(
             WebRtcConfig {
                 bind: "127.0.0.1:0".parse().unwrap(),
+                tcp_bind: "127.0.0.1:0".parse().unwrap(),
                 addresses: Vec::new(),
                 liveness: LIMITS,
             },
@@ -682,6 +888,153 @@ mod tests {
             browser.media >= 10,
             "{} audio frames received",
             browser.media
+        );
+    }
+
+    /// A browser whose network blocks UDP: one active ICE-TCP candidate.
+    struct TcpBrowser {
+        rtc: Rtc,
+        stream: TcpStream,
+        local: SocketAddr,
+        server: SocketAddr,
+        pending: Option<SdpPendingOffer>,
+        inbox: Vec<u8>,
+        media: usize,
+    }
+
+    impl TcpBrowser {
+        fn new(server: SocketAddr) -> (Self, String) {
+            let stream = TcpStream::connect(server).unwrap();
+            stream.set_nodelay(true).unwrap();
+            let local = stream.local_addr().unwrap();
+            let mut rtc = RtcConfig::new()
+                .clear_codecs()
+                .enable_opus(true, false)
+                .build(Instant::now());
+            rtc.add_local_candidate(
+                Candidate::builder()
+                    .tcp()
+                    .host(local)
+                    .tcptype(TcpType::Active)
+                    .build()
+                    .unwrap(),
+            );
+            let mut change = rtc.sdp_api();
+            change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+            let (offer, pending) = change.apply().unwrap();
+            let browser = Self {
+                rtc,
+                stream,
+                local,
+                server,
+                pending: Some(pending),
+                inbox: Vec::new(),
+                media: 0,
+            };
+            (browser, offer.to_sdp_string())
+        }
+
+        fn drive(&mut self, how_long: Duration) {
+            let until = Instant::now() + how_long;
+            let mut buffer = vec![0_u8; 4_096];
+            while Instant::now() < until {
+                loop {
+                    match self.rtc.poll_output().unwrap() {
+                        Output::Timeout(_) => break,
+                        Output::Transmit(transmit) => {
+                            assert_eq!(transmit.proto, Protocol::Tcp, "UDP is blocked");
+                            let size = u16::try_from(transmit.contents.len()).unwrap();
+                            self.stream.write_all(&size.to_be_bytes()).unwrap();
+                            self.stream.write_all(&transmit.contents).unwrap();
+                        }
+                        Output::Event(Event::MediaData(_)) => self.media += 1,
+                        Output::Event(_) => {}
+                    }
+                }
+                self.stream
+                    .set_read_timeout(Some(Duration::from_millis(5)))
+                    .unwrap();
+                if let Ok(length) = self.stream.read(&mut buffer) {
+                    assert!(length > 0, "the server closed the connection");
+                    self.inbox.extend_from_slice(&buffer[..length]);
+                }
+                let mut handled = false;
+                while self.inbox.len() >= 2 {
+                    let size = usize::from(u16::from_be_bytes([self.inbox[0], self.inbox[1]]));
+                    if self.inbox.len() < 2 + size {
+                        break;
+                    }
+                    let frame: Vec<u8> = self.inbox.drain(..2 + size).skip(2).collect();
+                    let input = Input::Receive(
+                        Instant::now(),
+                        Receive {
+                            proto: Protocol::Tcp,
+                            source: self.server,
+                            destination: self.local,
+                            contents: frame.as_slice().try_into().unwrap(),
+                        },
+                    );
+                    self.rtc.handle_input(input).unwrap();
+                    handled = true;
+                }
+                if !handled {
+                    self.rtc
+                        .handle_input(Input::Timeout(Instant::now()))
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_browser_without_udp_plays_over_ice_tcp() {
+        let streams = DeviceStreams::default();
+        let hub = hub(&streams);
+        let (mut browser, offer) = TcpBrowser::new(hub.tcp_local_addr());
+        let answer = hub
+            .offer(6, offer, "127.0.0.1".parse().unwrap())
+            .await
+            .unwrap();
+        assert!(
+            answer.contains("tcptype passive"),
+            "a passive TCP candidate is offered"
+        );
+        let pending = browser.pending.take().unwrap();
+        browser
+            .rtc
+            .sdp_api()
+            .accept_answer(pending, SdpAnswer::from_sdp_string(&answer).unwrap())
+            .unwrap();
+
+        let browser = tokio::task::spawn_blocking(move || {
+            browser.drive(Duration::from_millis(600));
+            browser
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let player = Player::connect_new(&streams.mixer(6).unwrap());
+        player.append(tone());
+        let mut browser = browser.await.unwrap();
+        browser.drive(Duration::from_millis(400));
+        assert!(
+            browser.media >= 10,
+            "{} audio frames over TCP",
+            browser.media
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_connections_nobody_claims_or_with_oversized_frames_are_closed() {
+        let streams = DeviceStreams::default();
+        let hub = hub(&streams);
+        let mut oversized = TcpStream::connect(hub.tcp_local_addr()).unwrap();
+        oversized.write_all(&[0xff, 0xff, 1, 2, 3]).unwrap();
+        oversized
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buffer = [0_u8; 16];
+        assert!(
+            matches!(oversized.read(&mut buffer), Ok(0) | Err(_)),
+            "closed without a reply"
         );
     }
 

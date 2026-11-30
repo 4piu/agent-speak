@@ -476,6 +476,11 @@ pub struct ServeArgs {
     #[arg(long = "webrtc-port", value_name = "PORT", requires = "web")]
     pub webrtc_port: Option<u16>,
 
+    /// TCP port for browsers whose network blocks UDP (ICE-TCP). Defaults to
+    /// the WebRTC UDP port + 1.
+    #[arg(long = "webrtc-tcp-port", value_name = "PORT", requires = "web")]
+    pub webrtc_tcp_port: Option<u16>,
+
     /// The address browsers send WebRTC audio traffic to, when it isn't one
     /// of this machine's own (for example a public IP in front of NAT).
     /// Repeatable.
@@ -583,6 +588,7 @@ impl ServeArgs {
                 trusted_proxies: self.trusted_proxies.clone(),
                 webrtc: crate::web::webrtc::WebRtcOptions {
                     port: self.webrtc_port,
+                    tcp_port: self.webrtc_tcp_port,
                     addresses: self.webrtc_addresses.clone(),
                 },
             }),
@@ -1481,6 +1487,12 @@ mod tests {
             listener,
             "same IP and port number"
         );
+        assert_eq!(
+            default.config(listener).tcp_bind,
+            "0.0.0.0:9001".parse().unwrap()
+        );
+        let any_port: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        assert_eq!(default.config(any_port).tcp_bind, any_port);
 
         let options = web(&[
             "--web",
@@ -1493,6 +1505,9 @@ mod tests {
         ]);
         let config = options.config(listener);
         assert_eq!(config.bind, "0.0.0.0:5000".parse().unwrap());
+        assert_eq!(config.tcp_bind, "0.0.0.0:5001".parse().unwrap());
+        let tcp = web(&["--web", "--webrtc-tcp-port", "443"]).config(listener);
+        assert_eq!(tcp.tcp_bind, "0.0.0.0:443".parse().unwrap());
         assert_eq!(config.addresses.len(), 2);
 
         assert!(plan(&["--webrtc-port", "5000"]).is_err(), "needs --web");

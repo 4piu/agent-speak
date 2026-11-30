@@ -170,11 +170,18 @@ impl HttpMcpServer {
                     |error| {
                         io::Error::new(
                             error.kind(),
-                            format!("can't listen on udp {}: {error}", webrtc.bind),
+                            format!(
+                                "can't listen on udp {} or tcp {}: {error}",
+                                webrtc.bind, webrtc.tcp_bind
+                            ),
                         )
                     },
                 )?;
                 eprintln!("listening on udp {} (WebRTC audio)", hub.local_addr());
+                eprintln!(
+                    "listening on tcp {} (WebRTC audio over TCP)",
+                    hub.tcp_local_addr()
+                );
                 for address in &webrtc.addresses {
                     eprintln!("offering WebRTC address {address}");
                 }
