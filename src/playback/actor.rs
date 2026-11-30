@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
     sync::{Arc, Mutex},
     thread,
@@ -268,22 +268,27 @@ pub trait PlaybackBackend: 'static {
 
 enum ActorMessage {
     Submit {
-        job: PlaybackJob,
+        playback_id: Uuid,
+        namespace: Namespace,
+        deliveries: Vec<Delivery>,
         mode: ConcurrencyMode,
         response: oneshot::Sender<Result<Acceptance, PlaybackError>>,
     },
     GetStatus {
         playback_id: Uuid,
+        scope: Option<Namespace>,
         response: oneshot::Sender<Option<PlaybackStatus>>,
     },
     Cancel {
         playback_id: Uuid,
+        scope: Option<Namespace>,
         response: oneshot::Sender<Result<Option<Cancellation>, PlaybackError>>,
     },
     GetSnapshot {
         response: oneshot::Sender<Vec<PlaybackStatus>>,
     },
     EmergencyStop {
+        scope: Option<Namespace>,
         response: oneshot::Sender<Result<EmergencyStop, PlaybackError>>,
     },
     Shutdown {
@@ -434,17 +439,43 @@ impl PlaybackHandle {
         }
     }
 
-    /// Submit a validated job and wait only for actor acceptance.
+    /// Submit a validated job on the default lane, as a local item, and
+    /// wait only for actor acceptance.
     pub async fn submit(
         &self,
         job: PlaybackJob,
+        mode: ConcurrencyMode,
+    ) -> Result<Acceptance, PlaybackError> {
+        let playback_id = job.id;
+        self.submit_to(
+            playback_id,
+            Namespace::Local,
+            vec![Delivery {
+                lane: DEFAULT_LANE.to_owned(),
+                job,
+            }],
+            mode,
+        )
+        .await
+    }
+
+    /// Submit one item for one or more devices (lanes). The agent sees one
+    /// item: playing when the first device starts it, terminal when every
+    /// device is done. A full queue on any device refuses the whole item.
+    pub async fn submit_to(
+        &self,
+        playback_id: Uuid,
+        namespace: Namespace,
+        deliveries: Vec<Delivery>,
         mode: ConcurrencyMode,
     ) -> Result<Acceptance, PlaybackError> {
         let (response, response_rx) = oneshot::channel();
         self.inner
             .tx
             .try_send(ActorMessage::Submit {
-                job,
+                playback_id,
+                namespace,
+                deliveries,
                 mode,
                 response,
             })
@@ -459,24 +490,44 @@ impl PlaybackHandle {
 
     /// Return the current or retained terminal state for an accepted ID.
     pub async fn status(&self, playback_id: Uuid) -> Result<Option<PlaybackStatus>, PlaybackError> {
+        self.status_in(playback_id, None).await
+    }
+
+    /// As [`Self::status`], but an item of another namespace is unknown.
+    pub async fn status_in(
+        &self,
+        playback_id: Uuid,
+        scope: Option<Namespace>,
+    ) -> Result<Option<PlaybackStatus>, PlaybackError> {
         let (response, response_rx) = oneshot::channel();
         self.inner
             .tx
             .try_send(ActorMessage::GetStatus {
                 playback_id,
+                scope,
                 response,
             })
             .map_err(map_try_send_error)?;
         response_rx.await.map_err(|_| PlaybackError::ActorClosed)
     }
 
-    /// Stop an active item or remove a queued item by accepted playback ID.
+    /// Stop an item on every device, or remove it from every queue.
     pub async fn cancel(&self, playback_id: Uuid) -> Result<Option<Cancellation>, PlaybackError> {
+        self.cancel_in(playback_id, None).await
+    }
+
+    /// As [`Self::cancel`], but an item of another namespace is unknown.
+    pub async fn cancel_in(
+        &self,
+        playback_id: Uuid,
+        scope: Option<Namespace>,
+    ) -> Result<Option<Cancellation>, PlaybackError> {
         let (response, response_rx) = oneshot::channel();
         self.inner
             .tx
             .try_send(ActorMessage::Cancel {
                 playback_id,
+                scope,
                 response,
             })
             .map_err(map_try_send_error)?;
@@ -493,12 +544,20 @@ impl PlaybackHandle {
         response_rx.await.map_err(|_| PlaybackError::ActorClosed)
     }
 
-    /// Stop active playback and discard every queued item.
+    /// Stop active playback and discard every queued item, on every device.
     pub async fn emergency_stop(&self) -> Result<EmergencyStop, PlaybackError> {
+        self.emergency_stop_in(None).await
+    }
+
+    /// Stop one namespace's items (`None`: everything); others keep playing.
+    pub async fn emergency_stop_in(
+        &self,
+        scope: Option<Namespace>,
+    ) -> Result<EmergencyStop, PlaybackError> {
         let (response, response_rx) = oneshot::channel();
         self.inner
             .tx
-            .try_send(ActorMessage::EmergencyStop { response })
+            .try_send(ActorMessage::EmergencyStop { scope, response })
             .map_err(map_try_send_error)?;
         response_rx.await.map_err(|_| PlaybackError::ActorClosed)?
     }
@@ -532,11 +591,65 @@ fn map_try_send_error(error: TrySendError<ActorMessage>) -> PlaybackError {
     }
 }
 
-struct Active;
+/// Who an item belongs to. Scoped status, cancellation and stop calls see
+/// only their own namespace (security-model.md §7).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Namespace {
+    /// stdio, the desktop HTTP transport, and the local control channel.
+    Local,
+    /// A web-mode workspace, by its store ID.
+    Workspace(i64),
+}
+
+/// The lane used by callers that don't address a device.
+pub const DEFAULT_LANE: &str = "";
+
+/// One device's share of an item: the lane (device) it plays on and the
+/// job to run there. The actor assigns the job's ID.
+#[derive(Debug)]
+pub struct Delivery {
+    pub lane: String,
+    pub job: PlaybackJob,
+}
 
 struct Pending {
+    entry: Uuid,
     job: PlaybackJob,
     mode: ConcurrencyMode,
+}
+
+/// One device's queue: its own active set and FIFO, so devices don't wait
+/// for each other (design.md §5).
+#[derive(Default)]
+struct Lane {
+    active: HashSet<Uuid>,
+    pending: VecDeque<Pending>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum EntryState {
+    Queued,
+    Active,
+    Done(PlaybackState, Option<String>),
+}
+
+struct Entry {
+    item: Uuid,
+    lane: String,
+    state: EntryState,
+}
+
+/// What an agent sees: one item, however many devices it plays on.
+struct Item {
+    namespace: Namespace,
+    entries: Vec<Uuid>,
+    cancelled: bool,
+}
+
+enum Started {
+    Active,
+    Queued,
+    Failed(PlaybackError),
 }
 
 struct Actor<B> {
@@ -545,8 +658,9 @@ struct Actor<B> {
     maximum_active_items: usize,
     completion_tx: Sender<CompletionMessage>,
     events: broadcast::Sender<LifecycleEvent>,
-    active: HashMap<Uuid, Active>,
-    pending: VecDeque<Pending>,
+    lanes: HashMap<String, Lane>,
+    entries: HashMap<Uuid, Entry>,
+    items: HashMap<Uuid, Item>,
     statuses: HashMap<Uuid, PlaybackStatus>,
     terminal_statuses: VecDeque<Uuid>,
     status_order: VecDeque<Uuid>,
@@ -567,8 +681,9 @@ impl<B: PlaybackBackend> Actor<B> {
             maximum_active_items,
             completion_tx,
             events,
-            active: HashMap::new(),
-            pending: VecDeque::new(),
+            lanes: HashMap::new(),
+            entries: HashMap::new(),
+            items: HashMap::new(),
             statuses: HashMap::new(),
             terminal_statuses: VecDeque::new(),
             status_order: VecDeque::new(),
@@ -581,14 +696,17 @@ impl<B: PlaybackBackend> Actor<B> {
         loop {
             select! {
                 recv(rx) -> message => match message {
-                    Ok(ActorMessage::Submit { job, mode, response }) => {
-                        self.submit(job, mode, response);
+                    Ok(ActorMessage::Submit { playback_id, namespace, deliveries, mode, response }) => {
+                        let _ = response.send(self.submit(playback_id, namespace, deliveries, mode));
                     }
-                    Ok(ActorMessage::GetStatus { playback_id, response }) => {
-                        let _ = response.send(self.statuses.get(&playback_id).copied());
+                    Ok(ActorMessage::GetStatus { playback_id, scope, response }) => {
+                        let visible = self.visible(playback_id, scope);
+                        let _ = response.send(
+                            visible.then(|| self.statuses.get(&playback_id).copied()).flatten(),
+                        );
                     }
-                    Ok(ActorMessage::Cancel { playback_id, response }) => {
-                        let _ = response.send(self.cancel(playback_id));
+                    Ok(ActorMessage::Cancel { playback_id, scope, response }) => {
+                        let _ = response.send(self.cancel(playback_id, scope));
                     }
                     Ok(ActorMessage::GetSnapshot { response }) => {
                         let statuses = self
@@ -599,8 +717,8 @@ impl<B: PlaybackBackend> Actor<B> {
                             .collect();
                         let _ = response.send(statuses);
                     }
-                    Ok(ActorMessage::EmergencyStop { response }) => {
-                        let _ = response.send(self.emergency_stop());
+                    Ok(ActorMessage::EmergencyStop { scope, response }) => {
+                        let _ = response.send(self.emergency_stop(scope));
                     }
                     Ok(ActorMessage::Shutdown { response }) => {
                         let result = self.do_shutdown();
@@ -620,217 +738,443 @@ impl<B: PlaybackBackend> Actor<B> {
         }
     }
 
-    fn submit(
-        &mut self,
-        job: PlaybackJob,
-        mode: ConcurrencyMode,
-        response: oneshot::Sender<Result<Acceptance, PlaybackError>>,
-    ) {
-        let playback_id = job.id;
-        if self.unhealthy {
-            let _ = response.send(Err(PlaybackError::Backend(
-                "playback backend is unhealthy after a failed stop".into(),
-            )));
-            return;
+    /// Whether a caller in `scope` (`None`: the whole server) may see an item.
+    fn visible(&self, playback_id: Uuid, scope: Option<Namespace>) -> bool {
+        match (scope, self.items.get(&playback_id)) {
+            (None, _) => true,
+            (Some(scope), Some(item)) => item.namespace == scope,
+            (Some(_), None) => false,
         }
-        let result = match mode {
-            ConcurrencyMode::Enqueue if !self.active.is_empty() => {
-                if self.pending.len() >= self.maximum_queue_items {
-                    Err(PlaybackError::QueueFull)
-                } else {
-                    self.pending.push_back(Pending {
-                        job,
-                        mode: ConcurrencyMode::Enqueue,
-                    });
-                    self.emit(playback_id, PlaybackState::Accepted, None);
-                    Ok(Acceptance { playback_id })
-                }
-            }
-            ConcurrencyMode::Interrupt if !self.active.is_empty() => {
-                let active = self.active.keys().copied().collect::<Vec<_>>();
-                let mut stop_error = None;
-                for playback_id in active {
-                    if let Err(error) = self.backend.stop(playback_id) {
-                        stop_error.get_or_insert(error);
-                    } else {
-                        self.active.remove(&playback_id);
-                        self.emit(playback_id, PlaybackState::Interrupted, None);
-                    }
-                }
-                if let Some(error) = stop_error {
-                    // Starting anything else could overlap output whose stop
-                    // was never confirmed. Keep the FIFO paused until restart.
-                    self.unhealthy = true;
-                    Err(error)
-                } else {
-                    let result = self.start_now(job, false);
-                    if result.is_err() {
-                        self.advance_queue();
-                    }
-                    result
-                }
-            }
-            ConcurrencyMode::Mix
-                if self.active.len() >= self.maximum_active_items || !self.pending.is_empty() =>
-            {
-                if self.pending.len() >= self.maximum_queue_items {
-                    Err(PlaybackError::QueueFull)
-                } else {
-                    self.pending.push_back(Pending {
-                        job,
-                        mode: ConcurrencyMode::Mix,
-                    });
-                    self.emit(playback_id, PlaybackState::Accepted, None);
-                    Ok(Acceptance { playback_id })
-                }
-            }
-            ConcurrencyMode::Enqueue | ConcurrencyMode::Interrupt | ConcurrencyMode::Mix => {
-                self.start_now(job, false)
-            }
-        };
-        let _ = response.send(result);
     }
 
-    fn cancel(&mut self, playback_id: Uuid) -> Result<Option<Cancellation>, PlaybackError> {
-        if self.active.contains_key(&playback_id) {
-            if let Err(error) = self.backend.stop(playback_id) {
-                self.unhealthy = true;
-                return Err(error);
+    fn submit(
+        &mut self,
+        playback_id: Uuid,
+        namespace: Namespace,
+        deliveries: Vec<Delivery>,
+        mode: ConcurrencyMode,
+    ) -> Result<Acceptance, PlaybackError> {
+        if self.unhealthy {
+            return Err(PlaybackError::Backend(
+                "playback backend is unhealthy after a failed stop".into(),
+            ));
+        }
+        if deliveries.is_empty() {
+            return Err(PlaybackError::Backend("no device to play on".into()));
+        }
+        if self.items.contains_key(&playback_id) || self.statuses.contains_key(&playback_id) {
+            return Err(PlaybackError::Backend("duplicate playback ID".into()));
+        }
+        // All or nothing: a full queue on any device refuses the whole item.
+        for delivery in &deliveries {
+            if self.would_queue(&delivery.lane, mode)
+                && self
+                    .lanes
+                    .get(&delivery.lane)
+                    .is_some_and(|lane| lane.pending.len() >= self.maximum_queue_items)
+            {
+                return Err(PlaybackError::QueueFull);
             }
-            self.active.remove(&playback_id);
-            self.emit(playback_id, PlaybackState::Interrupted, None);
-            if !self.unhealthy {
-                self.advance_queue();
-            }
-            return Ok(Some(Cancellation {
-                playback_id,
-                state: PlaybackState::Interrupted,
-                cancelled: true,
-            }));
         }
 
-        if let Some(position) = self
-            .pending
+        if mode == ConcurrencyMode::Interrupt {
+            for delivery in &deliveries {
+                self.interrupt_lane(&delivery.lane)?;
+            }
+        }
+        let mut entries = Vec::with_capacity(deliveries.len());
+        let mut outcomes = Vec::with_capacity(deliveries.len());
+        for (index, Delivery { lane, mut job }) in deliveries.into_iter().enumerate() {
+            // A single-device item keeps its playback ID all the way to the
+            // backend; extra devices get their own entry IDs.
+            let entry = if index == 0 {
+                playback_id
+            } else {
+                Uuid::new_v4()
+            };
+            job.id = entry;
+            let outcome = if self.would_queue(&lane, mode) {
+                self.lanes
+                    .entry(lane.clone())
+                    .or_default()
+                    .pending
+                    .push_back(Pending { entry, job, mode });
+                Started::Queued
+            } else {
+                match self.start_entry(entry, job, &lane) {
+                    Ok(()) => Started::Active,
+                    Err(error) => Started::Failed(error),
+                }
+            };
+            entries.push((entry, lane));
+            outcomes.push(outcome);
+        }
+
+        if outcomes
             .iter()
-            .position(|pending| pending.job.id == playback_id)
+            .all(|outcome| matches!(outcome, Started::Failed(_)))
         {
-            self.pending.remove(position);
-            self.emit(playback_id, PlaybackState::Interrupted, None);
-            return Ok(Some(Cancellation {
-                playback_id,
-                state: PlaybackState::Interrupted,
-                cancelled: true,
-            }));
+            // Nothing was accepted anywhere: report the first failure and let
+            // any interrupted lane carry on with its queue.
+            let lanes: Vec<_> = entries.iter().map(|(_, lane)| lane.clone()).collect();
+            for lane in lanes {
+                self.advance_lane(&lane);
+            }
+            return Err(match outcomes.into_iter().next() {
+                Some(Started::Failed(error)) => error,
+                _ => unreachable!("checked above"),
+            });
         }
 
-        match self.statuses.get(&playback_id).copied() {
-            Some(status) if status.state.is_terminal() => Ok(Some(Cancellation {
+        self.items.insert(
+            playback_id,
+            Item {
+                namespace,
+                entries: entries.iter().map(|(entry, _)| *entry).collect(),
+                cancelled: false,
+            },
+        );
+        let mut failed_lanes = Vec::new();
+        for ((entry, lane), outcome) in entries.into_iter().zip(outcomes) {
+            if matches!(outcome, Started::Failed(_)) {
+                failed_lanes.push(lane.clone());
+            }
+            let state = match outcome {
+                Started::Active => EntryState::Active,
+                Started::Queued => EntryState::Queued,
+                Started::Failed(error) => {
+                    EntryState::Done(PlaybackState::Failed, Some(error.to_string()))
+                }
+            };
+            self.entries.insert(
+                entry,
+                Entry {
+                    item: playback_id,
+                    lane,
+                    state,
+                },
+            );
+        }
+        self.emit(playback_id, PlaybackState::Accepted, None);
+        self.update_item(playback_id);
+        for lane in failed_lanes {
+            self.advance_lane(&lane);
+        }
+        Ok(Acceptance { playback_id })
+    }
+
+    /// Whether an item in `mode` must wait on this lane.
+    fn would_queue(&self, lane: &str, mode: ConcurrencyMode) -> bool {
+        let Some(lane) = self.lanes.get(lane) else {
+            return false;
+        };
+        match mode {
+            ConcurrencyMode::Enqueue => !lane.active.is_empty(),
+            // Interrupt stops the lane first, so it never waits.
+            ConcurrencyMode::Interrupt => false,
+            ConcurrencyMode::Mix => {
+                lane.active.len() >= self.maximum_active_items || !lane.pending.is_empty()
+            }
+        }
+    }
+
+    /// Stop everything playing on one lane, keeping its FIFO.
+    fn interrupt_lane(&mut self, lane: &str) -> Result<(), PlaybackError> {
+        let active: Vec<_> = self
+            .lanes
+            .get(lane)
+            .map(|lane| lane.active.iter().copied().collect())
+            .unwrap_or_default();
+        let mut stop_error = None;
+        for entry in active {
+            if let Err(error) = self.backend.stop(entry) {
+                stop_error.get_or_insert(error);
+            } else {
+                self.end_entry(entry, PlaybackState::Interrupted, None);
+            }
+        }
+        match stop_error {
+            // Starting anything else could overlap output whose stop was
+            // never confirmed. Keep every FIFO paused until restart.
+            Some(error) => {
+                self.unhealthy = true;
+                Err(error)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn start_entry(
+        &mut self,
+        entry: Uuid,
+        job: PlaybackJob,
+        lane: &str,
+    ) -> Result<(), PlaybackError> {
+        let completion = CompletionNotifier {
+            playback_id: entry,
+            tx: Some(self.completion_tx.clone()),
+        };
+        self.backend.start(job, completion)?;
+        self.lanes
+            .entry(lane.to_owned())
+            .or_default()
+            .active
+            .insert(entry);
+        Ok(())
+    }
+
+    /// Mark an entry finished, take it off its lane, and update its item.
+    fn end_entry(&mut self, entry: Uuid, state: PlaybackState, error: Option<String>) {
+        let Some(record) = self.entries.get_mut(&entry) else {
+            return;
+        };
+        record.state = EntryState::Done(state, error);
+        let (item, lane) = (record.item, record.lane.clone());
+        if let Some(lane) = self.lanes.get_mut(&lane) {
+            lane.active.remove(&entry);
+            lane.pending.retain(|pending| pending.entry != entry);
+        }
+        self.update_item(item);
+    }
+
+    /// Derive an item's state from its entries: playing once any device
+    /// plays it; terminal once every device is done. Completed if any
+    /// device finished it, unless it was cancelled.
+    fn update_item(&mut self, playback_id: Uuid) {
+        let Some(item) = self.items.get(&playback_id) else {
+            return;
+        };
+        let states: Vec<EntryState> = item
+            .entries
+            .iter()
+            .filter_map(|entry| self.entries.get(entry).map(|entry| entry.state.clone()))
+            .collect();
+        let current = self.statuses.get(&playback_id).map(|status| status.state);
+        if current.is_some_and(PlaybackState::is_terminal) {
+            return;
+        }
+        let all_done = states
+            .iter()
+            .all(|state| matches!(state, EntryState::Done(..)));
+        if all_done {
+            let done = |wanted: PlaybackState| {
+                states
+                    .iter()
+                    .any(|state| matches!(state, EntryState::Done(state, _) if *state == wanted))
+            };
+            let (state, error) = if item.cancelled {
+                (PlaybackState::Interrupted, None)
+            } else if done(PlaybackState::Completed) {
+                (PlaybackState::Completed, None)
+            } else if done(PlaybackState::Interrupted) {
+                (PlaybackState::Interrupted, None)
+            } else {
+                let error = states.iter().find_map(|state| match state {
+                    EntryState::Done(_, error) => error.clone(),
+                    _ => None,
+                });
+                (PlaybackState::Failed, error)
+            };
+            let entries = item.entries.clone();
+            for entry in entries {
+                self.entries.remove(&entry);
+            }
+            self.emit(playback_id, state, error);
+        } else if current == Some(PlaybackState::Accepted)
+            && states.contains(&EntryState::Active)
+        {
+            self.emit(playback_id, PlaybackState::Playing, None);
+        }
+    }
+
+    fn cancel(
+        &mut self,
+        playback_id: Uuid,
+        scope: Option<Namespace>,
+    ) -> Result<Option<Cancellation>, PlaybackError> {
+        if !self.visible(playback_id, scope) {
+            return Ok(None);
+        }
+        let Some(status) = self.statuses.get(&playback_id).copied() else {
+            return Ok(None);
+        };
+        if status.state.is_terminal() {
+            return Ok(Some(Cancellation {
                 playback_id,
                 state: status.state,
                 cancelled: false,
-            })),
-            Some(_) => Err(PlaybackError::Backend(
+            }));
+        }
+        let Some(item) = self.items.get_mut(&playback_id) else {
+            return Err(PlaybackError::Backend(
                 "playback status is inconsistent with actor state".into(),
-            )),
-            None => Ok(None),
-        }
-    }
-
-    fn emergency_stop(&mut self) -> Result<EmergencyStop, PlaybackError> {
-        let queued: Vec<_> = self
-            .pending
-            .drain(..)
-            .map(|pending| pending.job.id)
-            .collect();
-        let mut interrupted_items = queued.len();
-        for playback_id in queued {
-            self.emit(playback_id, PlaybackState::Interrupted, None);
-        }
-
-        let active = self.active.keys().copied().collect::<Vec<_>>();
-        let mut first_error = None;
-        for playback_id in active {
-            if let Err(error) = self.backend.stop(playback_id) {
-                first_error.get_or_insert(error);
-            } else {
-                self.active.remove(&playback_id);
-                self.emit(playback_id, PlaybackState::Interrupted, None);
-                interrupted_items += 1;
+            ));
+        };
+        item.cancelled = true;
+        let entries = item.entries.clone();
+        let lanes = match self.stop_entries(&entries) {
+            Ok(lanes) => lanes,
+            Err(error) => {
+                // The stop wasn't confirmed: the item still plays.
+                if let Some(item) = self.items.get_mut(&playback_id) {
+                    item.cancelled = false;
+                }
+                return Err(error);
+            }
+        };
+        if !self.unhealthy {
+            for lane in lanes {
+                self.advance_lane(&lane);
             }
         }
-        if let Some(error) = first_error {
-            self.unhealthy = true;
-            return Err(error);
-        }
+        Ok(Some(Cancellation {
+            playback_id,
+            state: PlaybackState::Interrupted,
+            cancelled: true,
+        }))
+    }
 
+    /// Stop or dequeue entries; returns the lanes they were on.
+    fn stop_entries(&mut self, entries: &[Uuid]) -> Result<Vec<String>, PlaybackError> {
+        let mut lanes = Vec::new();
+        for entry in entries {
+            let Some(record) = self.entries.get(entry) else {
+                continue;
+            };
+            let lane = record.lane.clone();
+            match record.state {
+                EntryState::Active => {
+                    if let Err(error) = self.backend.stop(*entry) {
+                        self.unhealthy = true;
+                        return Err(error);
+                    }
+                }
+                EntryState::Queued => {}
+                EntryState::Done(..) => continue,
+            }
+            self.end_entry(*entry, PlaybackState::Interrupted, None);
+            if !lanes.contains(&lane) {
+                lanes.push(lane);
+            }
+        }
+        Ok(lanes)
+    }
+
+    /// Stop every live item in `scope` (`None`: everything): queued items
+    /// first, then playing ones.
+    fn emergency_stop(&mut self, scope: Option<Namespace>) -> Result<EmergencyStop, PlaybackError> {
+        let live: Vec<Uuid> = self
+            .status_order
+            .iter()
+            .copied()
+            .filter(|playback_id| {
+                self.visible(*playback_id, scope)
+                    && self
+                        .statuses
+                        .get(playback_id)
+                        .is_some_and(|status| !status.state.is_terminal())
+            })
+            .collect();
+        let (mut queued, mut playing) = (Vec::new(), Vec::new());
+        for playback_id in live {
+            let active = self.items.get(&playback_id).is_some_and(|item| {
+                item.entries.iter().any(|entry| {
+                    self.entries
+                        .get(entry)
+                        .is_some_and(|entry| entry.state == EntryState::Active)
+                })
+            });
+            if active {
+                playing.push(playback_id)
+            } else {
+                queued.push(playback_id)
+            }
+        }
+        let mut interrupted_items = 0;
+        let mut lanes = Vec::new();
+        for playback_id in queued.into_iter().chain(playing) {
+            let Some(item) = self.items.get_mut(&playback_id) else {
+                continue;
+            };
+            item.cancelled = true;
+            let entries = item.entries.clone();
+            let stopped = match self.stop_entries(&entries) {
+                Ok(stopped) => stopped,
+                Err(error) => {
+                    if let Some(item) = self.items.get_mut(&playback_id) {
+                        item.cancelled = false;
+                    }
+                    return Err(error);
+                }
+            };
+            for lane in stopped {
+                if !lanes.contains(&lane) {
+                    lanes.push(lane);
+                }
+            }
+            interrupted_items += 1;
+        }
+        // A scoped stop leaves other workspaces' queues running.
+        if scope.is_some() && !self.unhealthy {
+            for lane in lanes {
+                self.advance_lane(&lane);
+            }
+        }
         Ok(EmergencyStop { interrupted_items })
     }
 
-    fn start_now(
-        &mut self,
-        job: PlaybackJob,
-        previously_accepted: bool,
-    ) -> Result<Acceptance, PlaybackError> {
-        let playback_id = job.id;
-        let completion = CompletionNotifier {
-            playback_id,
-            tx: Some(self.completion_tx.clone()),
-        };
-        match self.backend.start(job, completion) {
-            Ok(()) => {
-                self.active.insert(playback_id, Active);
-                if !previously_accepted {
-                    self.emit(playback_id, PlaybackState::Accepted, None);
-                }
-                self.emit(playback_id, PlaybackState::Playing, None);
-                Ok(Acceptance { playback_id })
-            }
-            Err(error) => {
-                if previously_accepted {
-                    self.emit(playback_id, PlaybackState::Failed, Some(error.to_string()));
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn finish(&mut self, playback_id: Uuid, completion: BackendCompletion) {
-        if !self.active.contains_key(&playback_id) {
+    fn finish(&mut self, entry: Uuid, completion: BackendCompletion) {
+        let Some(lane) = self
+            .entries
+            .get(&entry)
+            .filter(|record| record.state == EntryState::Active)
+            .map(|record| record.lane.clone())
+        else {
             // A completion that races with a confirmed interrupt belongs to the
             // old item and must not advance the replacement.
             return;
-        }
-
-        self.active.remove(&playback_id);
-        self.backend.finished(playback_id);
+        };
+        self.backend.finished(entry);
         match completion {
-            BackendCompletion::Completed => {
-                self.emit(playback_id, PlaybackState::Completed, None);
-            }
+            BackendCompletion::Completed => self.end_entry(entry, PlaybackState::Completed, None),
             BackendCompletion::Failed(error) => {
-                self.emit(playback_id, PlaybackState::Failed, Some(error));
+                self.end_entry(entry, PlaybackState::Failed, Some(error))
             }
         }
         if !self.unhealthy {
-            self.advance_queue();
+            self.advance_lane(&lane);
         }
     }
 
-    fn advance_queue(&mut self) {
+    fn advance_lane(&mut self, lane_name: &str) {
         loop {
-            let Some(next) = self.pending.front() else {
+            let Some(lane) = self.lanes.get_mut(lane_name) else {
                 return;
             };
-            let can_start = if self.active.is_empty() {
-                true
-            } else {
-                next.mode == ConcurrencyMode::Mix && self.active.len() < self.maximum_active_items
+            let Some(next) = lane.pending.front() else {
+                return;
             };
+            let can_start = lane.active.is_empty()
+                || (next.mode == ConcurrencyMode::Mix
+                    && lane.active.len() < self.maximum_active_items);
             if !can_start {
                 return;
             }
-            let Pending { job, mode } = self.pending.pop_front().expect("front checked");
-            let started = self.start_now(job, true).is_ok();
+            let Pending { entry, job, mode } = lane.pending.pop_front().expect("front checked");
+            let started = match self.start_entry(entry, job, lane_name) {
+                Ok(()) => {
+                    if let Some(record) = self.entries.get_mut(&entry) {
+                        record.state = EntryState::Active;
+                        let item = record.item;
+                        self.update_item(item);
+                    }
+                    true
+                }
+                Err(error) => {
+                    self.end_entry(entry, PlaybackState::Failed, Some(error.to_string()));
+                    false
+                }
+            };
             if started && mode != ConcurrencyMode::Mix {
                 return;
             }
@@ -838,24 +1182,28 @@ impl<B: PlaybackBackend> Actor<B> {
     }
 
     fn do_shutdown(&mut self) -> Result<(), PlaybackError> {
-        let discarded: Vec<_> = self
-            .pending
-            .drain(..)
-            .map(|pending| pending.job.id)
-            .collect();
-        for playback_id in discarded {
-            self.emit(playback_id, PlaybackState::Interrupted, None);
-        }
         let mut first_error = None;
-        let active = self.active.keys().copied().collect::<Vec<_>>();
-        for playback_id in active {
-            if let Err(error) = self.backend.stop(playback_id)
-                && first_error.is_none()
-            {
-                first_error = Some(error);
+        let live: Vec<Uuid> = self.items.keys().copied().collect();
+        for playback_id in live {
+            let Some(item) = self.items.get_mut(&playback_id) else {
+                continue;
+            };
+            item.cancelled = true;
+            for entry in item.entries.clone() {
+                let state = self.entries.get(&entry).map(|record| record.state.clone());
+                match state {
+                    Some(EntryState::Active) => {
+                        if let Err(error) = self.backend.stop(entry)
+                            && first_error.is_none()
+                        {
+                            first_error = Some(error);
+                        }
+                    }
+                    Some(EntryState::Queued) => {}
+                    _ => continue,
+                }
+                self.end_entry(entry, PlaybackState::Interrupted, None);
             }
-            self.active.remove(&playback_id);
-            self.emit(playback_id, PlaybackState::Interrupted, None);
         }
         if let Err(error) = self.backend.shutdown()
             && first_error.is_none()
@@ -883,6 +1231,7 @@ impl<B: PlaybackBackend> Actor<B> {
             while self.terminal_statuses.len() > PLAYBACK_STATUS_RETENTION_ITEMS {
                 if let Some(expired) = self.terminal_statuses.pop_front() {
                     self.statuses.remove(&expired);
+                    self.items.remove(&expired);
                     self.status_order
                         .retain(|playback_id| *playback_id != expired);
                 }
@@ -1914,6 +2263,256 @@ mod tests {
         control.wait_started(8).await;
         assert_eq!(control.started(), accepted);
         handle.shutdown().await.unwrap();
+    }
+
+    fn to(lanes: &[&str]) -> Vec<Delivery> {
+        lanes
+            .iter()
+            .map(|lane| Delivery {
+                lane: (*lane).to_owned(),
+                job: job(Uuid::nil()),
+            })
+            .collect()
+    }
+
+    fn fail(control: &MultiControl, entry: Uuid) {
+        control
+            .0
+            .lock()
+            .unwrap()
+            .completions
+            .remove(&entry)
+            .expect("missing completion")
+            .fail("device dropped");
+    }
+
+    #[tokio::test]
+    async fn each_device_has_its_own_queue() {
+        let (handle, control) = setup_multi(4);
+        let (desk, phone, desk_next) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let local = Namespace::Local;
+        let enqueue = ConcurrencyMode::Enqueue;
+        handle
+            .submit_to(desk, local, to(&["desk"]), enqueue)
+            .await
+            .unwrap();
+        // Another device doesn't wait for the desk.
+        handle
+            .submit_to(phone, local, to(&["phone"]), enqueue)
+            .await
+            .unwrap();
+        control.wait_started(2).await;
+        assert_eq!(control.started(), vec![desk, phone]);
+        // The desk's own queue still holds the next desk item.
+        handle
+            .submit_to(desk_next, local, to(&["desk"]), enqueue)
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.status(desk_next).await.unwrap().unwrap().state,
+            PlaybackState::Accepted
+        );
+        // Interrupting the phone leaves the desk playing.
+        let replacement = Uuid::new_v4();
+        handle
+            .submit_to(
+                replacement,
+                local,
+                to(&["phone"]),
+                ConcurrencyMode::Interrupt,
+            )
+            .await
+            .unwrap();
+        wait_status(&handle, phone, PlaybackState::Interrupted).await;
+        assert_eq!(
+            handle.status(desk).await.unwrap().unwrap().state,
+            PlaybackState::Playing
+        );
+        control.complete(desk);
+        wait_status(&handle, desk_next, PlaybackState::Playing).await;
+    }
+
+    #[tokio::test]
+    async fn a_tag_plays_one_item_on_every_device() {
+        let (handle, control) = setup_multi(4);
+        let item = Uuid::new_v4();
+        let mut events = handle.subscribe();
+        handle
+            .submit_to(
+                item,
+                Namespace::Local,
+                to(&["desk", "phone"]),
+                ConcurrencyMode::Enqueue,
+            )
+            .await
+            .unwrap();
+        control.wait_started(2).await;
+        let entries = control.started();
+        assert_eq!(entries[0], item, "the first device keeps the playback ID");
+        assert_ne!(entries[1], item);
+
+        control.complete(entries[0]);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(
+            handle.status(item).await.unwrap().unwrap().state,
+            PlaybackState::Playing,
+            "not complete while another device still plays it"
+        );
+        // A device dropping mid-item doesn't fail what another device played.
+        fail(&control, entries[1]);
+        wait_status(&handle, item, PlaybackState::Completed).await;
+
+        // Agents and history see one item: accepted, playing, completed.
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            assert_eq!(event.playback_id, item);
+            seen.push(event.state);
+        }
+        assert_eq!(
+            seen,
+            [
+                PlaybackState::Accepted,
+                PlaybackState::Playing,
+                PlaybackState::Completed
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_item_fails_only_if_every_device_drops_it() {
+        let (handle, control) = setup_multi(4);
+        let item = Uuid::new_v4();
+        handle
+            .submit_to(
+                item,
+                Namespace::Local,
+                to(&["desk", "phone"]),
+                ConcurrencyMode::Enqueue,
+            )
+            .await
+            .unwrap();
+        control.wait_started(2).await;
+        let entries = control.started();
+        fail(&control, entries[0]);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(
+            handle.status(item).await.unwrap().unwrap().state,
+            PlaybackState::Playing
+        );
+        fail(&control, entries[1]);
+        wait_status(&handle, item, PlaybackState::Failed).await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_removes_an_item_from_every_device() {
+        let (handle, control) = setup_multi(4);
+        let local = Namespace::Local;
+        let blocker = Uuid::new_v4();
+        handle
+            .submit_to(blocker, local, to(&["phone"]), ConcurrencyMode::Enqueue)
+            .await
+            .unwrap();
+        // Plays on the desk now, waits behind the blocker on the phone.
+        let item = Uuid::new_v4();
+        handle
+            .submit_to(
+                item,
+                local,
+                to(&["desk", "phone"]),
+                ConcurrencyMode::Enqueue,
+            )
+            .await
+            .unwrap();
+        control.wait_started(2).await;
+        let cancelled = handle.cancel(item).await.unwrap().unwrap();
+        assert!(cancelled.cancelled);
+        assert_eq!(
+            handle.status(item).await.unwrap().unwrap().state,
+            PlaybackState::Interrupted
+        );
+        assert!(control.0.lock().unwrap().stopped.contains(&item));
+        // The phone's queued copy is gone too: finishing the blocker starts nothing.
+        control.complete(blocker);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(control.started().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_on_any_device_refuses_the_whole_item() {
+        let (handle, control) = setup_multi(1);
+        let local = Namespace::Local;
+        let enqueue = ConcurrencyMode::Enqueue;
+        handle
+            .submit_to(Uuid::new_v4(), local, to(&["phone"]), enqueue)
+            .await
+            .unwrap();
+        handle
+            .submit_to(Uuid::new_v4(), local, to(&["phone"]), enqueue)
+            .await
+            .unwrap();
+        control.wait_started(1).await;
+        let item = Uuid::new_v4();
+        assert_eq!(
+            handle
+                .submit_to(item, local, to(&["desk", "phone"]), enqueue)
+                .await,
+            Err(PlaybackError::QueueFull)
+        );
+        assert_eq!(handle.status(item).await.unwrap(), None);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(
+            control.started().len(),
+            1,
+            "nothing started on the desk either"
+        );
+    }
+
+    #[tokio::test]
+    async fn workspaces_cannot_see_or_stop_each_others_items() {
+        let (handle, control) = setup_multi(4);
+        let (work, home) = (Namespace::Workspace(1), Namespace::Workspace(2));
+        let theirs = Uuid::new_v4();
+        let ours = Uuid::new_v4();
+        let enqueue = ConcurrencyMode::Enqueue;
+        handle
+            .submit_to(theirs, work, to(&["desk"]), enqueue)
+            .await
+            .unwrap();
+        handle
+            .submit_to(ours, home, to(&["phone"]), enqueue)
+            .await
+            .unwrap();
+        control.wait_started(2).await;
+
+        assert_eq!(handle.status_in(theirs, Some(home)).await.unwrap(), None);
+        assert_eq!(handle.cancel_in(theirs, Some(home)).await.unwrap(), None);
+        assert_eq!(
+            handle
+                .status_in(theirs, Some(work))
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            PlaybackState::Playing
+        );
+
+        // A workspace's stop covers its own items only.
+        let stopped = handle.emergency_stop_in(Some(home)).await.unwrap();
+        assert_eq!(stopped.interrupted_items, 1);
+        assert_eq!(
+            handle.status(ours).await.unwrap().unwrap().state,
+            PlaybackState::Interrupted
+        );
+        assert_eq!(
+            handle.status(theirs).await.unwrap().unwrap().state,
+            PlaybackState::Playing
+        );
+        // The unscoped stop (the web UI's) covers everything.
+        assert_eq!(handle.emergency_stop().await.unwrap().interrupted_items, 1);
+        assert_eq!(
+            handle.status(theirs).await.unwrap().unwrap().state,
+            PlaybackState::Interrupted
+        );
     }
 
     #[tokio::test]

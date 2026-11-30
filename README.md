@@ -508,7 +508,11 @@ it cannot decode.
 | `play_audio_source` | Play an arbitrary local audio file when enabled |
 
 Calls are fire-and-forget: acceptance means the item entered the playback
-queue, not that it finished or was audible. `enqueue` adds to the FIFO queue;
+queue, not that it finished or was audible. Each output device has its own
+queue, and the modes below apply per device. An item sent to a `tag` plays on
+every listening device carrying it, and agents see it as one item: `playing`
+once any device starts it, terminal once every device is done, and `completed`
+if at least one device played it to the end. `enqueue` adds to the FIFO queue;
 `interrupt` stops every active item, starts the replacement, and retains queued
 items. When startup policy allows `mix`, it starts beside active playback until
 `maximum_mix_streams` is reached, then waits in the same FIFO. An earlier

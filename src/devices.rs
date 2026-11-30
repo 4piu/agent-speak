@@ -19,7 +19,7 @@ use std::{
 use crate::{
     config::{DEFAULT_TAG, DeviceSummary, OutputsConfig, ServerOutputConfig, ServerOutputKind},
     playback::OutputTarget,
-    store::{DEFAULT_WORKSPACE, DeviceKind, Store},
+    store::{DEFAULT_WORKSPACE, DeviceKind, Store, UserId, WorkspaceId},
 };
 
 /// What an agent asked for.
@@ -209,17 +209,26 @@ impl DeviceDirectory {
         let _ = self.store.set(store);
     }
 
-    /// The devices now, and what the caller's workspace may use.
-    pub async fn snapshot(&self) -> (Vec<Device>, Allowed) {
+    /// The devices now, and what the caller's workspace may use. `None`
+    /// is a local caller: the owner's `default` workspace.
+    pub async fn snapshot(&self, caller: Option<(UserId, WorkspaceId)>) -> (Vec<Device>, Allowed) {
         let mut devices = self.server.to_vec();
         let Some(store) = self.store.get().cloned() else {
             return (devices, Allowed::all());
         };
-        // Phase 1: one user and its `default` workspace.
         let found = tokio::task::spawn_blocking(move || -> crate::store::Result<_> {
-            let owner = store.ensure_owner()?;
-            let user = store.user(owner.id);
-            let allowed = user.workspace(DEFAULT_WORKSPACE)?.allowed_selectors()?;
+            let (user, allowed) = match caller {
+                Some((user, workspace)) => {
+                    let scope = store.user(user);
+                    let allowed = scope.workspace_by_id(workspace)?.allowed_selectors()?;
+                    (scope, allowed)
+                }
+                None => {
+                    let scope = store.user(store.ensure_owner()?.id);
+                    let allowed = scope.workspace(DEFAULT_WORKSPACE)?.allowed_selectors()?;
+                    (scope, allowed)
+                }
+            };
             Ok((user.devices()?, allowed))
         })
         .await;
@@ -389,7 +398,7 @@ mod tests {
     #[tokio::test]
     async fn the_directory_follows_browser_devices_and_workspace_limits() {
         let directory = DeviceDirectory::new(&OutputsConfig::default());
-        let (devices, _) = directory.snapshot().await;
+        let (devices, _) = directory.snapshot(None).await;
         assert_eq!(devices.len(), 1, "stdio: the profile's outputs only");
 
         let store = Arc::new(Store::open_in_memory().unwrap());
@@ -399,7 +408,7 @@ mod tests {
             .user(owner.id)
             .add_browser_device("phone", &["default", "pocket"])
             .unwrap();
-        let (devices, allowed) = directory.snapshot().await;
+        let (devices, allowed) = directory.snapshot(None).await;
         let shown = summaries(&devices, &allowed);
         assert_eq!(
             shown
@@ -426,7 +435,7 @@ mod tests {
         );
 
         store.user(owner.id).remove_device(&phone.name).unwrap();
-        let (devices, allowed) = directory.snapshot().await;
+        let (devices, allowed) = directory.snapshot(None).await;
         assert_eq!(summaries(&devices, &allowed).len(), 1);
     }
 

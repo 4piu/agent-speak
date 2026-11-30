@@ -292,6 +292,13 @@ pub struct UserId(i64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WorkspaceId(i64);
 
+impl WorkspaceId {
+    /// The raw row ID, for namespacing in-memory state per workspace.
+    pub fn get(self) -> i64 {
+        self.0
+    }
+}
+
 #[cfg(test)]
 impl UserId {
     pub(crate) fn for_tests(id: i64) -> Self {

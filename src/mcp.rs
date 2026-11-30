@@ -28,9 +28,10 @@ use windows::Win32::{
 };
 
 use rmcp::{
-    ServerHandler,
+    RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig},
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
@@ -48,10 +49,13 @@ use crate::{
     devices::{self, DeviceDirectory, Route, Selector},
     history::{HistoryMetadata, HistoryRecorder},
     playback::{
-        ConcurrencyMode, OutputTarget, PlaybackError, PlaybackHandle, PlaybackJob, PlaybackState,
-        PreparedAudio, RodioAudio, SystemBackend, SystemTts, TtsAdapter, TtsCapabilities,
+        ConcurrencyMode, Delivery, Namespace, OutputTarget, PlaybackError, PlaybackHandle,
+        PlaybackJob, PlaybackState, PreparedAudio, RodioAudio, SystemBackend, SystemTts,
+        TtsAdapter, TtsCapabilities,
     },
     provider::{UtterPipeTts, projected_utterance_options_schema, validate_utterance_options},
+    store::{UserId, WorkspaceId},
+    web::McpCaller,
 };
 
 const TOOL_NAMES: [&str; 7] = [
@@ -64,7 +68,7 @@ const TOOL_NAMES: [&str; 7] = [
     "play_audio_source",
 ];
 
-const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Address a device with `device` (a name) or `tag`; with neither, playback goes to the user's `default` tag. If nothing is listening there, the call fails with nothing_listening and nothing is queued. enqueue waits behind active playback; interrupt stops every active item, starts the replacement, and retains already queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in the FIFO. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
+const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Address a device with `device` (a name) or `tag`; with neither, playback goes to the user's `default` tag. If nothing is listening there, the call fails with nothing_listening and nothing is queued. Each device has its own queue: enqueue waits behind that device's active playback; interrupt stops what that device is playing, starts the replacement, and retains its queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in that device's FIFO. A tag plays one item on every listening device carrying it; it is playing once any device starts it, and terminal once every device is done. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; completed means the audio was played out on at least one device, not that anyone heard it; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
 
 #[derive(Debug, Error)]
 pub enum ServerStartupError {
@@ -147,6 +151,42 @@ impl TtsAdapter for ConfiguredTts {
         match self {
             Self::System(tts) => tts.finished(playback_id),
             Self::Utterpipe(tts) => tts.finished(playback_id),
+        }
+    }
+}
+
+/// Who is calling: from the web guards' identity on an HTTP request, else a
+/// local caller (stdio, the desktop transport).
+#[derive(Clone, Copy, Debug)]
+struct Caller {
+    namespace: Namespace,
+    workspace: Option<(UserId, WorkspaceId)>,
+}
+
+impl Caller {
+    const LOCAL: Self = Self {
+        namespace: Namespace::Local,
+        workspace: None,
+    };
+
+    /// rmcp copies the HTTP request's parts, with the identity the web
+    /// guards attached, into each tool call's context.
+    fn of(context: &RequestContext<RoleServer>) -> Self {
+        Self::from_parts(context.extensions.get::<axum::http::request::Parts>())
+    }
+
+    fn from_parts(parts: Option<&axum::http::request::Parts>) -> Self {
+        let identity = parts
+            .and_then(|parts| parts.extensions.get::<McpCaller>())
+            .copied();
+        let (user, workspace) = match identity {
+            Some(McpCaller::Agent(agent)) => (agent.user, agent.workspace),
+            Some(McpCaller::Guest(guest)) => (guest.user, guest.workspace),
+            None => return Self::LOCAL,
+        };
+        Self {
+            namespace: Namespace::Workspace(workspace.get()),
+            workspace: Some((user, workspace)),
         }
     }
 }
@@ -360,54 +400,58 @@ impl AgentSpeakServer {
         ))
     }
 
-    /// The device a call goes to, by the agent's `device` or `tag`
-    /// (design.md §5). Returns its name, for history, and its route.
-    async fn resolve_device(
+    /// The devices a call goes to, by the agent's `device` or `tag`
+    /// (design.md §5): each one's name, for history, and its route.
+    async fn resolve_devices(
         &self,
+        caller: &Caller,
         device: Option<String>,
         tag: Option<String>,
-    ) -> Result<(String, OutputTarget), ToolFailure> {
+    ) -> Result<Vec<(String, OutputTarget)>, ToolFailure> {
         let selector = Selector::from_arguments(device, tag)
             .map_err(|error| ToolFailure::new("invalid_selector", error.to_string(), false))?;
-        let (devices, allowed) = self.directory.snapshot().await;
+        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
         let found = devices::resolve(&devices, &allowed, &selector).map_err(|error| {
             // Nothing listening may change any moment; an unknown name won't.
             let retryable = matches!(error, devices::ResolveError::NothingListening(_));
             ToolFailure::new(error.code(), error.to_string(), retryable)
         })?;
-        match found.as_slice() {
-            [one] => match &one.route {
-                Route::Server(target) => Ok((one.name.clone(), target.clone())),
+        found
+            .into_iter()
+            .map(|device| match &device.route {
+                Route::Server(target) => Ok((device.name.clone(), target.clone())),
                 // Browser streaming arrives with the device stream engine.
                 Route::Browser(_) => Err(ToolFailure::new(
                     "nothing_listening",
                     format!("no {selector} is listening"),
                     true,
                 )),
-            },
-            several => Err(ToolFailure::new(
-                "several_devices",
-                format!(
-                    "{selector} matches {} listening devices; playing on several at once isn't available yet, so name one device",
-                    several.len()
-                ),
-                false,
-            )),
-        }
+            })
+            .collect()
     }
 
-    async fn accept_job(
+    /// Queue one item: one job per device, seen by the agent as one item.
+    async fn accept(
         &self,
-        job: PlaybackJob,
+        caller: &Caller,
+        playback_id: Uuid,
+        jobs: Vec<(String, PlaybackJob)>,
         mode: ConcurrencyMode,
         history_metadata: HistoryMetadata,
     ) -> Result<AcceptanceOutput, ToolFailure> {
-        let playback_id = job.id;
         if let Some(history) = &self.history {
             history.track(playback_id, history_metadata);
         }
+        let deliveries = jobs
+            .into_iter()
+            .map(|(lane, job)| Delivery { lane, job })
+            .collect();
 
-        match self.playback.submit(job, mode).await {
+        match self
+            .playback
+            .submit_to(playback_id, caller.namespace, deliveries, mode)
+            .await
+        {
             Ok(accepted) => Ok(AcceptanceOutput {
                 playback_id: accepted.playback_id.to_string(),
                 status: "accepted",
@@ -472,11 +516,8 @@ impl AgentSpeakServer {
         annotations(title = "Get Audio Capabilities", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<EffectiveCapabilities>()
     )]
-    async fn get_audio_capabilities(&self) -> CallToolResult {
-        let (devices, allowed) = self.directory.snapshot().await;
-        let mut capabilities = self.capabilities.as_ref().clone();
-        capabilities.devices = devices::summaries(&devices, &allowed);
-        Self::result(&capabilities)
+    async fn get_audio_capabilities(&self, context: RequestContext<RoleServer>) -> CallToolResult {
+        self.get_audio_capabilities_as(Caller::of(&context)).await
     }
 
     #[tool(
@@ -488,21 +529,10 @@ impl AgentSpeakServer {
     async fn cancel_playback(
         &self,
         Parameters(input): Parameters<PlaybackIdInput>,
+        context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        let playback_id = match parse_playback_id(&input.playback_id) {
-            Ok(playback_id) => playback_id,
-            Err(error) => return error.into_result(),
-        };
-        match self.playback.cancel(playback_id).await {
-            Ok(Some(cancellation)) => Self::result(&CancellationOutput {
-                playback_id: cancellation.playback_id.to_string(),
-                status: playback_state_name(cancellation.state),
-                terminal: cancellation.state.is_terminal(),
-                cancelled: cancellation.cancelled,
-            }),
-            Ok(None) => unknown_playback_id().into_result(),
-            Err(error) => ToolFailure::from_playback(error).into_result(),
-        }
+        self.cancel_playback_as(Caller::of(&context), Parameters(input))
+            .await
     }
 
     #[tool(
@@ -514,22 +544,10 @@ impl AgentSpeakServer {
     async fn get_playback_status(
         &self,
         Parameters(input): Parameters<PlaybackIdInput>,
+        context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        let playback_id = match parse_playback_id(&input.playback_id) {
-            Ok(playback_id) => playback_id,
-            Err(error) => return error.into_result(),
-        };
-        match self.playback.status(playback_id).await {
-            Ok(Some(status)) => Self::result(&PlaybackStatusOutput {
-                playback_id: status.playback_id.to_string(),
-                status: playback_state_name(status.state),
-                terminal: status.state.is_terminal(),
-                error_code: (status.state == PlaybackState::Failed)
-                    .then_some("playback_unavailable"),
-            }),
-            Ok(None) => unknown_playback_id().into_result(),
-            Err(error) => ToolFailure::from_playback(error).into_result(),
-        }
+        self.get_playback_status_as(Caller::of(&context), Parameters(input))
+            .await
     }
 
     #[tool(
@@ -561,6 +579,107 @@ impl AgentSpeakServer {
     async fn play_audio_cue(
         &self,
         Parameters(input): Parameters<PlayAudioCueInput>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.play_audio_cue_as(Caller::of(&context), Parameters(input))
+            .await
+    }
+
+    #[tool(
+        name = "speak_text",
+        description = "Audibly speak arbitrary plain text when the user requests spoken output; do not use it merely because the tool is available. This is a non-idempotent side effect: success means queue acceptance, not completed or audible speech, so do not repeat it merely because completion is unconfirmed. Omit optional fields to use configured defaults.",
+        annotations(title = "Speak Text Audibly", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = true),
+        output_schema = rmcp::handler::server::tool::schema_for_type::<AcceptanceOutput>()
+    )]
+    async fn speak_text(
+        &self,
+        Parameters(input): Parameters<SpeakTextInput>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.speak_text_as(Caller::of(&context), Parameters(input))
+            .await
+    }
+
+    #[tool(
+        name = "play_audio_source",
+        description = "Audibly play an absolute local regular audio file when the user requests it. This is a non-idempotent side effect: success means queue acceptance, not completed or audible playback, so do not repeat it merely because completion is unconfirmed. Omit optional fields to use configured defaults.",
+        annotations(title = "Play Local Audio File", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
+        output_schema = rmcp::handler::server::tool::schema_for_type::<AcceptanceOutput>()
+    )]
+    async fn play_audio_source(
+        &self,
+        Parameters(input): Parameters<PlaySourceInput>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.play_audio_source_as(Caller::of(&context), Parameters(input))
+            .await
+    }
+}
+
+impl AgentSpeakServer {
+    async fn get_audio_capabilities_as(&self, caller: Caller) -> CallToolResult {
+        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
+        let mut capabilities = self.capabilities.as_ref().clone();
+        capabilities.devices = devices::summaries(&devices, &allowed);
+        Self::result(&capabilities)
+    }
+
+    async fn cancel_playback_as(
+        &self,
+        caller: Caller,
+        Parameters(input): Parameters<PlaybackIdInput>,
+    ) -> CallToolResult {
+        let playback_id = match parse_playback_id(&input.playback_id) {
+            Ok(playback_id) => playback_id,
+            Err(error) => return error.into_result(),
+        };
+        // Another workspace's item is as unknown as a made-up ID.
+        match self
+            .playback
+            .cancel_in(playback_id, Some(caller.namespace))
+            .await
+        {
+            Ok(Some(cancellation)) => Self::result(&CancellationOutput {
+                playback_id: cancellation.playback_id.to_string(),
+                status: playback_state_name(cancellation.state),
+                terminal: cancellation.state.is_terminal(),
+                cancelled: cancellation.cancelled,
+            }),
+            Ok(None) => unknown_playback_id().into_result(),
+            Err(error) => ToolFailure::from_playback(error).into_result(),
+        }
+    }
+
+    async fn get_playback_status_as(
+        &self,
+        caller: Caller,
+        Parameters(input): Parameters<PlaybackIdInput>,
+    ) -> CallToolResult {
+        let playback_id = match parse_playback_id(&input.playback_id) {
+            Ok(playback_id) => playback_id,
+            Err(error) => return error.into_result(),
+        };
+        match self
+            .playback
+            .status_in(playback_id, Some(caller.namespace))
+            .await
+        {
+            Ok(Some(status)) => Self::result(&PlaybackStatusOutput {
+                playback_id: status.playback_id.to_string(),
+                status: playback_state_name(status.state),
+                terminal: status.state.is_terminal(),
+                error_code: (status.state == PlaybackState::Failed)
+                    .then_some("playback_unavailable"),
+            }),
+            Ok(None) => unknown_playback_id().into_result(),
+            Err(error) => ToolFailure::from_playback(error).into_result(),
+        }
+    }
+
+    async fn play_audio_cue_as(
+        &self,
+        caller: Caller,
+        Parameters(input): Parameters<PlayAudioCueInput>,
     ) -> CallToolResult {
         let Some(cue) = self
             .profile
@@ -582,11 +701,15 @@ impl AgentSpeakServer {
                 Ok(options) => options,
                 Err(error) => return error.into_result(),
             };
-        let (device_name, output_target) = match self.resolve_device(input.device, input.tag).await
-        {
-            Ok(target) => target,
+        let targets = match self.resolve_devices(&caller, input.device, input.tag).await {
+            Ok(targets) => targets,
             Err(error) => return error.into_result(),
         };
+        let device_names = targets
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         let playback_id = Uuid::new_v4();
         let history_metadata = HistoryMetadata {
             tool: "play_audio_cue",
@@ -597,27 +720,31 @@ impl AgentSpeakServer {
             cue_id: Some(cue.id.clone()),
             gain,
             concurrency: concurrency_name(concurrency),
-            device: device_name.clone(),
+            device: device_names,
             spoken_text: None,
         };
-        let job = match self.job_for_audio_cue(playback_id, cue, gain, output_target) {
-            Ok(job) => job,
-            Err(error) => return error.into_result(),
-        };
+        let mut jobs = Vec::with_capacity(targets.len());
+        for (name, target) in targets {
+            match self.job_for_audio_cue(playback_id, cue.clone(), gain, target) {
+                Ok(job) => jobs.push((name, job)),
+                Err(error) => return error.into_result(),
+            }
+        }
 
-        match self.accept_job(job, concurrency, history_metadata).await {
+        match self
+            .accept(&caller, playback_id, jobs, concurrency, history_metadata)
+            .await
+        {
             Ok(output) => Self::result(&output),
             Err(error) => error.into_result(),
         }
     }
 
-    #[tool(
-        name = "speak_text",
-        description = "Audibly speak arbitrary plain text when the user requests spoken output; do not use it merely because the tool is available. This is a non-idempotent side effect: success means queue acceptance, not completed or audible speech, so do not repeat it merely because completion is unconfirmed. Omit optional fields to use configured defaults.",
-        annotations(title = "Speak Text Audibly", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = true),
-        output_schema = rmcp::handler::server::tool::schema_for_type::<AcceptanceOutput>()
-    )]
-    async fn speak_text(&self, Parameters(input): Parameters<SpeakTextInput>) -> CallToolResult {
+    async fn speak_text_as(
+        &self,
+        caller: Caller,
+        Parameters(input): Parameters<SpeakTextInput>,
+    ) -> CallToolResult {
         if !self.profile.permissions.arbitrary_text || !self.profile.tts.enabled {
             return ToolFailure::new(
                 "permission_denied",
@@ -648,11 +775,15 @@ impl AgentSpeakServer {
             Ok(options) => options,
             Err(error) => return error.into_result(),
         };
-        let (device_name, output_target) = match self.resolve_device(input.device, input.tag).await
-        {
-            Ok(target) => target,
+        let targets = match self.resolve_devices(&caller, input.device, input.tag).await {
+            Ok(targets) => targets,
             Err(error) => return error.into_result(),
         };
+        let device_names = targets
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         let utterance_options: serde_json::Map<String, serde_json::Value> = input
             .utterance_options
             .unwrap_or_default()
@@ -675,31 +806,36 @@ impl AgentSpeakServer {
             cue_id: None,
             gain,
             concurrency: concurrency_name(concurrency),
-            device: device_name.clone(),
+            device: device_names,
             spoken_text,
         };
-        let job = PlaybackJob::speech_with_options_to(
-            Uuid::new_v4(),
-            input.text,
-            utterance_options,
-            gain as f32,
-            output_target,
-        );
+        let playback_id = Uuid::new_v4();
+        let jobs = targets
+            .into_iter()
+            .map(|(name, target)| {
+                let job = PlaybackJob::speech_with_options_to(
+                    playback_id,
+                    input.text.clone(),
+                    utterance_options.clone(),
+                    gain as f32,
+                    target,
+                );
+                (name, job)
+            })
+            .collect();
 
-        match self.accept_job(job, concurrency, history_metadata).await {
+        match self
+            .accept(&caller, playback_id, jobs, concurrency, history_metadata)
+            .await
+        {
             Ok(output) => Self::result(&output),
             Err(error) => error.into_result(),
         }
     }
 
-    #[tool(
-        name = "play_audio_source",
-        description = "Audibly play an absolute local regular audio file when the user requests it. This is a non-idempotent side effect: success means queue acceptance, not completed or audible playback, so do not repeat it merely because completion is unconfirmed. Omit optional fields to use configured defaults.",
-        annotations(title = "Play Local Audio File", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_type::<AcceptanceOutput>()
-    )]
-    async fn play_audio_source(
+    async fn play_audio_source_as(
         &self,
+        caller: Caller,
         Parameters(input): Parameters<PlaySourceInput>,
     ) -> CallToolResult {
         if !self.profile.permissions.arbitrary_local_audio {
@@ -718,34 +854,52 @@ impl AgentSpeakServer {
             Ok(options) => options,
             Err(error) => return error.into_result(),
         };
-        let (device_name, output_target) = match self.resolve_device(input.device, input.tag).await
-        {
-            Ok(target) => target,
+        let targets = match self.resolve_devices(&caller, input.device, input.tag).await {
+            Ok(targets) => targets,
             Err(error) => return error.into_result(),
         };
-        let prepared = match self.prepare_arbitrary_audio(&input.path) {
-            Ok(prepared) => prepared,
-            Err(error) => return error.into_result(),
-        };
+        let device_names = targets
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        // Each device reads the file through its own preflighted handle.
+        let mut prepared = Vec::with_capacity(targets.len());
+        for (name, target) in targets {
+            match self.prepare_arbitrary_audio(&input.path) {
+                Ok(audio) => prepared.push((name, audio, target)),
+                Err(error) => return error.into_result(),
+            }
+        }
         let history_metadata = HistoryMetadata {
             tool: "play_audio_source",
             source_kind: "arbitrary_local_audio",
             cue_id: None,
             gain,
             concurrency: concurrency_name(concurrency),
-            device: device_name.clone(),
+            device: device_names,
             spoken_text: None,
         };
-        let job = PlaybackJob::audio_to(Uuid::new_v4(), prepared, gain as f32, output_target);
+        let playback_id = Uuid::new_v4();
+        let jobs = prepared
+            .into_iter()
+            .map(|(name, audio, target)| {
+                (
+                    name,
+                    PlaybackJob::audio_to(playback_id, audio, gain as f32, target),
+                )
+            })
+            .collect();
 
-        match self.accept_job(job, concurrency, history_metadata).await {
+        match self
+            .accept(&caller, playback_id, jobs, concurrency, history_metadata)
+            .await
+        {
             Ok(output) => Self::result(&output),
             Err(error) => error.into_result(),
         }
     }
-}
 
-impl AgentSpeakServer {
     fn job_for_audio_cue(
         &self,
         playback_id: Uuid,
@@ -1425,6 +1579,26 @@ history_include_spoken_text = false
         );
     }
 
+    #[test]
+    fn http_callers_act_in_their_workspace_and_local_callers_locally() {
+        assert_eq!(Caller::from_parts(None).namespace, Namespace::Local);
+        let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+        assert_eq!(Caller::from_parts(Some(&parts)).namespace, Namespace::Local);
+
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let guest = {
+            store.ensure_owner().unwrap();
+            store.guest_workspace().unwrap().unwrap()
+        };
+        parts.extensions.insert(McpCaller::Guest(guest));
+        let caller = Caller::from_parts(Some(&parts));
+        assert_eq!(
+            caller.namespace,
+            Namespace::Workspace(guest.workspace.get())
+        );
+        assert_eq!(caller.workspace, Some((guest.user, guest.workspace)));
+    }
+
     #[tokio::test]
     async fn devices_resolve_by_name_or_tag_without_exposing_hardware_ids() {
         let directory = tempfile::tempdir().unwrap();
@@ -1445,43 +1619,59 @@ tags = ["office"]
         let server = profile_server(&source, directory.path());
 
         assert_eq!(
-            server.resolve_device(None, None).await.unwrap(),
-            ("speakers".to_owned(), OutputTarget::SystemDefault)
+            server
+                .resolve_devices(&Caller::LOCAL, None, None)
+                .await
+                .unwrap(),
+            [("speakers".to_owned(), OutputTarget::SystemDefault)]
         );
         assert_eq!(
             server
-                .resolve_device(Some("desk".into()), None)
+                .resolve_devices(&Caller::LOCAL, Some("desk".into()), None)
                 .await
                 .unwrap(),
-            (
+            [(
                 "desk".to_owned(),
                 OutputTarget::DeviceId("wasapi:private-endpoint-id".to_owned())
-            )
+            )]
         );
-        let code = |result: Result<(String, OutputTarget), ToolFailure>| result.unwrap_err().code;
+        let code =
+            |result: Result<Vec<(String, OutputTarget)>, ToolFailure>| result.unwrap_err().code;
         assert_eq!(
-            code(server.resolve_device(Some("garage".into()), None).await),
+            code(
+                server
+                    .resolve_devices(&Caller::LOCAL, Some("garage".into()), None)
+                    .await
+            ),
             "unknown_device"
         );
         assert_eq!(
-            code(server.resolve_device(None, Some("kitchen".into())).await),
+            code(
+                server
+                    .resolve_devices(&Caller::LOCAL, None, Some("kitchen".into()))
+                    .await
+            ),
             "nothing_listening"
         );
         assert_eq!(
             code(
                 server
-                    .resolve_device(Some("desk".into()), Some("office".into()))
+                    .resolve_devices(&Caller::LOCAL, Some("desk".into()), Some("office".into()))
                     .await
             ),
             "invalid_selector"
         );
-        // Fan-out to several devices comes with per-device queues.
+        // A tag reaches every listening device carrying it.
         assert_eq!(
-            code(server.resolve_device(None, Some("office".into())).await),
-            "several_devices"
+            server
+                .resolve_devices(&Caller::LOCAL, None, Some("office".into()))
+                .await
+                .unwrap()
+                .len(),
+            2
         );
 
-        let listed = server.get_audio_capabilities().await;
+        let listed = server.get_audio_capabilities_as(Caller::LOCAL).await;
         let json = serde_json::to_string(&listed.structured_content).unwrap();
         assert!(json.contains("\"name\":\"desk\""));
         assert!(
@@ -1503,26 +1693,32 @@ tags = ["office"]
         for path in &paths {
             fs::write(path, silent_wav()).unwrap();
             let accepted = server
-                .play_audio_source(Parameters(PlaySourceInput {
-                    path: path.clone(),
-                    gain: None,
-                    concurrency: None,
-                    device: None,
-                    tag: None,
-                }))
+                .play_audio_source_as(
+                    Caller::LOCAL,
+                    Parameters(PlaySourceInput {
+                        path: path.clone(),
+                        gain: None,
+                        concurrency: None,
+                        device: None,
+                        tag: None,
+                    }),
+                )
                 .await;
             assert_eq!(accepted.is_error, Some(false));
             assert_eq!(accepted.structured_content.unwrap()["status"], "accepted");
         }
 
         let missing = server
-            .play_audio_source(Parameters(PlaySourceInput {
-                path: config_directory.path().join("missing.wav"),
-                gain: None,
-                concurrency: None,
-                device: None,
-                tag: None,
-            }))
+            .play_audio_source_as(
+                Caller::LOCAL,
+                Parameters(PlaySourceInput {
+                    path: config_directory.path().join("missing.wav"),
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                }),
+            )
             .await;
         assert_eq!(missing.is_error, Some(true));
         assert_eq!(
@@ -1536,14 +1732,17 @@ tags = ["office"]
     async fn playback_status_is_read_only_bounded_and_sanitized() {
         let server = default_server();
         let accepted = server
-            .speak_text(Parameters(SpeakTextInput {
-                text: "status secret marker".to_owned(),
-                utterance_options: None,
-                gain: None,
-                concurrency: None,
-                device: None,
-                tag: None,
-            }))
+            .speak_text_as(
+                Caller::LOCAL,
+                Parameters(SpeakTextInput {
+                    text: "status secret marker".to_owned(),
+                    utterance_options: None,
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                }),
+            )
             .await;
         let playback_id = accepted.structured_content.unwrap()["playback_id"]
             .as_str()
@@ -1553,9 +1752,12 @@ tags = ["office"]
         let terminal = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let status = server
-                    .get_playback_status(Parameters(PlaybackIdInput {
-                        playback_id: playback_id.clone(),
-                    }))
+                    .get_playback_status_as(
+                        Caller::LOCAL,
+                        Parameters(PlaybackIdInput {
+                            playback_id: playback_id.clone(),
+                        }),
+                    )
                     .await;
                 let output = status.structured_content.unwrap();
                 if output["terminal"] == true {
@@ -1575,9 +1777,12 @@ tags = ["office"]
         assert!(!serialized.contains("path"));
 
         let invalid = server
-            .get_playback_status(Parameters(PlaybackIdInput {
-                playback_id: "not-a-uuid".to_owned(),
-            }))
+            .get_playback_status_as(
+                Caller::LOCAL,
+                Parameters(PlaybackIdInput {
+                    playback_id: "not-a-uuid".to_owned(),
+                }),
+            )
             .await;
         assert_eq!(invalid.is_error, Some(true));
         assert_eq!(
@@ -1586,9 +1791,12 @@ tags = ["office"]
         );
 
         let unknown = server
-            .get_playback_status(Parameters(PlaybackIdInput {
-                playback_id: Uuid::new_v4().to_string(),
-            }))
+            .get_playback_status_as(
+                Caller::LOCAL,
+                Parameters(PlaybackIdInput {
+                    playback_id: Uuid::new_v4().to_string(),
+                }),
+            )
             .await;
         assert_eq!(unknown.is_error, Some(true));
         assert_eq!(
@@ -1604,14 +1812,17 @@ tags = ["office"]
         let playback = PlaybackHandle::spawn(16, || Ok(HoldingBackend::default())).unwrap();
         let server = AgentSpeakServer::from_parts(config, playback, None);
         let accepted = server
-            .speak_text(Parameters(SpeakTextInput {
-                text: "cancellation privacy marker".to_owned(),
-                utterance_options: None,
-                gain: None,
-                concurrency: None,
-                device: None,
-                tag: None,
-            }))
+            .speak_text_as(
+                Caller::LOCAL,
+                Parameters(SpeakTextInput {
+                    text: "cancellation privacy marker".to_owned(),
+                    utterance_options: None,
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                }),
+            )
             .await;
         let playback_id = accepted.structured_content.unwrap()["playback_id"]
             .as_str()
@@ -1619,9 +1830,12 @@ tags = ["office"]
             .to_owned();
 
         let cancelled = server
-            .cancel_playback(Parameters(PlaybackIdInput {
-                playback_id: playback_id.clone(),
-            }))
+            .cancel_playback_as(
+                Caller::LOCAL,
+                Parameters(PlaybackIdInput {
+                    playback_id: playback_id.clone(),
+                }),
+            )
             .await;
         assert_eq!(cancelled.is_error, Some(false));
         let output = cancelled.structured_content.unwrap();
@@ -1632,9 +1846,12 @@ tags = ["office"]
         assert!(!output.to_string().contains("cancellation privacy marker"));
 
         let repeated = server
-            .cancel_playback(Parameters(PlaybackIdInput {
-                playback_id: playback_id.clone(),
-            }))
+            .cancel_playback_as(
+                Caller::LOCAL,
+                Parameters(PlaybackIdInput {
+                    playback_id: playback_id.clone(),
+                }),
+            )
             .await
             .structured_content
             .unwrap();
@@ -1642,7 +1859,7 @@ tags = ["office"]
         assert_eq!(repeated["cancelled"], false);
 
         let status = server
-            .get_playback_status(Parameters(PlaybackIdInput { playback_id }))
+            .get_playback_status_as(Caller::LOCAL, Parameters(PlaybackIdInput { playback_id }))
             .await
             .structured_content
             .unwrap();
@@ -1650,9 +1867,12 @@ tags = ["office"]
 
         for invalid_id in ["not-a-uuid".to_owned(), Uuid::new_v4().to_string()] {
             let rejected = server
-                .cancel_playback(Parameters(PlaybackIdInput {
-                    playback_id: invalid_id,
-                }))
+                .cancel_playback_as(
+                    Caller::LOCAL,
+                    Parameters(PlaybackIdInput {
+                        playback_id: invalid_id,
+                    }),
+                )
                 .await;
             assert_eq!(rejected.is_error, Some(true));
             let code = rejected.structured_content.unwrap()["error"]["code"]
@@ -1673,14 +1893,17 @@ tags = ["office"]
         let playback = PlaybackHandle::spawn(16, || Ok(StopFailingBackend::default())).unwrap();
         let server = AgentSpeakServer::from_parts(config, playback, None);
         let accepted = server
-            .speak_text(Parameters(SpeakTextInput {
-                text: "private spoken text".to_owned(),
-                utterance_options: None,
-                gain: None,
-                concurrency: None,
-                device: None,
-                tag: None,
-            }))
+            .speak_text_as(
+                Caller::LOCAL,
+                Parameters(SpeakTextInput {
+                    text: "private spoken text".to_owned(),
+                    utterance_options: None,
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                }),
+            )
             .await;
         let playback_id = accepted.structured_content.unwrap()["playback_id"]
             .as_str()
@@ -1688,9 +1911,12 @@ tags = ["office"]
             .to_owned();
 
         let rejected = server
-            .cancel_playback(Parameters(PlaybackIdInput {
-                playback_id: playback_id.clone(),
-            }))
+            .cancel_playback_as(
+                Caller::LOCAL,
+                Parameters(PlaybackIdInput {
+                    playback_id: playback_id.clone(),
+                }),
+            )
             .await;
         assert_eq!(rejected.is_error, Some(true));
         let output = rejected.structured_content.unwrap();
@@ -1700,7 +1926,7 @@ tags = ["office"]
         assert!(!serialized.contains("private spoken text"));
 
         let status = server
-            .get_playback_status(Parameters(PlaybackIdInput { playback_id }))
+            .get_playback_status_as(Caller::LOCAL, Parameters(PlaybackIdInput { playback_id }))
             .await
             .structured_content
             .unwrap();
@@ -1715,14 +1941,17 @@ tags = ["office"]
         let playback = PlaybackHandle::spawn(16, || Ok(FailingBackend)).unwrap();
         let server = AgentSpeakServer::from_parts(config, playback, None);
         let accepted = server
-            .speak_text(Parameters(SpeakTextInput {
-                text: "private spoken text".to_owned(),
-                utterance_options: None,
-                gain: None,
-                concurrency: None,
-                device: None,
-                tag: None,
-            }))
+            .speak_text_as(
+                Caller::LOCAL,
+                Parameters(SpeakTextInput {
+                    text: "private spoken text".to_owned(),
+                    utterance_options: None,
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                }),
+            )
             .await;
         let playback_id = accepted.structured_content.unwrap()["playback_id"]
             .as_str()
@@ -1732,9 +1961,12 @@ tags = ["office"]
         let terminal = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let status = server
-                    .get_playback_status(Parameters(PlaybackIdInput {
-                        playback_id: playback_id.clone(),
-                    }))
+                    .get_playback_status_as(
+                        Caller::LOCAL,
+                        Parameters(PlaybackIdInput {
+                            playback_id: playback_id.clone(),
+                        }),
+                    )
                     .await
                     .structured_content
                     .unwrap();
@@ -1767,13 +1999,16 @@ tags = ["office"]
 
         fs::write(&path, b"MZ untrusted non-audio payload").unwrap();
         let rejected = server
-            .play_audio_cue(Parameters(PlayAudioCueInput {
-                cue_id: "mutable".into(),
-                gain: None,
-                concurrency: None,
-                device: None,
-                tag: None,
-            }))
+            .play_audio_cue_as(
+                Caller::LOCAL,
+                Parameters(PlayAudioCueInput {
+                    cue_id: "mutable".into(),
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                }),
+            )
             .await;
         assert_eq!(rejected.is_error, Some(true));
         assert_eq!(
@@ -1783,13 +2018,16 @@ tags = ["office"]
 
         fs::write(&path, silent_wav()).unwrap();
         let accepted = server
-            .play_audio_cue(Parameters(PlayAudioCueInput {
-                cue_id: "mutable".into(),
-                gain: None,
-                concurrency: None,
-                device: None,
-                tag: None,
-            }))
+            .play_audio_cue_as(
+                Caller::LOCAL,
+                Parameters(PlayAudioCueInput {
+                    cue_id: "mutable".into(),
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                }),
+            )
             .await;
         assert_eq!(accepted.is_error, Some(false));
         server.shutdown().await.unwrap();
@@ -1811,14 +2049,17 @@ tags = ["office"]
         server.history = Some(history);
 
         let result = server
-            .speak_text(Parameters(SpeakTextInput {
-                text: "integration secret marker".to_owned(),
-                utterance_options: None,
-                gain: None,
-                concurrency: None,
-                device: None,
-                tag: None,
-            }))
+            .speak_text_as(
+                Caller::LOCAL,
+                Parameters(SpeakTextInput {
+                    text: "integration secret marker".to_owned(),
+                    utterance_options: None,
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                }),
+            )
             .await;
         assert_eq!(result.is_error, Some(false));
         server.shutdown().await.unwrap();
