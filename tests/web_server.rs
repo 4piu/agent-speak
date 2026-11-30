@@ -141,7 +141,7 @@ fn web_mode_guards_every_request_and_serves_mcp_to_agent_tokens() {
     std::fs::write(&config, INERT_PROFILE).unwrap();
     assert!(
         agent_speak(
-            &["admin", "create", "admin", "--password-stdin"],
+            &["user", "password", "--stdin"],
             &data,
             Some("a long enough passphrase\n")
         )
@@ -278,7 +278,7 @@ fn signing_in_and_out_of_the_web_ui() {
     std::fs::write(&config, INERT_PROFILE).unwrap();
     assert!(
         agent_speak(
-            &["admin", "create", "admin", "--password-stdin"],
+            &["user", "password", "--stdin"],
             &data,
             Some("a long enough passphrase\n")
         )
@@ -380,4 +380,60 @@ fn signing_in_and_out_of_the_web_ui() {
     );
     assert_eq!(status, 429);
     assert!(head.contains("retry-after:"));
+}
+
+#[test]
+fn first_run_needs_no_setup_for_browsers_or_agents() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let server = start(&data, &config);
+    let port = server.port;
+
+    // A new browser is signed in without a prompt, and stays signed in.
+    let (status, head) = request(port, "GET", "/", &[], "");
+    assert_eq!(status, 303);
+    assert!(head.contains("location: /"), "{head}");
+    let cookie = cookie_from(&head).expect("an automatic session");
+    let (status, _) = request(port, "GET", "/", &[("Cookie", &cookie)], "");
+    assert_eq!(status, 200);
+    let (status, head) = request(port, "GET", "/login", &[], "");
+    assert_eq!(status, 303, "no sign-in page while no password is set");
+    assert!(cookie_from(&head).is_some());
+
+    // An agent with no token is the guest; a wrong token is still refused.
+    let guest = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/event-stream"),
+    ];
+    assert_eq!(request(port, "POST", "/mcp", &guest, INITIALIZE).0, 200);
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/mcp",
+            &mcp_headers("Bearer ask_agent_nope", &[]),
+            INITIALIZE
+        )
+        .0,
+        401
+    );
+    assert!(
+        agent_speak(&["guest", "disable"], &data, None)
+            .status
+            .success()
+    );
+    assert_eq!(request(port, "POST", "/mcp", &guest, INITIALIZE).0, 401);
+
+    // Setting a password signs every browser out and brings the prompt back.
+    assert!(
+        agent_speak(&["user", "password", "--stdin"], &data, Some("eight888\n"))
+            .status
+            .success()
+    );
+    let (status, head) = request(port, "GET", "/", &[("Cookie", &cookie)], "");
+    assert_eq!(status, 303);
+    assert!(head.contains("location: /login"));
+    assert_eq!(request(port, "GET", "/login", &[], "").0, 200);
 }

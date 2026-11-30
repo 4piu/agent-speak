@@ -1,10 +1,12 @@
 //! Signing in to the web UI (security-model.md §6, §6.1).
 //!
-//! - One account, created only locally with `admin create`.
+//! - First run creates a passwordless owner. While that's the only user and
+//!   it has no password, every browser is signed in without a prompt.
 //! - A session is a random `ask_session_` secret in an `HttpOnly`,
 //!   `SameSite=Strict` cookie (`Secure`, and the `__Host-` name, over HTTPS);
-//!   the store keeps only its hash. It ends after [`SESSION_IDLE`] without use,
-//!   after [`SESSION_LIFETIME`] at most, or on sign-out.
+//!   the store keeps only its hash. It renews itself while used and ends
+//!   after [`SESSION_IDLE`] without use, on sign-out, or when a password is
+//!   set.
 //! - Failed sign-ins slow down per account and per address, with no lockout,
 //!   and only a few password checks run at once.
 //! - CSRF is covered by `SameSite=Strict` plus the `Origin` guard.
@@ -32,8 +34,10 @@ use crate::{
     store::{Session, Store},
 };
 
-pub const SESSION_IDLE: i64 = 3 * 24 * 60 * 60;
-pub const SESSION_LIFETIME: i64 = 30 * 24 * 60 * 60;
+pub const SESSION_IDLE: i64 = 30 * 24 * 60 * 60;
+/// The cookie outlives any server-side session (400 days is the browser
+/// cap); the server decides when a session ends.
+const COOKIE_MAX_AGE: i64 = 400 * 24 * 60 * 60;
 /// Sensitive actions need a password entered this recently (security-model.md §6.1).
 pub const FRESH_SIGN_IN: i64 = 15 * 60;
 
@@ -60,6 +64,50 @@ impl AuthState {
             throttle: Arc::new(Throttle::default()),
             checks: Arc::new(Semaphore::new(CONCURRENT_PASSWORD_CHECKS)),
         }
+    }
+
+    /// Start a session without a password, if the server allows that now
+    /// (one user, no password). Returns the cookie secret.
+    async fn automatic_session(&self) -> Option<String> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let user = store.automatic_sign_in().ok()??;
+            store
+                .create_session(user.id, SESSION_IDLE)
+                .ok()
+                .map(|secret| secret.expose().to_owned())
+        })
+        .await
+        .ok()?
+    }
+
+    /// Whether signing in needs a password right now.
+    async fn needs_password(&self) -> bool {
+        let store = self.store.clone();
+        !matches!(
+            tokio::task::spawn_blocking(move || store.automatic_sign_in()).await,
+            Ok(Ok(Some(_)))
+        )
+    }
+
+    /// The session for a page request, or the response to send instead:
+    /// back to the same page with a new cookie when no password is needed,
+    /// else to the sign-in page.
+    // A handler returns the response as is; boxing it would gain nothing.
+    #[allow(clippy::result_large_err)]
+    pub async fn require_session(
+        &self,
+        headers: &HeaderMap,
+        https: bool,
+        path: &str,
+    ) -> Result<Session, Response> {
+        if let Some(session) = self.session(headers).await {
+            return Ok(session);
+        }
+        Err(match self.automatic_session().await {
+            Some(secret) => signed_in_redirect(path, &secret, https),
+            None => Redirect::to("/login").into_response(),
+        })
     }
 
     /// The signed-in session behind the request's cookie, if any.
@@ -92,12 +140,20 @@ fn session_cookie(headers: &HeaderMap) -> Option<String> {
 fn set_cookie(secret: &str, https: bool) -> HeaderValue {
     let value = if https {
         format!(
-            "{SECURE_COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age={SESSION_LIFETIME}"
+            "{SECURE_COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age={COOKIE_MAX_AGE}"
         )
     } else {
-        format!("{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_LIFETIME}")
+        format!("{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={COOKIE_MAX_AGE}")
     };
     HeaderValue::from_str(&value).expect("session secrets are ASCII")
+}
+
+fn signed_in_redirect(to: &str, secret: &str, https: bool) -> Response {
+    let mut response = Redirect::to(to).into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, set_cookie(secret, https));
+    response
 }
 
 fn clear_cookie(https: bool) -> HeaderValue {
@@ -207,6 +263,7 @@ struct LoginPage<'a> {
 #[template(path = "home.html")]
 struct HomePage<'a> {
     name: &'a str,
+    can_sign_out: bool,
 }
 
 fn page(status: StatusCode, template: impl Template) -> Response {
@@ -216,9 +273,16 @@ fn page(status: StatusCode, template: impl Template) -> Response {
     }
 }
 
-pub async fn login_page(State(auth): State<AuthState>, headers: HeaderMap) -> Response {
+pub async fn login_page(
+    State(auth): State<AuthState>,
+    axum::Extension(client): axum::Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
     if auth.session(&headers).await.is_some() {
         return Redirect::to("/").into_response();
+    }
+    if let Some(secret) = auth.automatic_session().await {
+        return signed_in_redirect("/", &secret, client.https);
     }
     page(
         StatusCode::OK,
@@ -272,7 +336,7 @@ pub async fn login(
             password.len() <= MAXIMUM_PASSWORD_BYTES && verify_password(&password, &stored);
         match found {
             Some((user, Some(_))) if matches => store
-                .create_session(user.id, SESSION_LIFETIME)
+                .create_session(user.id, SESSION_IDLE)
                 .ok()
                 .map(|secret| secret.expose().to_owned()),
             _ => {
@@ -328,15 +392,22 @@ pub async fn logout(
     response
 }
 
-pub async fn home(State(auth): State<AuthState>, headers: HeaderMap) -> Response {
-    match auth.session(&headers).await {
-        Some(session) => page(
+pub async fn home(
+    State(auth): State<AuthState>,
+    axum::Extension(client): axum::Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    match auth.require_session(&headers, client.https, "/").await {
+        Ok(session) => page(
             StatusCode::OK,
             HomePage {
                 name: &session.user.name,
+                // Signing out means nothing while any browser is signed in
+                // without a password.
+                can_sign_out: auth.needs_password().await,
             },
         ),
-        None => Redirect::to("/login").into_response(),
+        Err(response) => response,
     }
 }
 

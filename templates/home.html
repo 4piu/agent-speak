@@ -4,7 +4,7 @@
 {% include "brand.html" %}
 <span class="spacer"></span>
 {% include "theme_switch.html" %}
-<form method="post" action="/logout"><button class="button" type="submit">Sign out</button></form>
+{% if can_sign_out %}<form method="post" action="/logout"><button class="button" type="submit">Sign out</button></form>{% endif %}
 </header>
 <main>
 <h1>Home</h1>

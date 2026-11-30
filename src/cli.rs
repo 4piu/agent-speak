@@ -52,8 +52,10 @@ pub enum Command {
     Prepare(PrepareArgs),
     /// Create or validate Agent Speak configuration.
     Config(ConfigArgs),
-    /// Manage web UI accounts.
-    Admin(AdminArgs),
+    /// Manage the web UI user and its password.
+    User(UserArgs),
+    /// Allow or refuse agents that send no token.
+    Guest(GuestArgs),
     /// Manage agent access tokens.
     Token(TokenArgs),
 }
@@ -87,15 +89,34 @@ pub enum DeviceCommand {
 }
 
 #[derive(Debug, Args)]
-pub struct AdminArgs {
+pub struct UserArgs {
     #[command(subcommand)]
-    pub command: AdminCommand,
+    pub command: UserCommand,
 }
 
 #[derive(Debug, Subcommand)]
-pub enum AdminCommand {
-    /// Create the web UI account; the password is read from the terminal.
-    Create(AdminCreateArgs),
+pub enum UserCommand {
+    /// List users and whether each has a password.
+    List(DataDirArgs),
+    /// Set a user's password (read from the terminal), or clear it. Either
+    /// way, every browser signed in as that user must sign in again.
+    Password(UserPasswordArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct GuestArgs {
+    #[command(subcommand)]
+    pub command: GuestCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GuestCommand {
+    /// Let agents without a token use the default workspace.
+    Enable(DataDirArgs),
+    /// Require a token from every agent.
+    Disable(DataDirArgs),
+    /// Show whether agents without a token are accepted.
+    Status(DataDirArgs),
 }
 
 #[derive(Debug, Args)]
@@ -142,15 +163,20 @@ pub struct NameArgs {
 }
 
 #[derive(Debug, Args)]
-pub struct AdminCreateArgs {
-    /// Account name, used to sign in.
+pub struct UserPasswordArgs {
+    /// The user (default: the only user).
     #[arg(value_name = "NAME")]
-    pub name: String,
+    pub name: Option<String>,
 
     /// Read the password from the first line of standard input instead of
     /// prompting, for scripts.
+    #[arg(long, conflicts_with = "clear")]
+    pub stdin: bool,
+
+    /// Remove the password: with a single user, browsers then sign in
+    /// without one.
     #[arg(long)]
-    pub password_stdin: bool,
+    pub clear: bool,
 
     #[command(flatten)]
     pub data: DataDirArgs,
@@ -164,21 +190,50 @@ pub enum AccountCommandError {
     Account(#[from] AccountError),
     #[error("reading the password: {0}")]
     Password(io::Error),
-    #[error("an account already exists (`{0}`); Agent Speak has one account for now")]
-    AccountExists(String),
-    #[error("no account yet; run `agent-speak admin create NAME` first")]
-    NoAccount,
+    #[error("no user named `{0}`")]
+    NoSuchUser(String),
+    #[error("there are several users; name one")]
+    WhichUser,
 }
 
-impl AdminCreateArgs {
-    /// Create the single admin account and its `default` workspace.
+impl UserArgs {
     pub fn run(&self) -> Result<String, AccountCommandError> {
-        validate_name(&self.name)?;
-        let store = self.data.open()?;
-        if let Some(existing) = store.users()?.into_iter().next() {
-            return Err(AccountCommandError::AccountExists(existing.name));
+        match &self.command {
+            UserCommand::List(data) => {
+                let store = data.open()?;
+                store.ensure_owner()?;
+                let mut out = String::new();
+                for (user, has_password) in store.users_with_password_state()? {
+                    let state = if has_password {
+                        "password set"
+                    } else {
+                        "no password"
+                    };
+                    out.push_str(&format!("{}\t{state}\n", user.name));
+                }
+                Ok(out)
+            }
+            UserCommand::Password(args) => args.run(),
         }
-        let password = if self.password_stdin {
+    }
+}
+
+impl UserPasswordArgs {
+    fn run(&self) -> Result<String, AccountCommandError> {
+        let store = self.data.open()?;
+        let owner = store.ensure_owner()?;
+        let user = match &self.name {
+            Some(name) => store
+                .user_by_name(name)?
+                .ok_or_else(|| AccountCommandError::NoSuchUser(name.clone()))?,
+            None if store.users()?.len() == 1 => owner,
+            None => return Err(AccountCommandError::WhichUser),
+        };
+        if self.clear {
+            store.set_password(user.id, None, "cli")?;
+            return Ok(format!("cleared the password of `{}`\n", user.name));
+        }
+        let password = if self.stdin {
             let mut line = String::new();
             io::stdin()
                 .read_line(&mut line)
@@ -196,22 +251,37 @@ impl AdminCreateArgs {
             first
         };
         let hash = hash_password(&password)?;
-        let user = store.create_user(&self.name, Some(&hash), true)?;
-        Ok(format!(
-            "created account `{}` with workspace `{DEFAULT_WORKSPACE}`\n",
-            user.name
-        ))
+        store.set_password(user.id, Some(&hash), "cli")?;
+        Ok(format!("set the password of `{}`\n", user.name))
     }
 }
 
-/// The one account's `default` workspace, where phase 1 keeps every token.
+impl GuestArgs {
+    pub fn run(&self) -> Result<String, AccountCommandError> {
+        let (data, change) = match &self.command {
+            GuestCommand::Enable(data) => (data, Some(true)),
+            GuestCommand::Disable(data) => (data, Some(false)),
+            GuestCommand::Status(data) => (data, None),
+        };
+        let store = data.open()?;
+        let user = sole_user(&store)?;
+        let scope = store.user(user);
+        let workspace = scope.workspace(DEFAULT_WORKSPACE)?;
+        if let Some(on) = change {
+            workspace.set_guest_agents(on, "cli")?;
+        }
+        Ok(if workspace.guest_agents()? {
+            "agents without a token: accepted (workspace `default`)\n".into()
+        } else {
+            "agents without a token: refused\n".into()
+        })
+    }
+}
+
+/// The owner, created on first use; phase 1 keeps every token in its
+/// `default` workspace.
 fn sole_user(store: &Store) -> Result<UserId, AccountCommandError> {
-    store
-        .users()?
-        .into_iter()
-        .next()
-        .map(|user| user.id)
-        .ok_or(AccountCommandError::NoAccount)
+    Ok(store.ensure_owner()?.id)
 }
 
 impl TokenArgs {
@@ -437,12 +507,16 @@ pub struct WebPlan {
     pub trusted_proxies: Vec<IpNet>,
 }
 
+/// Where `serve --web` listens when `--http` isn't given.
+pub const DEFAULT_WEB_ADDRESS: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8787);
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ServeError {
     #[error("nothing to serve: `--no-stdio` needs `--http ADDR`")]
     NothingToServe,
-    #[error("`--web` needs `--http ADDR` to listen on")]
-    WebNeedsHttp,
+    #[error("`--descriptor-file` isn't used with `--web`; agents use tokens or guest access")]
+    DescriptorWithWeb,
     #[error("`--http` without `--web` needs `--descriptor-file` for its token")]
     HttpNeedsDescriptor,
     #[error("`--descriptor-file` needs `--http ADDR`")]
@@ -468,23 +542,29 @@ impl ServeArgs {
         if self.descriptor_file.is_some() && self.http.is_empty() {
             return Err(ServeError::DescriptorNeedsHttp);
         }
-        if self.web && self.http.is_empty() {
-            return Err(ServeError::WebNeedsHttp);
+        if self.web && self.descriptor_file.is_some() {
+            return Err(ServeError::DescriptorWithWeb);
         }
         if !self.web && !self.http.is_empty() && self.descriptor_file.is_none() {
             return Err(ServeError::HttpNeedsDescriptor);
         }
-        let stdio = if self.http.is_empty() {
+        // `--web` alone listens on loopback.
+        let http = if self.web && self.http.is_empty() {
+            vec![DEFAULT_WEB_ADDRESS]
+        } else {
+            self.http.clone()
+        };
+        let stdio = if http.is_empty() {
             !self.no_stdio
         } else {
             self.stdio
         };
-        if !stdio && self.http.is_empty() {
+        if !stdio && http.is_empty() {
             return Err(ServeError::NothingToServe);
         }
         Ok(ServePlan {
             stdio,
-            http: self.http.clone(),
+            http,
             descriptor_file: self.descriptor_file.clone(),
             web: self.web.then(|| WebPlan {
                 data_dir: self.data_dir.clone(),
@@ -1268,7 +1348,24 @@ mod tests {
         assert_eq!(settings.public_names[0].host, "speak.example.net");
         assert_eq!(settings.trusted_proxies.len(), 2);
 
-        assert!(plan(&["--web"]).unwrap_err().contains("needs `--http"));
+        let local = plan(&["--web"]).unwrap();
+        assert_eq!(
+            local.http,
+            vec![DEFAULT_WEB_ADDRESS],
+            "`--web` alone listens on loopback"
+        );
+        assert!(!local.stdio);
+        assert!(
+            plan(&[
+                "--web",
+                "--http",
+                "127.0.0.1:0",
+                "--descriptor-file",
+                "/d.json"
+            ])
+            .unwrap_err()
+            .contains("isn't used with `--web`")
+        );
         assert!(
             plan(&["--http", "127.0.0.1:0"])
                 .unwrap_err()
@@ -1368,9 +1465,15 @@ mod tests {
     }
 
     #[test]
-    fn admin_token_and_device_subcommands_parse() {
+    fn user_guest_token_and_device_subcommands_parse() {
         for argv in [
-            &["admin", "create", "me"][..],
+            &["user", "list"][..],
+            &["user", "password"],
+            &["user", "password", "admin", "--stdin"],
+            &["user", "password", "--clear"],
+            &["guest", "enable"],
+            &["guest", "disable"],
+            &["guest", "status"],
             &["token", "create", "laptop-claude"],
             &["token", "list"],
             &["token", "revoke", "laptop-claude"],

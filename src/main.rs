@@ -1,7 +1,7 @@
 use std::{error::Error, io};
 
 use agent_speak::{
-    cli::{AdminCommand, Cli, Command, ConfigCommand, DeviceCommand, ServePlan},
+    cli::{Cli, Command, ConfigCommand, DeviceCommand, ServePlan},
     config::{LogLevel, TtsProvider, ValidatedConfig},
     mcp::{AgentSpeakServer, preflight_config_media},
 };
@@ -41,12 +41,14 @@ async fn application_main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 Ok(())
             }
         },
-        Command::Admin(args) => match args.command {
-            AdminCommand::Create(args) => {
-                print!("{}", args.run()?);
-                Ok(())
-            }
-        },
+        Command::User(args) => {
+            print!("{}", args.run()?);
+            Ok(())
+        }
+        Command::Guest(args) => {
+            print!("{}", args.run()?);
+            Ok(())
+        }
         Command::Token(args) => {
             let (out, note) = args.run()?;
             if let Some(note) = note {
@@ -168,6 +170,22 @@ async fn run_transports(
             let store =
                 tokio::task::spawn_blocking(move || agent_speak::store::Store::open(&data_dir))
                     .await??;
+            // Facts only, as with the listening lines (design.md §13.1).
+            store.ensure_owner()?;
+            let signed_in = store.automatic_sign_in()?.is_some();
+            let guests = store.guest_workspace()?.is_some();
+            eprintln!(
+                "web sign-in: {}",
+                if signed_in {
+                    "none (no password set)"
+                } else {
+                    "password"
+                }
+            );
+            eprintln!(
+                "agents without a token: {}",
+                if guests { "accepted" } else { "refused" }
+            );
             Some(agent_speak::http::WebSetup {
                 store: std::sync::Arc::new(store),
                 policy: agent_speak::web::WebPolicy {

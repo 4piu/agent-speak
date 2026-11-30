@@ -31,6 +31,9 @@ pub const SESSION_PREFIX: &str = "ask_session_";
 /// The workspace every user has; phase 1 has only this one.
 pub const DEFAULT_WORKSPACE: &str = "default";
 
+/// The user first run creates.
+pub const OWNER_NAME: &str = "admin";
+
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("data directory {path}: {message}")]
@@ -191,10 +194,15 @@ CREATE TABLE workspaces (
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
+    -- Agents without a token act as this workspace's guest (security-model.md
+    -- §6.2). At most one workspace takes guests, so a tokenless request has
+    -- exactly one place to go.
+    guest_agents INTEGER NOT NULL DEFAULT 0 CHECK (guest_agents IN (0, 1)),
     created_at INTEGER NOT NULL,
     UNIQUE (user_id, name),
     UNIQUE (id, user_id)
 );
+CREATE UNIQUE INDEX workspaces_one_guest ON workspaces (guest_agents) WHERE guest_agents = 1;
 
 -- The device names and tags a workspace's agents may use. No rows means all
 -- of the user's devices (design.md §11).
@@ -289,6 +297,13 @@ impl UserId {
     pub(crate) fn for_tests(id: i64) -> Self {
         Self(id)
     }
+}
+
+/// An agent that sent no token, acting as a workspace's guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestIdentity {
+    pub user: UserId,
+    pub workspace: WorkspaceId,
 }
 
 /// Who a request comes from, once a credential has been checked.
@@ -446,6 +461,88 @@ impl Store {
         })
     }
 
+    /// The owner every server has: created on first use, with no password,
+    /// a `default` workspace and guest agents on (security-model.md §6.1).
+    pub fn ensure_owner(&self) -> Result<User> {
+        if let Some(user) = self.users()?.into_iter().next() {
+            return Ok(user);
+        }
+        let user = self.create_user(OWNER_NAME, None, true)?;
+        let connection = self.lock();
+        connection.execute(
+            "UPDATE workspaces SET guest_agents = 1 WHERE user_id = ?1 AND name = ?2",
+            params![user.id.0, DEFAULT_WORKSPACE],
+        )?;
+        Ok(user)
+    }
+
+    /// The user browsers are signed in as without asking: only while there's
+    /// exactly one user and it has no password.
+    pub fn automatic_sign_in(&self) -> Result<Option<User>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, name, is_admin, password_hash IS NULL FROM users ORDER BY id LIMIT 2",
+        )?;
+        let users: Vec<(User, bool)> = statement
+            .query_map([], |row| {
+                Ok((
+                    User {
+                        id: UserId(row.get(0)?),
+                        name: row.get(1)?,
+                        is_admin: row.get(2)?,
+                    },
+                    row.get(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(match users.as_slice() {
+            [(user, true)] => Some(user.clone()),
+            _ => None,
+        })
+    }
+
+    /// Set or clear a user's password. Every session of that user ends, so
+    /// browsers signed in without a password must sign in again.
+    pub fn set_password(
+        &self,
+        user: UserId,
+        password_hash: Option<&str>,
+        actor: &str,
+    ) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![password_hash, user.0],
+        )?;
+        transaction.execute("DELETE FROM sessions WHERE user_id = ?1", params![user.0])?;
+        let action = if password_hash.is_some() {
+            "password.set"
+        } else {
+            "password.clear"
+        };
+        append_audit(&transaction, Some(user), None, actor, action, "")?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The workspace that accepts agents without a token, if any.
+    pub fn guest_workspace(&self) -> Result<Option<GuestIdentity>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT user_id, id FROM workspaces WHERE guest_agents = 1",
+                [],
+                |row| {
+                    Ok(GuestIdentity {
+                        user: UserId(row.get(0)?),
+                        workspace: WorkspaceId(row.get(1)?),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     pub fn user_by_name(&self, name: &str) -> Result<Option<User>> {
         Ok(self
             .lock()
@@ -461,6 +558,27 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// Users, each with whether a password is set.
+    pub fn users_with_password_state(&self) -> Result<Vec<(User, bool)>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, name, is_admin, password_hash IS NOT NULL FROM users ORDER BY id",
+        )?;
+        let users = statement
+            .query_map([], |row| {
+                Ok((
+                    User {
+                        id: UserId(row.get(0)?),
+                        name: row.get(1)?,
+                        is_admin: row.get(2)?,
+                    },
+                    row.get(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(users)
     }
 
     pub fn users(&self) -> Result<Vec<User>> {
@@ -558,9 +676,9 @@ impl Store {
             .optional()?)
     }
 
-    /// Start a sign-in session that ends `lifetime` seconds from now at the
-    /// latest. The secret goes in a cookie; only its hash is kept.
-    pub fn create_session(&self, user: UserId, lifetime: i64) -> Result<Secret> {
+    /// Start a sign-in session that lasts `idle` seconds and renews itself
+    /// while used. The secret goes in a cookie; only its hash is kept.
+    pub fn create_session(&self, user: UserId, idle: i64) -> Result<Secret> {
         let secret = new_secret(SESSION_PREFIX)?;
         let at = now();
         let connection = self.lock();
@@ -569,14 +687,15 @@ impl Store {
         connection.execute(
             "INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at)
              VALUES (?1, ?2, ?3, ?3, ?4)",
-            params![hash(secret.expose()), user.0, at, at + lifetime],
+            params![hash(secret.expose()), user.0, at, at + idle],
         )?;
         append_audit(&connection, Some(user), None, "user", "session.start", "")?;
         Ok(secret)
     }
 
-    /// The session behind a cookie, if it's still within its lifetime and
-    /// was used within `idle` seconds. Use is recorded at most once a minute.
+    /// The session behind a cookie, if it was used within `idle` seconds.
+    /// Each use (recorded at most once a minute) pushes the end `idle`
+    /// seconds further, so a browser in use stays signed in.
     pub fn session(&self, secret: &str, idle: i64) -> Result<Option<Session>> {
         if !secret.starts_with(SESSION_PREFIX) {
             return Ok(None);
@@ -616,8 +735,8 @@ impl Store {
         }
         if last_seen + 60 <= at {
             connection.execute(
-                "UPDATE sessions SET last_seen_at = ?1 WHERE id_hash = ?2",
-                params![at, hash(secret)],
+                "UPDATE sessions SET last_seen_at = ?1, expires_at = ?1 + ?2 WHERE id_hash = ?3",
+                params![at, idle, hash(secret)],
             )?;
         }
         Ok(Some(session))
@@ -926,6 +1045,43 @@ impl WorkspaceScope<'_> {
         self.workspace
     }
 
+    /// Whether agents without a token act as this workspace's guest.
+    pub fn guest_agents(&self) -> Result<bool> {
+        Ok(self.store.lock().query_row(
+            "SELECT guest_agents FROM workspaces WHERE id = ?1 AND user_id = ?2",
+            params![self.workspace.0, self.user.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Turn guest agents on or off. Turning them on here turns them off in
+    /// any other workspace, since tokenless requests have one destination.
+    pub fn set_guest_agents(&self, on: bool, actor: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        if on {
+            transaction.execute(
+                "UPDATE workspaces SET guest_agents = 0 WHERE guest_agents = 1",
+                [],
+            )?;
+        }
+        transaction.execute(
+            "UPDATE workspaces SET guest_agents = ?1 WHERE id = ?2 AND user_id = ?3",
+            params![on, self.workspace.0, self.user.0],
+        )?;
+        let action = if on { "guest.enable" } else { "guest.disable" };
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            action,
+            "",
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Create an agent token; the secret is returned once and only its hash kept.
     pub fn create_token(&self, name: &str, actor: &str) -> Result<Secret> {
         let secret = new_secret(AGENT_TOKEN_PREFIX)?;
@@ -1179,6 +1335,68 @@ mod tests {
     }
 
     #[test]
+    fn first_use_creates_a_passwordless_owner_who_is_signed_in_automatically() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store.automatic_sign_in().unwrap().is_none(), "no user yet");
+        let owner = store.ensure_owner().unwrap();
+        assert_eq!(owner.name, OWNER_NAME);
+        assert_eq!(store.ensure_owner().unwrap(), owner, "created once");
+        assert_eq!(store.automatic_sign_in().unwrap(), Some(owner.clone()));
+
+        // Guests go to the owner's default workspace.
+        let default = store.user(owner.id).workspace(DEFAULT_WORKSPACE).unwrap();
+        assert!(default.guest_agents().unwrap());
+        let guest = store.guest_workspace().unwrap().unwrap();
+        assert_eq!((guest.user, guest.workspace), (owner.id, default.id()));
+        default.set_guest_agents(false, "cli").unwrap();
+        assert!(store.guest_workspace().unwrap().is_none());
+        default.set_guest_agents(true, "cli").unwrap();
+
+        // A password ends automatic sign-in and every open session.
+        let session = store.create_session(owner.id, 600).unwrap();
+        store
+            .set_password(owner.id, Some("$argon2id$fake"), "cli")
+            .unwrap();
+        assert!(store.automatic_sign_in().unwrap().is_none());
+        assert!(store.session(session.expose(), 600).unwrap().is_none());
+        store.set_password(owner.id, None, "cli").unwrap();
+        assert!(store.automatic_sign_in().unwrap().is_some());
+
+        // A second user ends it too, and only one workspace takes guests.
+        let other = store.create_user("bob", None, false).unwrap();
+        assert!(store.automatic_sign_in().unwrap().is_none());
+        let theirs = store.user(other.id).workspace(DEFAULT_WORKSPACE).unwrap();
+        assert!(!theirs.guest_agents().unwrap());
+        theirs.set_guest_agents(true, "cli").unwrap();
+        assert_eq!(store.guest_workspace().unwrap().unwrap().user, other.id);
+        assert!(
+            !store
+                .user(owner.id)
+                .workspace(DEFAULT_WORKSPACE)
+                .unwrap()
+                .guest_agents()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn sessions_renew_while_used() {
+        let (store, alice, _) = store_with_two_users();
+        let secret = store.create_session(alice.id, 600).unwrap();
+        store.lock().execute("UPDATE sessions SET last_seen_at = last_seen_at - 500, expires_at = expires_at - 500", []).unwrap();
+        assert!(store.session(secret.expose(), 600).unwrap().is_some());
+        let left: i64 = store
+            .lock()
+            .query_row(
+                "SELECT expires_at - last_seen_at FROM sessions",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 600, "use pushed the end out again");
+    }
+
+    #[test]
     fn sessions_expire_by_lifetime_and_idleness_and_end_on_sign_out() {
         let (store, alice, _) = store_with_two_users();
         let secret = store.create_session(alice.id, 3600).unwrap();
@@ -1202,7 +1420,7 @@ mod tests {
             .unwrap();
         assert_eq!(left, 0, "a dead session is deleted when seen");
 
-        // Past its absolute lifetime, however recently used.
+        // Past its end, however recently used.
         let secret = store.create_session(alice.id, 3600).unwrap();
         store
             .lock()

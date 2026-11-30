@@ -31,27 +31,37 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn one_account_then_tokens_shown_once_listed_and_revoked() {
+fn the_owner_exists_from_first_use_then_tokens_are_shown_once_listed_and_revoked() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("server");
 
     let none = agent_speak(&data, &["token", "list"], None);
-    assert!(!none.status.success());
-    assert!(text(&none.stderr).contains("admin create"));
+    assert!(none.status.success(), "{}", text(&none.stderr));
+    assert!(text(&none.stdout).contains("no agent tokens"));
+    let users = text(&agent_speak(&data, &["user", "list"], None).stdout);
+    assert_eq!(users, "admin\tno password\n");
+    assert!(text(&agent_speak(&data, &["guest", "status"], None).stdout).contains("accepted"));
 
-    let created = agent_speak(
-        &data,
-        &["admin", "create", "admin", "--password-stdin"],
-        Some("a long enough passphrase\n"),
+    let short = agent_speak(&data, &["user", "password", "--stdin"], Some("short\n"));
+    assert!(!short.status.success());
+    let set = agent_speak(&data, &["user", "password", "--stdin"], Some("eight888\n"));
+    assert!(set.status.success(), "{}", text(&set.stderr));
+    assert!(text(&agent_speak(&data, &["user", "list"], None).stdout).contains("password set"));
+    assert!(
+        agent_speak(&data, &["user", "password", "--clear"], None)
+            .status
+            .success()
     );
-    assert!(created.status.success(), "{}", text(&created.stderr));
-    let again = agent_speak(
-        &data,
-        &["admin", "create", "other", "--password-stdin"],
-        Some("a long enough passphrase\n"),
+    assert!(text(&agent_speak(&data, &["user", "list"], None).stdout).contains("no password"));
+    assert!(
+        !agent_speak(&data, &["user", "password", "nobody", "--clear"], None)
+            .status
+            .success()
     );
-    assert!(!again.status.success());
-    assert!(text(&again.stderr).contains("one account"));
+
+    assert!(text(&agent_speak(&data, &["guest", "disable"], None).stdout).contains("refused"));
+    assert!(text(&agent_speak(&data, &["guest", "status"], None).stdout).contains("refused"));
+    assert!(text(&agent_speak(&data, &["guest", "enable"], None).stdout).contains("accepted"));
 
     let token = agent_speak(&data, &["token", "create", "laptop-claude"], None);
     assert!(token.status.success(), "{}", text(&token.stderr));

@@ -82,8 +82,8 @@ impl HttpMcpServer {
     ///
     /// Without `web`, this is the desktop transport: `/mcp` only, guarded by
     /// the descriptor's token, which is then required. With `web`, it's the
-    /// whole web app (`crate::web`): agents use their own tokens, and the
-    /// descriptor's token, when published, also works for local integrations.
+    /// whole web app (`crate::web`): agents use their own tokens or guest
+    /// access, and no descriptor is written.
     pub async fn start(
         addresses: &[SocketAddr],
         descriptor_path: Option<&Path>,
@@ -100,6 +100,12 @@ impl HttpMcpServer {
                 ));
             }
             None => {}
+        }
+        if descriptor_path.is_some() && web.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "web mode publishes no descriptor; agents use tokens or guest access",
+            ));
         }
         if addresses.is_empty() {
             return Err(io::Error::new(
@@ -157,10 +163,7 @@ impl HttpMcpServer {
                 MCP_PATH,
             ),
             Some(setup) => {
-                let auth = crate::web::McpAuth {
-                    store: setup.store,
-                    descriptor_token: descriptor_path.as_ref().map(|_| Arc::from(token.as_str())),
-                };
+                let auth = crate::web::McpAuth { store: setup.store };
                 (crate::web::router(mcp, auth, setup.policy), "/")
             }
         };

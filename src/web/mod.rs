@@ -28,8 +28,7 @@ use axum::{
 
 use crate::{
     net::{IpNet, PublicName, split_authority},
-    private_file::constant_time_equal,
-    store::{AgentIdentity, Store},
+    store::{AgentIdentity, GuestIdentity, Store},
 };
 
 /// Request bodies for `/mcp` and `/api` (security-model.md §12).
@@ -254,46 +253,48 @@ fn secure_headers(headers: &mut HeaderMap) {
         .or_insert(HeaderValue::from_static("same-origin"));
 }
 
-/// How `/mcp` callers prove who they are: an agent token from the store,
-/// or the local descriptor token when one was published.
+/// How `/mcp` callers are identified: an agent token from the store, or no
+/// token at all, as the guest of the workspace that accepts guests.
 #[derive(Clone)]
 pub struct McpAuth {
     pub store: Arc<Store>,
-    pub descriptor_token: Option<Arc<str>>,
 }
 
-/// Which credential a `/mcp` request used.
+/// Who a `/mcp` request acts as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum McpCaller {
-    /// The private descriptor's token: a local integration on this host.
-    Local,
+    /// No token; told apart only by what the client reports about itself.
+    Guest(GuestIdentity),
     Agent(AgentIdentity),
 }
 
 async fn require_agent(State(auth): State<McpAuth>, mut request: Request, next: Next) -> Response {
-    let Some(secret) = bearer(request.headers()) else {
-        return crate::http::unauthorized_response();
-    };
-    if let Some(expected) = &auth.descriptor_token
-        && constant_time_equal(&secret, expected)
-    {
-        request.extensions_mut().insert(McpCaller::Local);
-        return next.run(request).await;
-    }
-    let from = request
-        .extensions()
-        .get::<Client>()
-        .map(|client| client.address.to_string());
     let store = auth.store.clone();
-    let identity =
-        tokio::task::spawn_blocking(move || store.authenticate_agent(&secret, from.as_deref()))
+    let caller = match bearer(request.headers()) {
+        // A token always wins over guest access, and a wrong one is refused
+        // rather than quietly treated as a guest.
+        Some(secret) => {
+            let from = request
+                .extensions()
+                .get::<Client>()
+                .map(|client| client.address.to_string());
+            tokio::task::spawn_blocking(move || store.authenticate_agent(&secret, from.as_deref()))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .map(McpCaller::Agent)
+        }
+        None => tokio::task::spawn_blocking(move || store.guest_workspace())
             .await
             .ok()
             .and_then(Result::ok)
-            .flatten();
-    match identity {
-        Some(identity) => {
-            request.extensions_mut().insert(McpCaller::Agent(identity));
+            .flatten()
+            .map(McpCaller::Guest),
+    };
+    match caller {
+        Some(caller) => {
+            request.extensions_mut().insert(caller);
             next.run(request).await
         }
         None => crate::http::unauthorized_response(),
