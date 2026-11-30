@@ -1,0 +1,5 @@
+<ul class="rows">
+{% for row in rows %}
+<li class="row">{% if row.kind == "phone" %}{% include "icons/phone.html" %}{% else if row.kind == "default" %}{% include "icons/monitor.html" %}{% else %}{% include "icons/speaker.html" %}{% endif %}<span class="grow">{{ row.name }}</span><span class="pill {{ row.status.class() }}"><span class="dot"></span>{{ row.status.word() }}</span></li>
+{% endfor %}
+</ul>

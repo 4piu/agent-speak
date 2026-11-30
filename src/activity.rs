@@ -246,7 +246,10 @@ mod tests {
         activity.record(first.clone());
         assert_eq!(changes.try_recv().unwrap(), first.id);
         activity.update(&event(first.id, PlaybackState::Playing));
-        assert_eq!(activity.live(None)[0].text.as_deref(), Some("Build finished"));
+        assert_eq!(
+            activity.live(None)[0].text.as_deref(),
+            Some("Build finished")
+        );
         activity.update(&event(first.id, PlaybackState::Completed));
         assert!(activity.live(None).is_empty());
         let ended = &activity.recent(None, 10)[0];

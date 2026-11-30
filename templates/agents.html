@@ -1,0 +1,38 @@
+{% extends "app.html" %}
+{% block title %}Agents · Agent Speak{% endblock %}
+{% block main %}
+{% if let Some(new) = connected %}
+<section class="card highlight">
+<h2>{{ new.name }} is ready</h2>
+<p class="note">Run this for {{ new.tool }}. The key is shown only now.</p>
+<div class="copy-block"><pre id="command">{{ new.command }}</pre><button class="icon-button" type="button" data-copy="command" title="Copy" aria-label="Copy">{% include "icons/copy.html" %}</button></div>
+</section>
+{% endif %}
+<section class="card">
+<h1>Connect an agent</h1>
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<form class="stack" method="post" action="/agents">
+<div class="field"><label for="agent-name">Name</label><input class="input" id="agent-name" name="name" required maxlength="64" placeholder="claude-laptop" autocapitalize="none" spellcheck="false"></div>
+<div class="radio-cards" role="radiogroup" aria-label="Agent">
+<label class="radio-card"><input type="radio" name="tool" value="claude-code" checked><span>Claude Code</span></label>
+<label class="radio-card"><input type="radio" name="tool" value="codex"><span>Codex</span></label>
+<label class="radio-card"><input type="radio" name="tool" value="other"><span>Other</span></label>
+</div>
+<div class="actions"><button class="button primary" type="submit">Connect agent</button></div>
+</form>
+</section>
+<section class="card">
+<h2>Connected agents</h2>
+{% if agents.is_empty() %}<p class="empty">None yet.</p>{% else %}
+<ul class="rows">
+{% for agent in agents %}
+<li><details class="item"><summary class="row"><span class="grow">{{ agent.name }}</span><span class="muted">Last used {{ agent.last_used }}</span></summary>
+<dl class="facts"><dt>Added</dt><dd>{{ agent.created }}</dd>{% if !agent.from.is_empty() %}<dt>Address</dt><dd>{{ agent.from }}</dd>{% endif %}</dl>
+<form method="post" action="/agents/{{ agent.name|urlencode }}/remove"><button class="button danger" type="submit">Remove</button></form>
+</details></li>
+{% endfor %}
+</ul>
+{% endif %}
+<p class="note">Agents without a key: {% if guests %}accepted{% else %}refused{% endif %}. Change it in <a href="/settings">Settings</a>.</p>
+</section>
+{% endblock %}

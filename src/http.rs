@@ -128,6 +128,7 @@ impl HttpMcpServer {
             .collect::<io::Result<_>>()?;
         let streams = server.device_streams().clone();
         let directory = server.devices().clone();
+        let app_server = server.clone();
         let token = random_token()?;
         let descriptor = HttpMcpDescriptor {
             schema_version: DESCRIPTOR_SCHEMA_VERSION,
@@ -190,9 +191,19 @@ impl HttpMcpServer {
                     streams,
                     directory,
                 };
+                let app = crate::web::pages::AppSetup {
+                    server: app_server,
+                    streams: listen.streams.clone(),
+                    network: crate::web::pages::NetworkFacts {
+                        http: bound.clone(),
+                        udp: Some(listen.hub.local_addr()),
+                        tcp: Some(listen.hub.tcp_local_addr()),
+                        trusted_proxies: setup.policy.trusted_proxies.clone(),
+                    },
+                };
                 let auth = crate::web::McpAuth { store: setup.store };
                 (
-                    crate::web::router(mcp, auth, setup.policy, Some(listen)),
+                    crate::web::router(mcp, auth, setup.policy, Some(listen), Some(app)),
                     "/",
                 )
             }

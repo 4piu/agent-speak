@@ -1,0 +1,45 @@
+{% extends "app.html" %}
+{% block title %}Devices · Agent Speak{% endblock %}
+{% macro output_row(row) %}
+<li><details class="item"><summary class="row">{% if row.kind == "default" %}{% include "icons/monitor.html" %}{% else %}{% include "icons/speaker.html" %}{% endif %}<span class="grow">{{ row.name }}{% if !row.os_name.is_empty() %} <span class="muted">· {{ row.os_name }}</span>{% endif %}</span><span class="pill {{ row.status.class() }}"><span class="dot"></span>{% if row.enabled && !row.connected %}Not connected{% else %}{{ row.status.word() }}{% endif %}</span></summary>
+<form class="stack" method="post" action="/outputs/{{ row.key|urlencode }}">
+<div class="field"><label>Name</label><input class="input" name="name" value="{{ row.name }}" required maxlength="64" autocapitalize="none" spellcheck="false"></div>
+<div class="field"><label>Tags</label><input class="input" name="tags" value="{{ row.tags.join(" ") }}" placeholder="default kitchen" autocapitalize="none" spellcheck="false"></div>
+<label class="switch"><input type="checkbox" name="enabled" value="1"{% if row.enabled %} checked{% endif %}><span class="track"></span>On (agents can use it)</label>
+<input type="hidden" name="hidden" value="{% if row.hidden %}1{% endif %}">
+<div class="actions"><button class="button primary" type="submit">Save</button></div>
+</form>
+<form method="post" action="/outputs/{{ row.key|urlencode }}"><input type="hidden" name="name" value="{{ row.name }}"><input type="hidden" name="tags" value="{{ row.tags.join(" ") }}">{% if row.hidden %}<button class="button" type="submit">Unhide</button>{% else %}<input type="hidden" name="hidden" value="1"><button class="button" type="submit">Hide</button>{% endif %}</form>
+</details></li>
+{% endmacro %}
+{% block main %}
+<section class="card">
+<div class="card-head"><h1>Devices</h1>
+<details class="menu"><summary class="button primary">{% include "icons/plus.html" %}Add device</summary>
+<div class="menu-list"><a href="/listen">This browser</a><form method="post" action="/devices/add"><button type="submit">Another device</button></form></div></details></div>
+{% if !tags.is_empty() %}
+<div class="chips" aria-label="Filter by tag"><a class="chip{% if filter.is_empty() %} on{% endif %}" href="/devices">All</a>{% for (tag, count) in tags %}<a class="chip{% if filter.as_str() == tag.as_str() %} on{% endif %}" href="/devices?tag={{ tag|urlencode }}">{{ tag }} <span class="muted">{{ count }}</span></a>{% endfor %}</div>
+{% endif %}
+<h2>On this computer</h2>
+<ul class="rows">
+{% for row in outputs %}{% call output_row(row) %}{% endcall %}{% endfor %}
+</ul>
+{% if !hidden.is_empty() %}
+<details class="details"><summary>Show hidden ({{ hidden.len() }})</summary><ul class="rows">{% for row in hidden %}{% call output_row(row) %}{% endcall %}{% endfor %}</ul></details>
+{% endif %}
+<h2>Browsers</h2>
+{% if browsers.is_empty() %}<p class="empty">No browsers yet. Open <a href="/listen">/listen</a> on a phone, or add one with a code.</p>{% else %}
+<ul class="rows">
+{% for row in browsers %}
+<li><details class="item"><summary class="row">{% include "icons/phone.html" %}<span class="grow">{{ row.name }}</span><span class="pill {{ row.status.class() }}"><span class="dot"></span>{{ row.status.word() }}</span></summary>
+<dl class="facts"><dt>Audio output</dt><dd>{{ row.output }}</dd></dl>
+<form class="inline" method="post" action="/devices/{{ row.name|urlencode }}/rename"><div class="field"><label>Name</label><input class="input" name="name" value="{{ row.name }}" required maxlength="64" autocapitalize="none" spellcheck="false"></div><button class="button" type="submit">Rename</button></form>
+<p class="note">Agents using the old name stop reaching it.</p>
+<form class="inline" method="post" action="/devices/{{ row.name|urlencode }}/tags"><div class="field"><label>Tags</label><input class="input" name="tags" value="{{ row.tags.join(" ") }}" placeholder="default phones" autocapitalize="none" spellcheck="false"></div><button class="button" type="submit">Save tags</button></form>
+<form method="post" action="/devices/{{ row.name|urlencode }}/remove"><button class="button danger" type="submit">Remove</button></form>
+</details></li>
+{% endfor %}
+</ul>
+{% endif %}
+</section>
+{% endblock %}

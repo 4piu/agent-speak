@@ -358,6 +358,36 @@ impl AgentSpeakServer {
         }
     }
 
+    /// Home's test sentence: to the `default` tag, credited to the web UI.
+    pub async fn speak_from_web(&self, text: &str) {
+        let caller = Caller {
+            agent: AgentRef::Client(Some(Arc::from("Web UI"))),
+            ..Caller::LOCAL
+        };
+        let Ok(input) =
+            serde_json::from_value::<SpeakTextInput>(serde_json::json!({ "text": text }))
+        else {
+            return;
+        };
+        let _ = self.speak_text_as(caller, Parameters(input)).await;
+    }
+
+    /// Settings › Voice: the configured speech, read-only.
+    pub fn voice_summary(&self) -> String {
+        if !self.profile.tts.enabled {
+            return "Speech is off".into();
+        }
+        match &self.profile.tts.provider {
+            TtsProvider::System(system) if system.voice_id.is_empty() => {
+                "System voice (default)".into()
+            }
+            TtsProvider::System(system) => format!("System voice `{}`", system.voice_id),
+            TtsProvider::Utterpipe(provider) => {
+                format!("UtterPipe provider `{}`", provider.provider)
+            }
+        }
+    }
+
     /// Recent playback, for the web UI.
     pub fn activity(&self) -> &Activity {
         &self.activity

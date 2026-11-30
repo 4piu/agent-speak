@@ -382,6 +382,7 @@ pub struct User {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentToken {
+    pub id: i64,
     pub name: String,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
@@ -1405,12 +1406,13 @@ impl WorkspaceScope<'_> {
     pub fn tokens(&self) -> Result<Vec<AgentToken>> {
         let connection = self.store.lock();
         let mut statement = connection.prepare(
-            "SELECT name, created_at, last_used_at, last_used_from FROM agent_tokens
+            "SELECT name, created_at, last_used_at, last_used_from, id FROM agent_tokens
              WHERE user_id = ?1 AND workspace_id = ?2 AND revoked_at IS NULL ORDER BY name",
         )?;
         let tokens = statement
             .query_map(params![self.user.0, self.workspace.0], |row| {
                 Ok(AgentToken {
+                    id: row.get(4)?,
                     name: row.get(0)?,
                     created_at: row.get(1)?,
                     last_used_at: row.get(2)?,

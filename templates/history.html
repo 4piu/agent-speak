@@ -1,0 +1,18 @@
+{% extends "app.html" %}
+{% block title %}History · Agent Speak{% endblock %}
+{% block main %}
+<section class="card">
+<div class="card-head"><h1>History</h1>
+<div class="segmented" role="group" aria-label="Show"><a class="seg{% if !only_failed %} on{% endif %}" href="/history">All</a><a class="seg{% if only_failed %} on{% endif %}" href="/history?show=failed">Didn't play</a></div></div>
+<p class="note">Kept for {{ retention_hours }} h.{% if !keep_text %} What was said isn't kept; turn it on in <a href="/settings">Settings</a>.{% endif %}</p>
+{% if items.is_empty() %}<p class="empty">Nothing here.</p>{% else %}
+<ul class="rows">
+{% for item in items %}
+<li><details class="item"><summary class="row"><span class="pill {{ item.state_class }}"><span class="dot"></span>{{ item.state }}</span><span class="grow clamp-2">{% if let Some(text) = item.text %}{{ text }}{% else %}{{ item.what }}{% endif %}</span><span class="muted">{{ item.when }}</span></summary>
+<dl class="facts"><dt>Agent</dt><dd>{{ item.agent }}</dd><dt>Devices</dt><dd>{{ item.devices }}</dd><dt>Kind</dt><dd>{{ item.what }}</dd>{% if let Some(text) = item.text %}<dt>Text</dt><dd class="wrap">{{ text }}</dd>{% endif %}{% if let Some(error) = item.error %}<dt>Error</dt><dd class="wrap">{{ error }}</dd>{% endif %}</dl>
+</details></li>
+{% endfor %}
+</ul>
+{% endif %}
+</section>
+{% endblock %}

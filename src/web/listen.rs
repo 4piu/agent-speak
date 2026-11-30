@@ -522,7 +522,7 @@ async fn change_device(
     let store = state.store.clone();
     let user = session.user.id;
     match tokio::task::spawn_blocking(move || change(&store, user)).await {
-        Ok(Ok(())) => Redirect::to("/").into_response(),
+        Ok(Ok(())) => Redirect::to("/devices").into_response(),
         Ok(Err(error @ StoreError::NotFound(_))) => {
             plain(StatusCode::NOT_FOUND, &format!("{error}\n"))
         }

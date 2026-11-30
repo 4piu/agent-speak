@@ -12,6 +12,7 @@
 
 pub mod auth;
 pub mod listen;
+pub mod pages;
 pub mod webrtc;
 
 use std::{
@@ -355,20 +356,25 @@ pub fn router(
     auth: McpAuth,
     policy: WebPolicy,
     listen: Option<listen::ListenSetup>,
+    app: Option<pages::AppSetup>,
 ) -> Router {
     let sign_in = auth::AuthState::new(auth.store.clone());
     let pages = Router::new()
-        .route("/", get(auth::home))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))
         .with_state(sign_in.clone());
     let devices = match listen {
-        Some(setup) => listen::routes(sign_in, setup),
+        Some(setup) => listen::routes(sign_in.clone(), setup),
+        None => Router::new(),
+    };
+    let app = match app {
+        Some(setup) => pages::routes(sign_in, setup),
         None => Router::new(),
     };
     let mcp = mcp.layer(middleware::from_fn_with_state(auth, require_agent));
     Router::new()
         .merge(devices)
+        .merge(app)
         .route("/static/app.css", get(app_css))
         .route("/static/theme.js", get(theme_js))
         .merge(pages)

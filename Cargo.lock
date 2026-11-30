@@ -35,6 +35,7 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "dispatch2",
+ "futures",
  "getrandom 0.4.3",
  "libc",
  "objc2",

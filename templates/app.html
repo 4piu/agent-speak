@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block head %}
+<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
+<script src="/static/htmx.js" defer></script>
+<script src="/static/htmx-sse.js" defer></script>
+<script src="/static/app.js" defer></script>
+{% endblock %}
+{% block body %}
+<div class="app" hx-ext="sse" sse-connect="/events">
+<header class="topbar">
+{% include "brand.html" %}
+<nav class="nav" aria-label="Pages">
+<a href="/"{% if nav == "home" %} aria-current="page"{% endif %}>Home</a>
+<a href="/history"{% if nav == "history" %} aria-current="page"{% endif %}>History</a>
+<a href="/devices"{% if nav == "devices" %} aria-current="page"{% endif %}>Devices</a>
+<a href="/agents"{% if nav == "agents" %} aria-current="page"{% endif %}>Agents</a>
+<a href="/settings"{% if nav == "settings" %} aria-current="page"{% endif %}>Settings</a>
+</nav>
+<span class="spacer"></span>
+<div id="stop" hx-get="/fragments/stop" hx-trigger="sse:activity" hx-swap="innerHTML">{% include "fragments/stop.html" %}</div>
+{% include "theme_switch.html" %}
+{% if can_sign_out %}<form method="post" action="/logout"><button class="button" type="submit">Sign out</button></form>{% endif %}
+</header>
+<main class="main">
+{% block main %}{% endblock %}
+</main>
+</div>
+{% endblock %}

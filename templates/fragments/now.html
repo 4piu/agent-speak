@@ -1,0 +1,23 @@
+{% if items.is_empty() %}
+<p class="empty">Nothing is speaking.</p>
+{% else %}
+{% for item in items %}
+{% if loop.first %}
+<div class="now-item">
+<div class="now-head"><span class="pill {{ item.state_class }}"><span class="dot"></span>{{ item.state }}</span><span class="muted">{{ item.agent }} · {{ item.devices }}</span>
+<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="icon-button" type="submit" title="Skip" aria-label="Skip">{% include "icons/skip.html" %}</button></form></div>
+{% if let Some(text) = item.text %}<p class="utterance clamp-3">{{ text }}</p>{% else %}<p class="utterance muted">{{ item.what }}</p>{% endif %}
+</div>
+{% endif %}
+{% endfor %}
+{% if items.len() > 1 %}
+<details class="details queue"><summary>{{ items.len() - 1 }} waiting</summary>
+<ul class="rows">
+{% for item in items %}{% if !loop.first %}
+<li class="row"><span class="grow clamp-2">{% if let Some(text) = item.text %}{{ text }}{% else %}{{ item.what }}{% endif %}</span><span class="muted">{{ item.devices }}</span>
+<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="icon-button" type="submit" title="Skip" aria-label="Skip">{% include "icons/skip.html" %}</button></form></li>
+{% endif %}{% endfor %}
+</ul>
+</details>
+{% endif %}
+{% endif %}

@@ -259,13 +259,6 @@ struct LoginPage<'a> {
     error: Option<String>,
 }
 
-#[derive(Template)]
-#[template(path = "home.html")]
-struct HomePage<'a> {
-    name: &'a str,
-    can_sign_out: bool,
-}
-
 pub(crate) fn page(status: StatusCode, template: impl Template) -> Response {
     match template.render() {
         Ok(html) => (status, Html(html)).into_response(),
@@ -390,25 +383,6 @@ pub async fn logout(
         .headers_mut()
         .insert(header::SET_COOKIE, clear_cookie(client.https));
     response
-}
-
-pub async fn home(
-    State(auth): State<AuthState>,
-    axum::Extension(client): axum::Extension<Client>,
-    headers: HeaderMap,
-) -> Response {
-    match auth.require_session(&headers, client.https, "/").await {
-        Ok(session) => page(
-            StatusCode::OK,
-            HomePage {
-                name: &session.user.name,
-                // Signing out means nothing while any browser is signed in
-                // without a password.
-                can_sign_out: auth.needs_password().await,
-            },
-        ),
-        Err(response) => response,
-    }
 }
 
 #[cfg(test)]

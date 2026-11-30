@@ -695,3 +695,149 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         "renamed, still listening"
     );
 }
+
+#[test]
+fn the_web_ui_pages_and_their_actions() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let server = start(&data, &config);
+    let port = server.port;
+    let origin = format!("http://127.0.0.1:{port}");
+    let (_, head, _) = exchange(port, "GET", "/", &[], "");
+    let session = cookie_from(&head).unwrap();
+    let get = |path: &str| exchange(port, "GET", path, &[("Cookie", session.as_str())], "");
+    let post = |path: &str, body: &str| {
+        exchange(
+            port,
+            "POST",
+            path,
+            &[
+                ("Cookie", session.as_str()),
+                ("Origin", origin.as_str()),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body,
+        )
+    };
+
+    // Every page renders, with no inline script (the CSP forbids it).
+    for (path, expected) in [
+        ("/", "Get started"),
+        ("/history", "Kept for 24 h"),
+        ("/devices", "On this computer"),
+        ("/agents", "Connect an agent"),
+        ("/settings", "Accept agents without a key"),
+        ("/fragments/now", "Nothing is speaking"),
+        ("/fragments/devices", "this-computer"),
+        ("/fragments/stop", "Stop speaking"),
+    ] {
+        let (status, _, page) = get(path);
+        assert_eq!(status, 200, "{path}");
+        assert!(page.contains(expected), "{path}: {page}");
+        assert!(!page.contains("<script>"), "{path} has inline script");
+        assert!(!page.contains(" style="), "{path} has inline style");
+    }
+    // Signed out, pages send you to sign in (after a password exists).
+    assert_eq!(exchange(port, "GET", "/history", &[], "").0, 303);
+
+    // Stop and skip work from a form or from htmx.
+    assert_eq!(post("/stop", "").0, 303);
+    let (status, _, _) = exchange(
+        port,
+        "POST",
+        "/stop",
+        &[
+            ("Cookie", session.as_str()),
+            ("Origin", origin.as_str()),
+            ("HX-Request", "true"),
+        ],
+        "",
+    );
+    assert_eq!(status, 204);
+    assert_eq!(
+        post("/items/00000000-0000-0000-0000-000000000000/skip", "").0,
+        303
+    );
+
+    // Connecting an agent shows its command once, with the key.
+    let (status, head, page) = post("/agents", "name=claude-laptop&tool=claude-code");
+    assert_eq!(status, 200);
+    assert!(head.contains("cache-control: no-store"));
+    assert!(
+        page.contains("claude mcp add --transport http agent-speak"),
+        "{page}"
+    );
+    assert!(page.contains("Bearer ask_agent_"));
+    let (_, _, page) = get("/agents");
+    assert!(page.contains("claude-laptop") && !page.contains("Bearer ask_agent_"));
+    assert_eq!(post("/agents", "name=claude-laptop&tool=codex").0, 422);
+    let (_, _, page) = post("/agents", "name=codex-box&tool=codex");
+    assert!(page.contains("[mcp_servers.agent-speak]"), "{page}");
+    assert_eq!(post("/agents/codex-box/remove", "").0, 303);
+    let (_, _, page) = get("/agents");
+    assert!(!page.contains("codex-box"));
+
+    // Server outputs: rename System default, tag it, switch it off.
+    assert_eq!(
+        post(
+            "/outputs/system-default",
+            "name=desk&tags=default+office&enabled=1&hidden="
+        )
+        .0,
+        303
+    );
+    let (_, _, page) = get("/devices");
+    assert!(page.contains("desk") && page.contains("office"), "{page}");
+    assert_eq!(
+        post("/outputs/system-default", "name=desk&tags=&hidden=").0,
+        303
+    );
+    let (_, _, page) = get("/fragments/devices");
+    assert!(page.contains("Off"), "{page}");
+    assert_eq!(post("/outputs/nope", "name=x&tags=").0, 404);
+    assert_eq!(
+        post("/outputs/system-default", "name=bad+name&tags=").0,
+        422
+    );
+
+    // Settings: keep text, retention, guest agents.
+    assert_eq!(post("/settings", "keep_text=1&retention_hours=48").0, 303);
+    let (_, _, page) = get("/settings");
+    assert!(page.contains("value=\"48\""), "{page}");
+    assert!(
+        !page.contains("name=\"guests\" value=\"1\" checked"),
+        "guests refused now"
+    );
+    let (_, _, page) = get("/history");
+    assert!(page.contains("Kept for 48 h") && !page.contains("isn't kept"));
+
+    // The live feed is a Server-Sent Events stream.
+    let (status, head, _) = exchange_briefly(port, "/events", &session);
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: text/event-stream"), "{head}");
+}
+
+/// Open a streaming response and read only its head.
+fn exchange_briefly(port: u16, path: &str, cookie: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\n\r\n"
+    )
+    .unwrap();
+    let mut buffer = vec![0_u8; 4096];
+    let read = stream.read(&mut buffer).unwrap_or(0);
+    let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    (status, head.to_ascii_lowercase(), rest.to_owned())
+}
