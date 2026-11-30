@@ -1,0 +1,508 @@
+//! Browser devices (design.md §7, security-model.md §6.3).
+//!
+//! A browser becomes a device in one of two ways: "Listen on this device"
+//! while signed in, or a single-use setup code from a signed-in screen
+//! ("Add a device"). Either way it gets its own listen-only credential, an
+//! `HttpOnly`, `SameSite=Strict` cookie scoped to `/listen`, separate from
+//! the sign-in session: signing out doesn't stop it listening, and the
+//! credential reaches only `/listen/*` and that device's own stream.
+
+use std::{net::IpAddr, sync::Arc};
+
+use askama::Template;
+use axum::{
+    Extension, Form, Router,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+
+use super::{
+    Client,
+    auth::{AuthState, Throttle, page},
+    webrtc::{self, WebRtcHub},
+};
+use crate::{
+    playback::stream::DeviceStreams,
+    store::{DeviceIdentity, SETUP_CODE_LIFETIME, Store, StoreError, UserId},
+};
+
+const DEVICE_COOKIE: &str = "ask_device";
+const SECURE_DEVICE_COOKIE: &str = "__Secure-ask_device";
+/// Like the session cookie, it outlives any server-side state; removing the
+/// device is what ends it.
+const COOKIE_MAX_AGE: i64 = 400 * 24 * 60 * 60;
+
+/// What the listen routes need besides sign-in.
+#[derive(Clone)]
+pub struct ListenSetup {
+    pub hub: Arc<WebRtcHub>,
+    pub streams: DeviceStreams,
+    /// Server output names from the profile; browser devices can't take them.
+    pub reserved_names: Arc<[String]>,
+}
+
+#[derive(Clone)]
+struct ListenState {
+    auth: AuthState,
+    store: Arc<Store>,
+    setup: ListenSetup,
+    codes: Arc<Throttle>,
+}
+
+pub fn routes(auth: AuthState, setup: ListenSetup) -> Router {
+    let state = ListenState {
+        store: auth.store.clone(),
+        auth,
+        setup,
+        codes: Arc::new(Throttle::default()),
+    };
+    let offers = Router::new()
+        .route("/listen/offer", post(offer))
+        .layer(DefaultBodyLimit::max(webrtc::MAXIMUM_OFFER_BYTES));
+    Router::new()
+        .route("/listen", get(listen_page))
+        .route("/listen/device", post(listen_here))
+        .route("/listen/code", post(use_code))
+        .route("/static/listen.js", get(listen_js))
+        .route("/devices/add", post(add_device))
+        .route("/devices/{name}/rename", post(rename))
+        .route("/devices/{name}/tags", post(retag))
+        .route("/devices/{name}/remove", post(remove))
+        .merge(offers)
+        .with_state(state)
+}
+
+async fn listen_js() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("../../static/listen.js"),
+    )
+        .into_response()
+}
+
+fn device_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SECURE_DEVICE_COOKIE || *name == DEVICE_COOKIE)
+        .map(|(_, value)| value.to_owned())
+}
+
+fn set_device_cookie(secret: &str, https: bool) -> HeaderValue {
+    let (name, secure) = if https {
+        (SECURE_DEVICE_COOKIE, "; Secure")
+    } else {
+        (DEVICE_COOKIE, "")
+    };
+    HeaderValue::from_str(&format!(
+        "{name}={secret}; Path=/listen; HttpOnly; SameSite=Strict{secure}; Max-Age={COOKIE_MAX_AGE}"
+    ))
+    .expect("device credentials are ASCII")
+}
+
+impl ListenState {
+    /// The device behind the request's device cookie, with its name.
+    async fn device(&self, headers: &HeaderMap) -> Option<(DeviceIdentity, String)> {
+        let secret = device_cookie(headers)?;
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let identity = store.authenticate_device(&secret).ok()??;
+            let device = store
+                .user(identity.user)
+                .devices()
+                .ok()?
+                .into_iter()
+                .find(|device| device.id == identity.device)?;
+            Some((identity, device.name))
+        })
+        .await
+        .ok()?
+    }
+
+    /// Register a browser device for `user`; on success, the response that
+    /// hands this browser its credential.
+    async fn register(
+        &self,
+        user: UserId,
+        form: &DeviceForm,
+        https: bool,
+    ) -> Result<Response, String> {
+        let name = form.name.trim().to_owned();
+        if self.setup.reserved_names.contains(&name) {
+            return Err(format!("`{name}` is the name of an output on the server"));
+        }
+        let tags: &[&str] = if form.default.is_some() {
+            &[crate::config::DEFAULT_TAG]
+        } else {
+            &[]
+        };
+        let store = self.store.clone();
+        let created =
+            tokio::task::spawn_blocking(move || store.user(user).add_browser_device(&name, tags))
+                .await
+                .map_err(|_| "the device wasn't saved".to_owned())?;
+        match created {
+            Ok((_, credential)) => {
+                let mut response = Redirect::to("/listen").into_response();
+                response.headers_mut().insert(
+                    header::SET_COOKIE,
+                    set_device_cookie(credential.expose(), https),
+                );
+                Ok(response)
+            }
+            Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_))) => {
+                Err(error.to_string())
+            }
+            Err(error) => {
+                tracing::warn!(%error, "device not saved");
+                Err("the device wasn't saved".into())
+            }
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "listen.html")]
+struct ListenPage<'a> {
+    /// This browser's device name, once it is one.
+    device: Option<&'a str>,
+    /// Signed in, so "Listen on this device" works without a code.
+    signed_in: bool,
+    name: &'a str,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeviceForm {
+    name: String,
+    /// "Use for agents that don't name a device": the `default` tag.
+    default: Option<String>,
+    #[serde(default)]
+    code: String,
+}
+
+async fn listen_page(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some((_, name)) = state.device(&headers).await {
+        return page(
+            StatusCode::OK,
+            ListenPage {
+                device: Some(&name),
+                signed_in: false,
+                name: "",
+                error: None,
+            },
+        );
+    }
+    let signed_in = state.auth.session(&headers).await.is_some();
+    if !signed_in && !state.auth.needs_password().await {
+        // One user, no password: sign this browser in, as every page does.
+        if let Err(response) = state
+            .auth
+            .require_session(&headers, client.https, "/listen")
+            .await
+        {
+            return response;
+        }
+    }
+    page(
+        StatusCode::OK,
+        ListenPage {
+            device: None,
+            signed_in,
+            name: "",
+            error: None,
+        },
+    )
+}
+
+async fn listen_here(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<DeviceForm>,
+) -> Response {
+    let Some(session) = state.auth.session(&headers).await else {
+        return Redirect::to("/listen").into_response();
+    };
+    match state.register(session.user.id, &form, client.https).await {
+        Ok(response) => response,
+        Err(message) => page(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ListenPage {
+                device: None,
+                signed_in: true,
+                name: &form.name,
+                error: Some(message),
+            },
+        ),
+    }
+}
+
+async fn use_code(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    Form(form): Form<DeviceForm>,
+) -> Response {
+    let keys = [format!("code:{}", client.address)];
+    let failed = |message: String| {
+        page(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ListenPage {
+                device: None,
+                signed_in: false,
+                name: &form.name,
+                error: Some(message),
+            },
+        )
+    };
+    if let Some(wait) = state.codes.wait(&keys) {
+        return failed(format!(
+            "Too many tries. Wait {} s and try again.",
+            wait.as_secs().max(1)
+        ));
+    }
+    // Check the name before spending the code on it.
+    if !crate::config::valid_entry_id(form.name.trim()) {
+        return failed(StoreError::InvalidName(form.name.trim().to_owned()).to_string());
+    }
+    let store = state.store.clone();
+    let code = form.code.clone();
+    let user = tokio::task::spawn_blocking(move || store.redeem_setup_code(&code))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    let Some(user) = user else {
+        state.codes.fail(&keys);
+        return failed(format!(
+            "That code didn't work. A code works once, for {} minutes.",
+            SETUP_CODE_LIFETIME / 60
+        ));
+    };
+    match state.register(user, &form, client.https).await {
+        Ok(response) => response,
+        Err(message) => failed(format!("{message}. Ask for a new code.")),
+    }
+}
+
+/// `POST /listen/offer`: the device's SDP offer, answered with the server's
+/// (design.md §6.1a). The SDP itself is never logged.
+async fn offer(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let Some((device, _)) = state.device(&headers).await else {
+        return plain(StatusCode::UNAUTHORIZED, "this browser isn't a device\n");
+    };
+    let is_sdp = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/sdp"));
+    if !is_sdp {
+        return plain(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "send the offer as application/sdp\n",
+        );
+    }
+    let peer: IpAddr = client.address;
+    match state.setup.hub.offer(device.device, body, peer).await {
+        Ok(answer) => {
+            let mut response = (StatusCode::CREATED, answer).into_response();
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/sdp"),
+            );
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Err(error @ webrtc::OfferError::Invalid(_)) => {
+            plain(StatusCode::BAD_REQUEST, &format!("{error}\n"))
+        }
+        Err(error) => plain(StatusCode::SERVICE_UNAVAILABLE, &format!("{error}\n")),
+    }
+}
+
+fn plain(status: StatusCode, text: &str) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        text.to_owned(),
+    )
+        .into_response()
+}
+
+#[derive(Template)]
+#[template(path = "add_device.html")]
+struct AddDevicePage<'a> {
+    code: &'a str,
+    /// The listen page's address, for typing the code by hand.
+    base: &'a str,
+    qr: &'a str,
+    minutes: i64,
+}
+
+/// "Add a device": a setup code, as a QR code and as text.
+async fn add_device(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match state
+        .auth
+        .require_session(&headers, client.https, "/")
+        .await
+    {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let store = state.store.clone();
+    let user = session.user.id;
+    let code = match tokio::task::spawn_blocking(move || store.user(user).create_setup_code()).await
+    {
+        Ok(Ok(code)) => code,
+        _ => return plain(StatusCode::INTERNAL_SERVER_ERROR, "no code was created\n"),
+    };
+    // The Host header already passed the Host rule.
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    let scheme = if client.https { "https" } else { "http" };
+    let base = format!("{scheme}://{host}/listen");
+    let link = format!("{base}#code={}", code.expose());
+    let qr = match qrcode::QrCode::new(link.as_bytes()) {
+        Ok(qr) => qr
+            .render::<qrcode::render::svg::Color>()
+            .min_dimensions(200, 200)
+            .quiet_zone(true)
+            .build(),
+        Err(_) => String::new(),
+    };
+    let mut response = page(
+        StatusCode::OK,
+        AddDevicePage {
+            code: code.expose(),
+            base: &base,
+            qr: &qr,
+            minutes: SETUP_CODE_LIFETIME / 60,
+        },
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+#[derive(Deserialize)]
+struct RenameForm {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct TagsForm {
+    /// Separated by spaces or commas.
+    tags: String,
+}
+
+/// Device changes from a signed-in screen; the answer goes back home.
+async fn change_device(
+    state: &ListenState,
+    client: &Client,
+    headers: &HeaderMap,
+    change: impl FnOnce(&Store, UserId) -> Result<(), StoreError> + Send + 'static,
+) -> Response {
+    let session = match state.auth.require_session(headers, client.https, "/").await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let store = state.store.clone();
+    let user = session.user.id;
+    match tokio::task::spawn_blocking(move || change(&store, user)).await {
+        Ok(Ok(())) => Redirect::to("/").into_response(),
+        Ok(Err(error @ StoreError::NotFound(_))) => {
+            plain(StatusCode::NOT_FOUND, &format!("{error}\n"))
+        }
+        Ok(Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_)))) => {
+            plain(StatusCode::UNPROCESSABLE_ENTITY, &format!("{error}\n"))
+        }
+        _ => plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the change wasn't saved\n",
+        ),
+    }
+}
+
+async fn rename(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RenameForm>,
+) -> Response {
+    let new_name = form.name.trim().to_owned();
+    if state.setup.reserved_names.contains(&new_name) {
+        return plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("`{new_name}` is the name of an output on the server\n"),
+        );
+    }
+    change_device(&state, &client, &headers, move |store, user| {
+        store.user(user).rename_device(&name, &new_name)
+    })
+    .await
+}
+
+async fn retag(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<TagsForm>,
+) -> Response {
+    let tags: Vec<String> = form
+        .tags
+        .split(|character: char| character == ',' || character.is_whitespace())
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_owned)
+        .collect();
+    change_device(&state, &client, &headers, move |store, user| {
+        let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+        store.user(user).set_device_tags(&name, &tags)
+    })
+    .await
+}
+
+/// Remove a device: its credential stops working and its audio sessions end.
+async fn remove(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let streams = state.setup.streams.clone();
+    change_device(&state, &client, &headers, move |store, user| {
+        let scope = store.user(user);
+        let id = scope.device(&name)?.id;
+        scope.remove_device(&name)?;
+        streams.remove(id);
+        Ok(())
+    })
+    .await
+}

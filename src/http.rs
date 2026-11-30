@@ -127,6 +127,7 @@ impl HttpMcpServer {
             .map(TcpListener::local_addr)
             .collect::<io::Result<_>>()?;
         let streams = server.device_streams().clone();
+        let reserved_names = server.devices().server_names();
         let token = random_token()?;
         let descriptor = HttpMcpDescriptor {
             schema_version: DESCRIPTOR_SCHEMA_VERSION,
@@ -166,8 +167,8 @@ impl HttpMcpServer {
             ),
             Some(setup) => {
                 let webrtc = setup.webrtc.config(bound[0]);
-                let hub = crate::web::webrtc::WebRtcHub::start(webrtc.clone(), streams).map_err(
-                    |error| {
+                let hub = crate::web::webrtc::WebRtcHub::start(webrtc.clone(), streams.clone())
+                    .map_err(|error| {
                         io::Error::new(
                             error.kind(),
                             format!(
@@ -175,8 +176,7 @@ impl HttpMcpServer {
                                 webrtc.bind, webrtc.tcp_bind
                             ),
                         )
-                    },
-                )?;
+                    })?;
                 eprintln!("listening on udp {} (WebRTC audio)", hub.local_addr());
                 eprintln!(
                     "listening on tcp {} (WebRTC audio over TCP)",
@@ -185,9 +185,14 @@ impl HttpMcpServer {
                 for address in &webrtc.addresses {
                     eprintln!("offering WebRTC address {address}");
                 }
+                let listen = crate::web::listen::ListenSetup {
+                    hub: Arc::new(hub),
+                    streams,
+                    reserved_names: reserved_names.into(),
+                };
                 let auth = crate::web::McpAuth { store: setup.store };
                 (
-                    crate::web::router(mcp, auth, setup.policy, Some(Arc::new(hub))),
+                    crate::web::router(mcp, auth, setup.policy, Some(listen)),
                     "/",
                 )
             }

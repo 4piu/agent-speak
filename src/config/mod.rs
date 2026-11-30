@@ -17,4 +17,5 @@ pub use model::{
     ServerOutputConfig, ServerOutputKind, SystemTtsConfig, TtsCapabilities, TtsConfig, TtsProvider,
     UtterPipeTtsConfig,
 };
+pub(crate) use validate::valid_entry_id;
 pub use validate::{ValidationIssue, resolve_and_validate};

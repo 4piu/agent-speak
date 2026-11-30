@@ -79,6 +79,18 @@ fn request(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (u16, String) {
+    let (status, head, _) = exchange(port, method, path, headers, body);
+    (status, head)
+}
+
+/// One HTTP/1.1 request; returns the status, the lowercased head and the body.
+fn exchange(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -108,12 +120,8 @@ fn request(
         .nth(1)
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    let head = response
-        .split("\r\n\r\n")
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    (status, head)
+    let (head, rest) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    (status, head.to_ascii_lowercase(), rest.to_owned())
 }
 
 fn cookie_from(head: &str) -> Option<String> {
@@ -463,76 +471,179 @@ a=fmtp:111 minptime=10;useinbandfec=1\r
 ";
 
 #[test]
-fn browser_devices_post_webrtc_offers_with_their_credential() {
+fn browsers_become_devices_and_listen_with_their_own_credential() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("server");
     let config = directory.path().join("inert.toml");
     std::fs::write(&config, INERT_PROFILE).unwrap();
     let server = start(&data, &config);
     let port = server.port;
-
-    let store = agent_speak::store::Store::open(&data).unwrap();
-    let owner = store.ensure_owner().unwrap();
-    let (_, credential) = store
-        .user(owner.id)
-        .add_browser_device("phone", &[])
-        .unwrap();
-    let bearer = format!("Bearer {}", credential.expose());
     let origin = format!("http://127.0.0.1:{port}");
     let origin = origin.as_str();
-    let sdp = [
-        ("Authorization", bearer.as_str()),
-        ("Content-Type", "application/sdp"),
-        ("Origin", origin),
-    ];
-    let offer = |headers: &[(&str, &str)], body: &str| {
-        request(port, "POST", "/webrtc/offer", headers, body)
+    let form = |cookie: &str| {
+        vec![
+            ("Cookie", cookie.to_owned()),
+            ("Origin", origin.to_owned()),
+            (
+                "Content-Type",
+                "application/x-www-form-urlencoded".to_owned(),
+            ),
+        ]
     };
+    let post = |path: &str, headers: &[(&str, String)], body: &str| {
+        let headers: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        exchange(port, "POST", path, &headers, body)
+    };
+    let get = |path: &str, cookie: &str| exchange(port, "GET", path, &[("Cookie", cookie)], "");
 
-    let (status, head) = offer(&sdp, BROWSER_OFFER);
+    // "Listen on this device": a new browser is signed in automatically
+    // (no password set), asked for a name, and gets a device cookie.
+    let (status, head, _) = get("/listen", "");
+    assert_eq!(status, 303);
+    let session = cookie_from(&head).expect("an automatic session");
+    let (status, _, page) = get("/listen", &session);
+    assert_eq!(status, 200);
+    assert!(page.contains("action=\"/listen/device\""), "{page}");
+    let (status, _, page) = post("/listen/device", &form(&session), "name=system");
+    assert_eq!(status, 422, "a server output's name is taken");
+    assert!(page.contains("output on the server"), "{page}");
+    let (status, _, _) = post("/listen/device", &form(&session), "name=my+phone");
+    assert_eq!(status, 422, "names are checked");
+    let (status, head, _) = post("/listen/device", &form(&session), "name=phone&default=1");
+    assert_eq!(status, 303, "{head}");
+    assert!(
+        head.contains("path=/listen; httponly; samesite=strict"),
+        "{head}"
+    );
+    let phone = cookie_from(&head).unwrap();
+    assert!(phone.starts_with("ask_device="));
+    let (_, _, page) = get("/listen", &phone);
+    assert!(page.contains("data-device=\"phone\""), "{page}");
+
+    // Its offers are answered; nothing else's are.
+    let sdp = |cookie: &str| {
+        vec![
+            ("Cookie", cookie.to_owned()),
+            ("Origin", origin.to_owned()),
+            ("Content-Type", "application/sdp".to_owned()),
+        ]
+    };
+    let (status, head, answer) = post("/listen/offer", &sdp(&phone), BROWSER_OFFER);
     assert_eq!(status, 201, "{head}");
     assert!(head.contains("content-type: application/sdp"), "{head}");
     assert!(head.contains("cache-control: no-store"), "{head}");
-
+    assert!(answer.contains("a=ice-lite") && answer.contains("tcptype passive"));
+    assert_eq!(post("/listen/offer", &sdp(&session), BROWSER_OFFER).0, 401);
     assert_eq!(
-        offer(
-            &[("Content-Type", "application/sdp"), ("Origin", origin)],
+        post(
+            "/listen/offer",
+            &sdp("ask_device=ask_device_nope"),
             BROWSER_OFFER
         )
         .0,
         401
     );
-    let wrong = [
-        ("Authorization", "Bearer ask_device_nope"),
-        ("Content-Type", "application/sdp"),
-        ("Origin", origin),
-    ];
-    assert_eq!(offer(&wrong, BROWSER_OFFER).0, 401);
-    // An agent token isn't a device credential.
-    let agent = [
-        ("Authorization", "Bearer ask_agent_nope"),
-        ("Content-Type", "application/sdp"),
-        ("Origin", origin),
-    ];
-    assert_eq!(offer(&agent, BROWSER_OFFER).0, 401);
-    let text = [
-        ("Authorization", bearer.as_str()),
-        ("Content-Type", "text/plain"),
-        ("Origin", origin),
-    ];
-    assert_eq!(offer(&text, BROWSER_OFFER).0, 415);
-    let elsewhere = [
-        ("Authorization", bearer.as_str()),
-        ("Content-Type", "application/sdp"),
-        ("Origin", "http://elsewhere.example"),
-    ];
-    assert_eq!(offer(&elsewhere, BROWSER_OFFER).0, 403);
+    let mut bearer = sdp("");
+    bearer.push(("Authorization", "Bearer ask_agent_nope".into()));
+    assert_eq!(post("/listen/offer", &bearer, BROWSER_OFFER).0, 401);
+    let mut text = sdp(&phone);
+    text[2].1 = "text/plain".into();
+    assert_eq!(post("/listen/offer", &text, BROWSER_OFFER).0, 415);
+    let mut elsewhere = sdp(&phone);
+    elsewhere[1].1 = "http://elsewhere.example".into();
+    assert_eq!(post("/listen/offer", &elsewhere, BROWSER_OFFER).0, 403);
     let video = BROWSER_OFFER.replace("m=audio", "m=video");
-    assert_eq!(offer(&sdp, &video).0, 400);
+    assert_eq!(post("/listen/offer", &sdp(&phone), &video).0, 400);
     let huge = format!("{BROWSER_OFFER}{}", "a=x\r\n".repeat(14_000));
-    assert_eq!(offer(&sdp, &huge).0, 413);
+    assert_eq!(post("/listen/offer", &sdp(&phone), &huge).0, 413);
 
-    // A removed device's credential stops working.
-    store.user(owner.id).remove_device("phone").unwrap();
-    assert_eq!(offer(&sdp, BROWSER_OFFER).0, 401);
+    // "Add a device": a code for a browser that isn't signed in.
+    let (status, head, page) = post("/devices/add", &form(&session), "");
+    assert_eq!(status, 200, "{head}");
+    assert!(head.contains("cache-control: no-store"));
+    assert!(page.contains("<svg"), "a QR code");
+    let code = page
+        .split("class=\"code\">")
+        .nth(1)
+        .and_then(|rest| rest.split('<').next())
+        .unwrap()
+        .to_owned();
+    assert!(page.contains(&format!("<code>http://127.0.0.1:{port}/listen</code>")), "{page}");
+    let stranger = |body: &str| {
+        let headers = [
+            ("Origin", origin.to_owned()),
+            (
+                "Content-Type",
+                "application/x-www-form-urlencoded".to_owned(),
+            ),
+        ];
+        post("/listen/code", &headers, body)
+    };
+    let (status, _, _) = stranger(&format!("code={code}&name=bad+name"));
+    assert_eq!(status, 422, "a bad name doesn't spend the code");
+    let (status, head, _) = stranger(&format!("code={}&name=tablet", code.to_lowercase()));
+    assert_eq!(status, 303, "{head}");
+    let tablet = cookie_from(&head).unwrap();
+    let (status, _, page) = stranger(&format!("code={code}&name=other"));
+    assert_eq!(status, 422, "a code works once");
+    assert!(page.contains("works once"), "{page}");
+    assert_eq!(post("/listen/offer", &sdp(&tablet), BROWSER_OFFER).0, 201);
+
+    // Signing out doesn't stop a device listening.
+    assert!(
+        agent_speak(&["user", "password", "--stdin"], &data, Some("eight888\n"))
+            .status
+            .success()
+    );
+    assert_eq!(get("/", &session).0, 303, "signed out");
+    assert_eq!(post("/listen/offer", &sdp(&phone), BROWSER_OFFER).0, 201);
+
+    // Sign in again; rename, retag and remove.
+    let (status, head, _) = post(
+        "/login",
+        &[
+            ("Origin", origin.to_owned()),
+            (
+                "Content-Type",
+                "application/x-www-form-urlencoded".to_owned(),
+            ),
+        ],
+        "name=admin&password=eight888",
+    );
+    assert_eq!(status, 303, "{head}");
+    let session = cookie_from(&head).unwrap();
+    assert_eq!(
+        post("/devices/tablet/rename", &form(&session), "name=phone").0,
+        422
+    );
+    assert_eq!(
+        post("/devices/tablet/rename", &form(&session), "name=system").0,
+        422
+    );
+    assert_eq!(
+        post("/devices/tablet/rename", &form(&session), "name=pad").0,
+        303
+    );
+    assert_eq!(
+        post(
+            "/devices/pad/tags",
+            &form(&session),
+            "tags=kitchen%2C+default"
+        )
+        .0,
+        303
+    );
+    assert_eq!(post("/devices/nothing/remove", &form(&session), "").0, 404);
+    assert_eq!(post("/devices/phone/remove", &form(&session), "").0, 303);
+    assert_eq!(post("/listen/offer", &sdp(&phone), BROWSER_OFFER).0, 401);
+    let (_, _, page) = get("/listen", &phone);
+    assert!(
+        !page.contains("data-device"),
+        "a removed device is asked to set up again"
+    );
+    assert_eq!(
+        post("/listen/offer", &sdp(&tablet), BROWSER_OFFER).0,
+        201,
+        "renamed, still listening"
+    );
 }

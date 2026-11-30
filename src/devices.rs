@@ -198,6 +198,14 @@ pub struct DeviceDirectory {
 }
 
 impl DeviceDirectory {
+    /// The server outputs' names, which browser devices can't take.
+    pub fn server_names(&self) -> Vec<String> {
+        self.server
+            .iter()
+            .map(|device| device.name.clone())
+            .collect()
+    }
+
     pub fn new(outputs: &OutputsConfig, streams: DeviceStreams) -> Self {
         Self {
             server: outputs.devices.iter().map(Device::server_output).collect(),

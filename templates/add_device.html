@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Add a device · Agent Speak{% endblock %}
+{% block body %}
+<div class="center">
+{% include "brand.html" %}
+<section class="card">
+<h1>Add a device</h1>
+<p class="note">Scan with the device's camera. The code works once, for {{ minutes }} minutes.</p>
+<div class="qr">{{ qr|safe }}</div>
+<details class="details">
+<summary>No camera?</summary>
+<p class="note">Open <code>{{ base }}</code> on the device and enter</p>
+<p class="code">{{ code }}</p>
+</details>
+<a class="button" href="/">Done</a>
+</section>
+</div>
+{% endblock %}

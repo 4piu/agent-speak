@@ -197,3 +197,18 @@ code {
 
 main { max-width: 760px; margin: 0 auto; padding: 32px 24px 48px; display: flex; flex-direction: column; gap: 20px; }
 main h1 { margin: 0; font-size: 28px; font-weight: 600; }
+
+.check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.qr { display: flex; justify-content: center; }
+.qr svg { width: 200px; height: 200px; border-radius: 8px; }
+.code { margin: 8px 0 0; font: 600 24px/32px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 2px; text-align: center; }
+.details summary { cursor: pointer; font-size: 14px; color: var(--muted); }
+.details dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 8px 0 0; font-size: 14px; }
+.details dt { color: var(--muted); }
+.details dd { margin: 0; }
+.status { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.dot.ready { background: var(--success, #1a7f37); }
+.dot.attention { background: var(--warning, #b35900); }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }

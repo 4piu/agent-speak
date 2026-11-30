@@ -9,5 +9,9 @@
 <main>
 <h1>Home</h1>
 <p>Signed in as {{ name }}. The rest of the web UI is on its way.</p>
+<div class="actions">
+<a class="button primary" href="/listen">Listen on this device</a>
+<form method="post" action="/devices/add"><button class="button" type="submit">Add a device</button></form>
+</div>
 </main>
 {% endblock %}

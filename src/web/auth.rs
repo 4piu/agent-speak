@@ -68,7 +68,7 @@ impl AuthState {
 
     /// Start a session without a password, if the server allows that now
     /// (one user, no password). Returns the cookie secret.
-    async fn automatic_session(&self) -> Option<String> {
+    pub(crate) async fn automatic_session(&self) -> Option<String> {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let user = store.automatic_sign_in().ok()??;
@@ -82,7 +82,7 @@ impl AuthState {
     }
 
     /// Whether signing in needs a password right now.
-    async fn needs_password(&self) -> bool {
+    pub(crate) async fn needs_password(&self) -> bool {
         let store = self.store.clone();
         !matches!(
             tokio::task::spawn_blocking(move || store.automatic_sign_in()).await,
@@ -137,7 +137,7 @@ fn session_cookie(headers: &HeaderMap) -> Option<String> {
         .map(|(_, value)| value.to_owned())
 }
 
-fn set_cookie(secret: &str, https: bool) -> HeaderValue {
+pub(crate) fn set_cookie(secret: &str, https: bool) -> HeaderValue {
     let value = if https {
         format!(
             "{SECURE_COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age={COOKIE_MAX_AGE}"
@@ -168,7 +168,7 @@ fn clear_cookie(https: bool) -> HeaderValue {
 /// delays after a few free tries: 1 s, 2 s, 4 s … up to a minute. Never a
 /// lockout, so a guesser can't keep the owner out for long.
 #[derive(Default)]
-struct Throttle {
+pub(crate) struct Throttle {
     entries: Mutex<HashMap<String, Failures>>,
 }
 
@@ -179,7 +179,7 @@ struct Failures {
 
 impl Throttle {
     /// How long until any of these keys may try again.
-    fn wait(&self, keys: &[String]) -> Option<Duration> {
+    pub(crate) fn wait(&self, keys: &[String]) -> Option<Duration> {
         let now = Instant::now();
         let entries = self
             .entries
@@ -192,7 +192,7 @@ impl Throttle {
             .max()
     }
 
-    fn fail(&self, keys: &[String]) {
+    pub(crate) fn fail(&self, keys: &[String]) {
         let now = Instant::now();
         let mut entries = self
             .entries
@@ -266,7 +266,7 @@ struct HomePage<'a> {
     can_sign_out: bool,
 }
 
-fn page(status: StatusCode, template: impl Template) -> Response {
+pub(crate) fn page(status: StatusCode, template: impl Template) -> Response {
     match template.render() {
         Ok(html) => (status, Html(html)).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "page failed to render\n").into_response(),

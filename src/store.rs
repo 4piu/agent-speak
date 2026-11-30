@@ -50,6 +50,37 @@ pub enum StoreError {
     NotFound(String),
     #[error("{0} already exists")]
     AlreadyExists(String),
+    #[error(
+        "`{0}` isn't a valid name: use letters, digits, `.`, `_` or `-`, starting with a letter or digit (at most 64)"
+    )]
+    InvalidName(String),
+}
+
+/// Setup codes: 10 characters of Crockford base32 (50 bits), shown as
+/// `XXXXX-XXXXX`, valid for 10 minutes and once.
+pub const SETUP_CODE_LIFETIME: i64 = 10 * 60;
+const SETUP_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+fn check_name(name: &str) -> Result<()> {
+    if crate::config::valid_entry_id(name) {
+        Ok(())
+    } else {
+        Err(StoreError::InvalidName(name.to_owned()))
+    }
+}
+
+/// A typed setup code, as stored: case and separators don't matter, and
+/// the letters people confuse with digits read as those digits.
+pub fn normalize_setup_code(typed: &str) -> String {
+    typed
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|character| match character.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            other => other,
+        })
+        .collect()
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -756,6 +787,26 @@ impl Store {
         Ok(Some(session))
     }
 
+    /// Use a setup code: the user it belongs to, if it's unused and
+    /// unexpired. A code works once, even when two browsers race.
+    pub fn redeem_setup_code(&self, typed: &str) -> Result<Option<UserId>> {
+        let code = normalize_setup_code(typed);
+        if code.len() != 10 {
+            return Ok(None);
+        }
+        let at = now();
+        let connection = self.lock();
+        Ok(connection
+            .query_row(
+                "UPDATE setup_codes SET used_at = ?2
+                 WHERE code_hash = ?1 AND used_at IS NULL AND expires_at > ?2
+                 RETURNING user_id",
+                params![hash(&code), at],
+                |row| row.get(0).map(UserId),
+            )
+            .optional()?)
+    }
+
     /// The browser device behind a listen-only credential, if it's still
     /// registered and enabled. Use is recorded at most once a minute.
     pub fn authenticate_device(&self, secret: &str) -> Result<Option<DeviceIdentity>> {
@@ -959,6 +1010,29 @@ impl<'a> UserScope<'a> {
         })
     }
 
+    /// A single-use code that makes another browser one of this user's
+    /// devices (design.md §7). Returned once, for display.
+    pub fn create_setup_code(&self) -> Result<Secret> {
+        let mut bytes = [0_u8; 10];
+        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+        let code: String = bytes
+            .iter()
+            .map(|byte| char::from(SETUP_CODE_ALPHABET[usize::from(byte & 31)]))
+            .collect();
+        let at = now();
+        let connection = self.store.lock();
+        connection.execute(
+            "DELETE FROM setup_codes WHERE expires_at <= ?1 OR used_at IS NOT NULL",
+            params![at],
+        )?;
+        connection.execute(
+            "INSERT INTO setup_codes (code_hash, user_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![hash(&code), self.user.0, at, at + SETUP_CODE_LIFETIME],
+        )?;
+        Ok(Secret(format!("{}-{}", &code[..5], &code[5..])))
+    }
+
     /// Register a browser device; returns its listen-only credential, once.
     pub fn add_browser_device(&self, name: &str, tags: &[&str]) -> Result<(Device, Secret)> {
         let credential = new_secret(DEVICE_CREDENTIAL_PREFIX)?;
@@ -986,6 +1060,10 @@ impl<'a> UserScope<'a> {
         hardware_id: Option<&str>,
         tags: &[&str],
     ) -> Result<Device> {
+        check_name(name)?;
+        for tag in tags {
+            check_name(tag)?;
+        }
         let mut connection = self.store.lock();
         let transaction = connection.transaction()?;
         let enabled = kind == DeviceKind::Browser;
@@ -1057,6 +1135,66 @@ impl<'a> UserScope<'a> {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(devices)
+    }
+
+    /// Rename a device. Agents using the old name stop reaching it.
+    pub fn rename_device(&self, name: &str, new_name: &str) -> Result<()> {
+        check_name(new_name)?;
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let renamed = transaction.execute(
+            "UPDATE devices SET name = ?3 WHERE user_id = ?1 AND name = ?2",
+            params![self.user.0, name, new_name],
+        );
+        match renamed {
+            Ok(0) => return Err(StoreError::NotFound(format!("device `{name}`"))),
+            Ok(_) => {}
+            Err(error) => return Err(unique_violation(error, || format!("device `{new_name}`"))),
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            "user",
+            "device.rename",
+            &format!("{name} -> {new_name}"),
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Replace a device's tags.
+    pub fn set_device_tags(&self, name: &str, tags: &[&str]) -> Result<()> {
+        for tag in tags {
+            check_name(tag)?;
+        }
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let id: i64 = transaction
+            .query_row(
+                "SELECT id FROM devices WHERE user_id = ?1 AND name = ?2",
+                params![self.user.0, name],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("device `{name}`")))?;
+        transaction.execute("DELETE FROM device_tags WHERE device_id = ?1", params![id])?;
+        for tag in tags {
+            transaction.execute(
+                "INSERT OR IGNORE INTO device_tags (device_id, tag) VALUES (?1, ?2)",
+                params![id, tag],
+            )?;
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            "user",
+            "device.tags",
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Remove a device; its credential stops working at once.
@@ -1452,6 +1590,56 @@ mod tests {
                 .guest_agents()
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn setup_codes_work_once_and_forgive_how_they_are_typed() {
+        let (store, alice, _) = store_with_two_users();
+        let code = store.user(alice.id).create_setup_code().unwrap();
+        let shown = code.expose();
+        assert_eq!(shown.len(), 11);
+        assert_eq!(&shown[5..6], "-");
+        let typed = format!(" {} ", shown.to_ascii_lowercase().replace('-', " "));
+        assert_eq!(store.redeem_setup_code(&typed).unwrap(), Some(alice.id));
+        assert_eq!(store.redeem_setup_code(shown).unwrap(), None, "used once");
+        assert_eq!(store.redeem_setup_code("00000-00000").unwrap(), None);
+        assert_eq!(store.redeem_setup_code("short").unwrap(), None);
+
+        let expired = store.user(alice.id).create_setup_code().unwrap();
+        store
+            .lock()
+            .execute("UPDATE setup_codes SET expires_at = 0", [])
+            .unwrap();
+        assert_eq!(store.redeem_setup_code(expired.expose()).unwrap(), None);
+        assert_eq!(normalize_setup_code("o1-Il"), "0111");
+    }
+
+    #[test]
+    fn devices_are_renamed_retagged_and_names_checked() {
+        let (store, alice, _) = store_with_two_users();
+        let user = store.user(alice.id);
+        assert!(matches!(
+            user.add_browser_device("my phone", &[]),
+            Err(StoreError::InvalidName(_))
+        ));
+        assert!(matches!(
+            user.add_browser_device("phone", &["bad tag"]),
+            Err(StoreError::InvalidName(_))
+        ));
+        user.add_browser_device("phone", &["default"]).unwrap();
+        user.add_browser_device("tablet", &[]).unwrap();
+        assert!(matches!(
+            user.rename_device("phone", "tablet"),
+            Err(StoreError::AlreadyExists(_))
+        ));
+        user.rename_device("phone", "pixel").unwrap();
+        user.set_device_tags("pixel", &["kitchen", "default"])
+            .unwrap();
+        assert_eq!(user.device("pixel").unwrap().tags, ["default", "kitchen"]);
+        assert!(matches!(
+            user.rename_device("phone", "x"),
+            Err(StoreError::NotFound(_))
+        ));
     }
 
     #[test]

@@ -514,7 +514,7 @@ fn resolve_path(configuration_directory: &Path, path: &Path) -> PathBuf {
     }
 }
 
-fn valid_entry_id(identifier: &str) -> bool {
+pub(crate) fn valid_entry_id(identifier: &str) -> bool {
     let bytes = identifier.as_bytes();
     (1..=64).contains(&bytes.len())
         && bytes[0].is_ascii_alphanumeric()

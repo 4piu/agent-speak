@@ -11,6 +11,7 @@
 //! 4. **security headers** on every response, and no CORS.
 
 pub mod auth;
+pub mod listen;
 pub mod webrtc;
 
 use std::{
@@ -345,103 +346,25 @@ async fn not_found() -> Response {
 
 /// The whole web app: `/mcp` behind agent tokens, the pages, and the guards
 /// around everything.
-/// `POST /webrtc/offer`: a browser device's SDP offer, answered with the
-/// server's SDP (design.md §6.1a). The device's listen-only credential is
-/// the bearer token; the Origin rule applies as to every POST.
-async fn webrtc_offer(
-    State(state): State<OfferState>,
-    client: Option<axum::Extension<Client>>,
-    headers: HeaderMap,
-    body: String,
-) -> Response {
-    let Some(secret) = bearer(&headers) else {
-        return plain(
-            StatusCode::UNAUTHORIZED,
-            "a device credential is required\n",
-        );
-    };
-    let store = state.store.clone();
-    let device = tokio::task::spawn_blocking(move || store.authenticate_device(&secret))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
-    let Some(device) = device else {
-        return plain(
-            StatusCode::UNAUTHORIZED,
-            "the device credential isn't valid\n",
-        );
-    };
-    let is_sdp = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/sdp"));
-    if !is_sdp {
-        return plain(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "send the offer as application/sdp\n",
-        );
-    }
-    let peer = client.map_or(IpAddr::from([127, 0, 0, 1]), |client| client.address);
-    // The SDP itself is never logged (it carries ICE credentials).
-    match state.hub.offer(device.device, body, peer).await {
-        Ok(answer) => {
-            let mut response = (StatusCode::CREATED, answer).into_response();
-            let headers = response.headers_mut();
-            headers.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/sdp"),
-            );
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-        }
-        Err(error @ webrtc::OfferError::Invalid(_)) => {
-            plain(StatusCode::BAD_REQUEST, &format!("{error}\n"))
-        }
-        Err(error) => plain(StatusCode::SERVICE_UNAVAILABLE, &format!("{error}\n")),
-    }
-}
-
-#[derive(Clone)]
-struct OfferState {
-    store: Arc<Store>,
-    hub: Arc<webrtc::WebRtcHub>,
-}
-
-fn plain(status: StatusCode, text: &str) -> Response {
-    (
-        status,
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        text.to_owned(),
-    )
-        .into_response()
-}
-
 pub fn router(
     mcp: Router,
     auth: McpAuth,
     policy: WebPolicy,
-    webrtc: Option<Arc<webrtc::WebRtcHub>>,
+    listen: Option<listen::ListenSetup>,
 ) -> Router {
+    let sign_in = auth::AuthState::new(auth.store.clone());
     let pages = Router::new()
         .route("/", get(auth::home))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))
-        .with_state(auth::AuthState::new(auth.store.clone()));
-    let offers = match webrtc {
-        Some(hub) => Router::new()
-            .route("/webrtc/offer", post(webrtc_offer))
-            .layer(DefaultBodyLimit::max(webrtc::MAXIMUM_OFFER_BYTES))
-            .with_state(OfferState {
-                store: auth.store.clone(),
-                hub,
-            }),
+        .with_state(sign_in.clone());
+    let devices = match listen {
+        Some(setup) => listen::routes(sign_in, setup),
         None => Router::new(),
     };
     let mcp = mcp.layer(middleware::from_fn_with_state(auth, require_agent));
     Router::new()
-        .merge(offers)
+        .merge(devices)
         .route("/static/app.css", get(app_css))
         .route("/static/theme.js", get(theme_js))
         .merge(pages)

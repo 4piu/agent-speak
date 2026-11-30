@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Listen · Agent Speak{% endblock %}
+{% block body %}
+<div class="center">
+{% include "brand.html" %}
+{% if let Some(device) = device %}
+<section class="card listen" id="listen" data-device="{{ device }}">
+<h1>{{ device }}</h1>
+<p class="status"><span class="dot" id="dot"></span><span id="state">Not listening</span></p>
+<button class="button primary" type="button" id="start">Listen</button>
+<button class="button" type="button" id="resume" hidden>Tap to resume</button>
+<audio id="speech" playsinline></audio>
+<audio id="keepalive" playsinline loop></audio>
+<details class="details">
+<summary>Details</summary>
+<dl>
+<dt>Connection</dt><dd id="connection">None</dd>
+<dt>Data used</dt><dd id="data">0 KB</dd>
+</dl>
+</details>
+</section>
+{% else if signed_in %}
+<form class="card" method="post" action="/listen/device">
+<h1>Listen on this device</h1>
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<div class="field">
+<label for="name">Device name</label>
+<input class="input" id="name" name="name" autocapitalize="none" spellcheck="false" required maxlength="64" placeholder="phone" value="{{ name }}">
+</div>
+<label class="check"><input type="checkbox" name="default" value="1"> Use for agents that don't name a device</label>
+<button class="button primary" type="submit">Listen on this device</button>
+</form>
+{% else %}
+<form class="card" method="post" action="/listen/code">
+<h1>Use a code</h1>
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<div class="field">
+<label for="code">Code</label>
+<input class="input" id="code" name="code" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" required placeholder="XXXXX-XXXXX">
+</div>
+<div class="field">
+<label for="name">Device name</label>
+<input class="input" id="name" name="name" autocapitalize="none" spellcheck="false" required maxlength="64" placeholder="phone" value="{{ name }}">
+</div>
+<label class="check"><input type="checkbox" name="default" value="1"> Use for agents that don't name a device</label>
+<button class="button primary" type="submit">Listen on this device</button>
+<p class="note">Get a code from "Add a device" on a signed-in screen, or <a href="/login">sign in</a>.</p>
+</form>
+{% endif %}
+{% include "theme_switch.html" %}
+</div>
+<script src="/static/listen.js"></script>
+{% endblock %}
