@@ -31,21 +31,25 @@ function listen(root) {
   let context = null;
   let bytes = 0;
 
-  // A 10 s mono WAV of noise at −66 dBFS mean power, looped next to WebRTC.
-  // Chromium freezes a hidden page 90 s after its last output above
-  // −72.25 dBFS; on WebKit the loop keeps the page running while WebRTC is
-  // down, so it reconnects in the background. Inaudible in practice.
-  // Uniform noise of amplitude A has mean power A²/3 (of full scale²).
+  // A 10 s mono WAV looped next to WebRTC: a 15 Hz tone at −66 dBFS mean
+  // power. Chromium freezes a hidden page 90 s after its last output above
+  // −72.25 dBFS (unweighted mean power, so frequency doesn't matter to it);
+  // on WebKit the loop keeps the page running while WebRTC is down, so it
+  // reconnects in the background. At 15 Hz, −66 dBFS is tens of dB below the
+  // hearing threshold even in headphones at full volume (white noise at this
+  // level was audible). 10 s is exactly 150 cycles starting and ending at
+  // zero, so the loop has no seam.
+  // A sine of amplitude A has mean power A²/2 (of full scale²).
   function keepAliveWav() {
-    const rate = 8000, samples = rate * 10;
-    const amplitude = Math.sqrt(3 * Math.pow(10, -66 / 10)) * 32767;
+    const rate = 8000, samples = rate * 10, hz = 15;
+    const amplitude = Math.sqrt(2 * Math.pow(10, -66 / 10)) * 32767;
     const buffer = new ArrayBuffer(44 + samples * 2), view = new DataView(buffer);
     const text = (offset, value) => [...value].forEach((ch, i) => view.setUint8(offset + i, ch.charCodeAt(0)));
     text(0, "RIFF"); view.setUint32(4, 36 + samples * 2, true); text(8, "WAVEfmt ");
     view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
     view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true);
     view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, samples * 2, true);
-    for (let i = 0; i < samples; i++) view.setInt16(44 + i * 2, Math.round((Math.random() * 2 - 1) * amplitude), true);
+    for (let i = 0; i < samples; i++) view.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * hz * i / rate) * amplitude), true);
     return URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
   }
 
