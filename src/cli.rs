@@ -1185,48 +1185,15 @@ fn outputs_for_devices(devices: &[OutputDevice]) -> OutputsConfig {
             .iter()
             .enumerate()
             .map(|(index, device)| ServerOutputConfig {
-                name: unique_device_alias(&device.name, index + 1, &mut used_ids),
+                name: crate::devices::unique_device_alias(&device.name, index + 1, &mut used_ids),
                 kind: ServerOutputKind::Device,
                 device_id: Some(device.device_id.clone()),
                 tags: Vec::new(),
+                // Listed so they're easy to switch on; off until then.
+                enabled: false,
             }),
     );
     outputs
-}
-
-fn unique_device_alias(name: &str, fallback_number: usize, used: &mut HashSet<String>) -> String {
-    let mut base = String::new();
-    let mut separator_pending = false;
-    for character in name.chars() {
-        if character.is_ascii_alphanumeric() {
-            if separator_pending && !base.is_empty() && base.len() < 64 {
-                base.push('-');
-            }
-            separator_pending = false;
-            if base.len() < 64 {
-                base.push(character.to_ascii_lowercase());
-            }
-        } else {
-            separator_pending = true;
-        }
-    }
-    while base.ends_with('-') {
-        base.pop();
-    }
-    if base.is_empty() {
-        base = format!("device-{fallback_number}");
-    }
-
-    let mut alias = base.clone();
-    let mut suffix_number = 2;
-    while used.contains(&alias) {
-        let suffix = format!("-{suffix_number}");
-        let prefix_length = 64 - suffix.len();
-        alias = format!("{}{}", &base[..base.len().min(prefix_length)], suffix);
-        suffix_number += 1;
-    }
-    used.insert(alias.clone());
-    alias
 }
 
 #[cfg(test)]

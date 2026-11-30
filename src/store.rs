@@ -337,6 +337,20 @@ impl UserId {
     }
 }
 
+/// The hardware ID that stands for the operating system's default output.
+pub const SYSTEM_DEFAULT_HARDWARE_ID: &str = "system-default";
+
+/// Saved settings for one server output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerOutputSettings {
+    /// A platform output ID, or [`SYSTEM_DEFAULT_HARDWARE_ID`].
+    pub hardware_id: String,
+    pub name: String,
+    pub tags: Vec<String>,
+    pub enabled: bool,
+    pub hidden: bool,
+}
+
 /// A browser device, once its listen-only credential has been checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceIdentity {
@@ -1137,6 +1151,67 @@ impl<'a> UserScope<'a> {
         Ok(devices)
     }
 
+    /// Save one server output's settings, by hardware ID (design.md §5.1):
+    /// created the first time they're changed, kept while the hardware is
+    /// unplugged. Hiding switches it off.
+    pub fn save_server_output(&self, settings: &ServerOutputSettings) -> Result<()> {
+        check_name(&settings.name)?;
+        for tag in &settings.tags {
+            check_name(tag)?;
+        }
+        let enabled = settings.enabled && !settings.hidden;
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let existing: Option<i64> = transaction
+            .query_row(
+                "SELECT id FROM devices WHERE user_id = ?1 AND hardware_id = ?2",
+                params![self.user.0, settings.hardware_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let written = match existing {
+            Some(id) => transaction
+                .execute(
+                    "UPDATE devices SET name = ?2, enabled = ?3, hidden = ?4 WHERE id = ?1",
+                    params![id, settings.name, enabled, settings.hidden],
+                )
+                .map(|_| id),
+            None => transaction
+                .execute(
+                    "INSERT INTO devices (user_id, kind, name, hardware_id, enabled, hidden, created_at)
+                     VALUES (?1, 'server', ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        self.user.0,
+                        settings.name,
+                        settings.hardware_id,
+                        enabled,
+                        settings.hidden,
+                        now()
+                    ],
+                )
+                .map(|_| transaction.last_insert_rowid()),
+        };
+        let id = written
+            .map_err(|error| unique_violation(error, || format!("device `{}`", settings.name)))?;
+        transaction.execute("DELETE FROM device_tags WHERE device_id = ?1", params![id])?;
+        for tag in &settings.tags {
+            transaction.execute(
+                "INSERT OR IGNORE INTO device_tags (device_id, tag) VALUES (?1, ?2)",
+                params![id, tag],
+            )?;
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            "user",
+            "output.save",
+            &settings.name,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Rename a device. Agents using the old name stop reaching it.
     pub fn rename_device(&self, name: &str, new_name: &str) -> Result<()> {
         check_name(new_name)?;
@@ -1612,6 +1687,42 @@ mod tests {
             .unwrap();
         assert_eq!(store.redeem_setup_code(expired.expose()).unwrap(), None);
         assert_eq!(normalize_setup_code("o1-Il"), "0111");
+    }
+
+    #[test]
+    fn server_output_settings_are_saved_by_hardware_id() {
+        let (store, alice, _) = store_with_two_users();
+        let user = store.user(alice.id);
+        let mut hdmi = ServerOutputSettings {
+            hardware_id: "pulseaudio:hdmi".into(),
+            name: "tv".into(),
+            tags: vec!["lounge".into()],
+            enabled: true,
+            hidden: false,
+        };
+        user.save_server_output(&hdmi).unwrap();
+        hdmi.name = "television".into();
+        hdmi.hidden = true;
+        user.save_server_output(&hdmi).unwrap();
+        let saved: Vec<_> = user
+            .devices()
+            .unwrap()
+            .into_iter()
+            .filter(|device| device.kind == DeviceKind::Server)
+            .collect();
+        assert_eq!(saved.len(), 1, "updated in place");
+        assert_eq!(saved[0].name, "television");
+        assert!(
+            saved[0].hidden && !saved[0].enabled,
+            "hiding switches it off"
+        );
+        assert_eq!(saved[0].tags, ["lounge"]);
+        user.add_browser_device("phone", &[]).unwrap();
+        hdmi.name = "phone".into();
+        assert!(matches!(
+            user.save_server_output(&hdmi),
+            Err(StoreError::AlreadyExists(_))
+        ));
     }
 
     #[test]

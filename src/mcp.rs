@@ -1631,18 +1631,18 @@ tags = ["office"]
                 .unwrap(),
             [("speakers".to_owned(), OutputTarget::SystemDefault)]
         );
-        assert_eq!(
-            server
-                .resolve_devices(&Caller::LOCAL, Some("desk".into()), None)
-                .await
-                .unwrap(),
-            [(
-                "desk".to_owned(),
-                OutputTarget::DeviceId("wasapi:private-endpoint-id".to_owned())
-            )]
-        );
         let code =
             |result: Result<Vec<(String, OutputTarget)>, ToolFailure>| result.unwrap_err().code;
+        // Configured, but that hardware isn't on this host: known, not
+        // listening (outputs are discovered; the profile only overrides).
+        assert_eq!(
+            code(
+                server
+                    .resolve_devices(&Caller::LOCAL, Some("desk".into()), None)
+                    .await
+            ),
+            "nothing_listening"
+        );
         assert_eq!(
             code(
                 server
@@ -1672,9 +1672,8 @@ tags = ["office"]
             server
                 .resolve_devices(&Caller::LOCAL, None, Some("office".into()))
                 .await
-                .unwrap()
-                .len(),
-            2
+                .unwrap(),
+            [("speakers".to_owned(), OutputTarget::SystemDefault)]
         );
 
         let listed = server.get_audio_capabilities_as(Caller::LOCAL).await;

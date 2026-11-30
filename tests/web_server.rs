@@ -511,7 +511,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     let (status, _, page) = get("/listen", &session);
     assert_eq!(status, 200);
     assert!(page.contains("action=\"/listen/device\""), "{page}");
-    let (status, _, page) = post("/listen/device", &form(&session), "name=system");
+    let (status, _, page) = post("/listen/device", &form(&session), "name=this-computer");
     assert_eq!(status, 422, "a server output's name is taken");
     assert!(page.contains("output on the server"), "{page}");
     let (status, _, _) = post("/listen/device", &form(&session), "name=my+phone");
@@ -660,7 +660,12 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         422
     );
     assert_eq!(
-        post("/devices/tablet/rename", &form(&session), "name=system").0,
+        post(
+            "/devices/tablet/rename",
+            &form(&session),
+            "name=this-computer"
+        )
+        .0,
         422
     );
     assert_eq!(

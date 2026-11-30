@@ -127,7 +127,7 @@ impl HttpMcpServer {
             .map(TcpListener::local_addr)
             .collect::<io::Result<_>>()?;
         let streams = server.device_streams().clone();
-        let reserved_names = server.devices().server_names();
+        let directory = server.devices().clone();
         let token = random_token()?;
         let descriptor = HttpMcpDescriptor {
             schema_version: DESCRIPTOR_SCHEMA_VERSION,
@@ -188,7 +188,7 @@ impl HttpMcpServer {
                 let listen = crate::web::listen::ListenSetup {
                     hub: Arc::new(hub),
                     streams,
-                    reserved_names: reserved_names.into(),
+                    directory,
                 };
                 let auth = crate::web::McpAuth { store: setup.store };
                 (

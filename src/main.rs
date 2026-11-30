@@ -132,6 +132,18 @@ async fn serve(
     // may immediately request shutdown.
     let shutdown = ShutdownSignal::new()?;
     tracing::info!(configuration_source = %config.origin(), "Agent Speak configuration selected");
+    if plan.web.is_some()
+        && config
+            .profile()
+            .outputs
+            .devices
+            .iter()
+            .any(|output| output.kind == agent_speak::config::ServerOutputKind::Device)
+    {
+        // Facts only (design.md §5.1): with --web, output settings live in
+        // the web UI's store.
+        eprintln!("profile [[outputs.devices]]: not used with --web; set outputs up in the web UI");
+    }
     let server = AgentSpeakServer::new(config)?;
     let control = match control_file {
         Some(path) => {

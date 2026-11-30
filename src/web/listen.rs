@@ -44,8 +44,19 @@ const MAXIMUM_EVENT_CHARACTERS: usize = 300;
 pub struct ListenSetup {
     pub hub: Arc<WebRtcHub>,
     pub streams: DeviceStreams,
-    /// Server output names from the profile; browser devices can't take them.
-    pub reserved_names: Arc<[String]>,
+    /// The host's outputs, whose names browser devices can't take.
+    pub directory: crate::devices::DeviceDirectory,
+}
+
+impl ListenSetup {
+    /// Whether a server output (saved or just discovered) has this name.
+    async fn is_output_name(&self, name: &str) -> bool {
+        self.directory
+            .server_outputs(None)
+            .await
+            .iter()
+            .any(|output| output.name == name)
+    }
 }
 
 #[derive(Clone)]
@@ -154,7 +165,7 @@ impl ListenState {
         https: bool,
     ) -> Result<Response, String> {
         let name = form.name.trim().to_owned();
-        if self.setup.reserved_names.contains(&name) {
+        if self.setup.is_output_name(&name).await {
             return Err(format!("`{name}` is the name of an output on the server"));
         }
         let tags: &[&str] = if form.default.is_some() {
@@ -533,7 +544,7 @@ async fn rename(
     Form(form): Form<RenameForm>,
 ) -> Response {
     let new_name = form.name.trim().to_owned();
-    if state.setup.reserved_names.contains(&new_name) {
+    if state.setup.is_output_name(&new_name).await {
         return plain(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("`{new_name}` is the name of an output on the server\n"),

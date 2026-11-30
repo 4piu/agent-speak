@@ -671,6 +671,7 @@ mod tests {
             kind,
             device_id: device_id.map(Into::into),
             tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            enabled: true,
         }
     }
 

@@ -46,6 +46,7 @@ impl Default for OutputsConfig {
                 kind: ServerOutputKind::SystemDefault,
                 device_id: None,
                 tags: vec![DEFAULT_TAG.to_owned()],
+                enabled: true,
             }],
         }
     }
@@ -65,6 +66,19 @@ pub struct ServerOutputConfig {
     pub device_id: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Outputs are discovered on the host; an entry here only overrides one
+    /// (design.md §5.1). Listing an output switches it on unless this says
+    /// otherwise; unlisted hardware stays off.
+    #[serde(default = "enabled_by_default", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

@@ -13,14 +13,20 @@
 use std::{
     collections::HashSet,
     fmt,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use crate::{
-    config::{DEFAULT_TAG, DeviceSummary, OutputsConfig, ServerOutputConfig, ServerOutputKind},
-    playback::{OutputTarget, stream::DeviceStreams},
-    store::{DEFAULT_WORKSPACE, DeviceKind, Store, UserId, WorkspaceId},
+    config::{DEFAULT_SERVER_OUTPUT, DEFAULT_TAG, DeviceSummary, OutputsConfig, ServerOutputKind},
+    playback::{OutputDevice, OutputTarget, list_output_devices, stream::DeviceStreams},
+    store::{
+        DEFAULT_WORKSPACE, DeviceKind, SYSTEM_DEFAULT_HARDWARE_ID, Store, UserId, WorkspaceId,
+    },
 };
+
+/// How long one look at the host's outputs is reused.
+const DISCOVERY_TTL: Duration = Duration::from_secs(3);
 
 /// What an agent asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,21 +92,6 @@ pub struct Device {
 }
 
 impl Device {
-    /// A server output from the profile. It's always ready: whether the
-    /// hardware is really there shows when playback opens it.
-    pub fn server_output(output: &ServerOutputConfig) -> Self {
-        let target = match (output.kind, &output.device_id) {
-            (ServerOutputKind::Device, Some(id)) => OutputTarget::DeviceId(id.clone()),
-            _ => OutputTarget::SystemDefault,
-        };
-        Self {
-            name: output.name.clone(),
-            tags: output.tags.clone(),
-            listening: true,
-            route: Route::Server(target),
-        }
-    }
-
     fn carries(&self, tag: &str) -> bool {
         self.tags.iter().any(|carried| carried == tag)
     }
@@ -188,85 +179,318 @@ pub fn resolve<'a>(
     }
 }
 
-/// Every device an agent could address: the server outputs from the
-/// profile, then, in web mode, the user's browser devices.
+/// Saved settings for one server output (design.md §5.1): from the
+/// profile without `--web`, from the store with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputOverride {
+    /// `None` is System default.
+    pub hardware_id: Option<String>,
+    pub name: String,
+    pub tags: Vec<String>,
+    pub enabled: bool,
+    pub hidden: bool,
+}
+
+/// One audio output of the server host, as the web UI shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerOutput {
+    /// `None` is System default, which follows the OS's default output.
+    pub hardware_id: Option<String>,
+    pub name: String,
+    /// The OS's own name for it, while connected.
+    pub os_name: Option<String>,
+    pub tags: Vec<String>,
+    pub enabled: bool,
+    pub hidden: bool,
+    pub connected: bool,
+    /// Whether settings are saved for it; a new discovery has none.
+    pub saved: bool,
+}
+
+impl ServerOutput {
+    /// The key the web UI uses for it.
+    pub fn key(&self) -> &str {
+        self.hardware_id
+            .as_deref()
+            .unwrap_or(SYSTEM_DEFAULT_HARDWARE_ID)
+    }
+
+    fn device(&self) -> Device {
+        Device {
+            name: self.name.clone(),
+            tags: self.tags.clone(),
+            listening: self.connected,
+            route: Route::Server(match &self.hardware_id {
+                Some(id) => OutputTarget::DeviceId(id.clone()),
+                None => OutputTarget::SystemDefault,
+            }),
+        }
+    }
+}
+
+fn system_default() -> OutputOverride {
+    OutputOverride {
+        hardware_id: None,
+        name: DEFAULT_SERVER_OUTPUT.to_owned(),
+        tags: vec![DEFAULT_TAG.to_owned()],
+        enabled: true,
+        hidden: false,
+    }
+}
+
+/// What the host can play to now, with saved settings applied: System
+/// default first, then saved outputs (connected or not), then newly
+/// discovered hardware, switched off, under a suggested name.
+pub fn merge_outputs(
+    overrides: &[OutputOverride],
+    discovered: &[OutputDevice],
+) -> Vec<ServerOutput> {
+    let os_name = |id: &str| {
+        discovered
+            .iter()
+            .find(|output| output.device_id == id)
+            .map(|output| output.name.clone())
+    };
+    let default = overrides
+        .iter()
+        .find(|saved| saved.hardware_id.is_none())
+        .cloned();
+    let saved_default = default.is_some();
+    let default = default.unwrap_or_else(system_default);
+    let mut outputs = vec![ServerOutput {
+        hardware_id: None,
+        name: default.name,
+        os_name: discovered
+            .iter()
+            .find(|output| output.is_default)
+            .map(|output| output.name.clone()),
+        tags: default.tags,
+        enabled: default.enabled,
+        hidden: default.hidden,
+        connected: true,
+        saved: saved_default,
+    }];
+    for saved in overrides {
+        let Some(id) = &saved.hardware_id else {
+            continue;
+        };
+        outputs.push(ServerOutput {
+            hardware_id: Some(id.clone()),
+            name: saved.name.clone(),
+            os_name: os_name(id),
+            tags: saved.tags.clone(),
+            enabled: saved.enabled,
+            hidden: saved.hidden,
+            connected: os_name(id).is_some(),
+            saved: true,
+        });
+    }
+    let mut used: HashSet<String> = outputs.iter().map(|output| output.name.clone()).collect();
+    for (index, found) in discovered.iter().enumerate() {
+        if outputs
+            .iter()
+            .any(|output| output.hardware_id.as_deref() == Some(found.device_id.as_str()))
+        {
+            continue;
+        }
+        let name = unique_device_alias(&found.name, index + 1, &mut used);
+        used.insert(name.clone());
+        outputs.push(ServerOutput {
+            hardware_id: Some(found.device_id.clone()),
+            name,
+            os_name: Some(found.name.clone()),
+            tags: Vec::new(),
+            enabled: false,
+            hidden: false,
+            connected: true,
+            saved: false,
+        });
+    }
+    outputs
+}
+
+type Discover = dyn Fn() -> Vec<OutputDevice> + Send + Sync;
+/// The last look at the host's outputs, and when it was taken.
+type Discovered = Arc<Mutex<Option<(Instant, Arc<[OutputDevice]>)>>>;
+
+/// Every device an agent could address: the host's outputs that are
+/// switched on, then, in web mode, the user's browser devices.
 #[derive(Clone)]
 pub struct DeviceDirectory {
-    server: Arc<[Device]>,
+    profile: Arc<[OutputOverride]>,
     store: Arc<OnceLock<Arc<Store>>>,
     streams: DeviceStreams,
+    discover: Arc<Discover>,
+    discovered: Discovered,
 }
 
 impl DeviceDirectory {
-    /// The server outputs' names, which browser devices can't take.
-    pub fn server_names(&self) -> Vec<String> {
-        self.server
-            .iter()
-            .map(|device| device.name.clone())
-            .collect()
+    pub fn new(outputs: &OutputsConfig, streams: DeviceStreams) -> Self {
+        Self::with_discovery(outputs, streams, || {
+            list_output_devices().unwrap_or_default()
+        })
     }
 
-    pub fn new(outputs: &OutputsConfig, streams: DeviceStreams) -> Self {
+    /// With a stand-in for the host's output list (tests).
+    pub fn with_discovery(
+        outputs: &OutputsConfig,
+        streams: DeviceStreams,
+        discover: impl Fn() -> Vec<OutputDevice> + Send + Sync + 'static,
+    ) -> Self {
+        let profile = outputs
+            .devices
+            .iter()
+            .map(|output| OutputOverride {
+                hardware_id: match output.kind {
+                    ServerOutputKind::SystemDefault => None,
+                    ServerOutputKind::Device => output.device_id.clone(),
+                },
+                name: output.name.clone(),
+                tags: output.tags.clone(),
+                enabled: output.enabled,
+                hidden: false,
+            })
+            .collect();
         Self {
-            server: outputs.devices.iter().map(Device::server_output).collect(),
+            profile,
             store: Arc::default(),
             streams,
+            discover: Arc::new(discover),
+            discovered: Arc::default(),
         }
     }
 
-    /// Web mode: browser devices and workspace limits come from the store.
+    /// Web mode: output settings, browser devices and workspace limits come
+    /// from the store; the profile's output list is no longer used.
     pub fn attach_store(&self, store: Arc<Store>) {
         let _ = self.store.set(store);
+    }
+
+    fn discovered(&self) -> Arc<[OutputDevice]> {
+        let mut cache = self
+            .discovered
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, outputs)) = cache.as_ref()
+            && at.elapsed() < DISCOVERY_TTL
+        {
+            return outputs.clone();
+        }
+        let outputs: Arc<[OutputDevice]> = (self.discover)().into();
+        *cache = Some((Instant::now(), outputs.clone()));
+        outputs
+    }
+
+    fn overrides_from_store(
+        store: &Store,
+        user: UserId,
+    ) -> crate::store::Result<Vec<OutputOverride>> {
+        Ok(store
+            .user(user)
+            .devices()?
+            .into_iter()
+            .filter(|device| device.kind == DeviceKind::Server)
+            .map(|device| OutputOverride {
+                hardware_id: device
+                    .hardware_id
+                    .filter(|id| id != SYSTEM_DEFAULT_HARDWARE_ID),
+                name: device.name,
+                tags: device.tags,
+                enabled: device.enabled,
+                hidden: device.hidden,
+            })
+            .collect())
+    }
+
+    /// The host's outputs with their settings, for the web UI. `None` is
+    /// the owner (or, without a store, the profile).
+    pub async fn server_outputs(&self, user: Option<UserId>) -> Vec<ServerOutput> {
+        let directory = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let discovered = directory.discovered();
+            let overrides = match directory.store.get() {
+                None => directory.profile.to_vec(),
+                Some(store) => {
+                    let user = match user {
+                        Some(user) => Ok(user),
+                        None => store.ensure_owner().map(|owner| owner.id),
+                    };
+                    match user.and_then(|user| Self::overrides_from_store(store, user)) {
+                        Ok(overrides) => overrides,
+                        Err(error) => {
+                            tracing::warn!(%error, "output settings unavailable");
+                            Vec::new()
+                        }
+                    }
+                }
+            };
+            merge_outputs(&overrides, &discovered)
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// The devices now, and what the caller's workspace may use. `None`
     /// is a local caller: the owner's `default` workspace.
     pub async fn snapshot(&self, caller: Option<(UserId, WorkspaceId)>) -> (Vec<Device>, Allowed) {
-        let mut devices = self.server.to_vec();
         let Some(store) = self.store.get().cloned() else {
+            let outputs = self.server_outputs(None).await;
+            let devices = outputs
+                .iter()
+                .filter(|output| output.enabled)
+                .map(ServerOutput::device)
+                .collect();
             return (devices, Allowed::all());
         };
+        let directory = self.clone();
         let found = tokio::task::spawn_blocking(move || -> crate::store::Result<_> {
             let (user, allowed) = match caller {
                 Some((user, workspace)) => {
-                    let scope = store.user(user);
-                    let allowed = scope.workspace_by_id(workspace)?.allowed_selectors()?;
-                    (scope, allowed)
+                    let allowed = store
+                        .user(user)
+                        .workspace_by_id(workspace)?
+                        .allowed_selectors()?;
+                    (user, allowed)
                 }
                 None => {
-                    let scope = store.user(store.ensure_owner()?.id);
-                    let allowed = scope.workspace(DEFAULT_WORKSPACE)?.allowed_selectors()?;
-                    (scope, allowed)
+                    let user = store.ensure_owner()?.id;
+                    let allowed = store
+                        .user(user)
+                        .workspace(DEFAULT_WORKSPACE)?
+                        .allowed_selectors()?;
+                    (user, allowed)
                 }
             };
-            Ok((user.devices()?, allowed))
+            let outputs = merge_outputs(
+                &Self::overrides_from_store(&store, user)?,
+                &directory.discovered(),
+            );
+            Ok((outputs, store.user(user).devices()?, allowed))
         })
         .await;
         match found {
-            Ok(Ok((browser, (names, tags)))) => {
+            Ok(Ok((outputs, stored, (names, tags)))) => {
+                let mut devices: Vec<Device> = outputs
+                    .iter()
+                    .filter(|output| output.enabled)
+                    .map(ServerOutput::device)
+                    .collect();
                 devices.extend(
-                    browser
+                    stored
                         .into_iter()
                         .filter(|device| device.kind == DeviceKind::Browser)
                         .map(|device| Device {
                             name: device.name,
                             tags: device.tags,
-                            // Listening: a connection is subscribed to its stream.
+                            // Connected, and the page can play.
                             listening: self.streams.is_listening(device.id),
                             route: Route::Browser(device.id),
                         }),
                 );
                 (devices, Allowed::only(names, tags))
             }
-            // The store failing must not widen access: show nothing extra
-            // and allow only the server outputs' own names.
-            _ => {
-                let names = devices
-                    .iter()
-                    .map(|device| device.name.clone())
-                    .collect::<Vec<_>>();
-                (devices, Allowed::only(names, []))
-            }
+            // The store failing must not widen access: nothing is reachable.
+            _ => (Vec::new(), Allowed::only([], [])),
         }
     }
 }
@@ -282,6 +506,46 @@ pub fn summaries(devices: &[Device], allowed: &Allowed) -> Vec<DeviceSummary> {
             listening: device.listening,
         })
         .collect()
+}
+
+/// A valid, unused device name made from an OS display name.
+pub(crate) fn unique_device_alias(
+    name: &str,
+    fallback_number: usize,
+    used: &mut HashSet<String>,
+) -> String {
+    let mut base = String::new();
+    let mut separator_pending = false;
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            if separator_pending && !base.is_empty() && base.len() < 64 {
+                base.push('-');
+            }
+            separator_pending = false;
+            if base.len() < 64 {
+                base.push(character.to_ascii_lowercase());
+            }
+        } else {
+            separator_pending = true;
+        }
+    }
+    while base.ends_with('-') {
+        base.pop();
+    }
+    if base.is_empty() {
+        base = format!("device-{fallback_number}");
+    }
+
+    let mut alias = base.clone();
+    let mut suffix_number = 2;
+    while used.contains(&alias) {
+        let suffix = format!("-{suffix_number}");
+        let prefix_length = 64 - suffix.len();
+        alias = format!("{}{}", &base[..base.len().min(prefix_length)], suffix);
+        suffix_number += 1;
+    }
+    used.insert(alias.clone());
+    alias
 }
 
 #[cfg(test)]
@@ -408,9 +672,10 @@ mod tests {
     #[tokio::test]
     async fn the_directory_follows_browser_devices_and_workspace_limits() {
         let streams = DeviceStreams::default();
-        let directory = DeviceDirectory::new(&OutputsConfig::default(), streams.clone());
+        let directory =
+            DeviceDirectory::with_discovery(&OutputsConfig::default(), streams.clone(), Vec::new);
         let (devices, _) = directory.snapshot(None).await;
-        assert_eq!(devices.len(), 1, "stdio: the profile's outputs only");
+        assert_eq!(devices.len(), 1, "stdio: System default only");
 
         let store = Arc::new(Store::open_in_memory().unwrap());
         directory.attach_store(store.clone());
@@ -460,6 +725,126 @@ mod tests {
         store.user(owner.id).remove_device(&phone.name).unwrap();
         let (devices, allowed) = directory.snapshot(None).await;
         assert_eq!(summaries(&devices, &allowed).len(), 1);
+    }
+
+    fn found(id: &str, name: &str, is_default: bool) -> OutputDevice {
+        OutputDevice {
+            device_id: id.into(),
+            name: name.into(),
+            is_default,
+        }
+    }
+
+    #[test]
+    fn outputs_are_discovered_and_saved_settings_survive_unplugging() {
+        let hdmi = OutputOverride {
+            hardware_id: Some("pulse:hdmi".into()),
+            name: "tv".into(),
+            tags: vec!["lounge".into()],
+            enabled: true,
+            hidden: false,
+        };
+        let discovered = [
+            found("pulse:speakers", "Built-in Audio Analog Stereo", true),
+            found("pulse:hdmi", "HDMI / DisplayPort 1", false),
+            found("pulse:usb", "USB Headset", false),
+        ];
+        let outputs = merge_outputs(std::slice::from_ref(&hdmi), &discovered);
+        let summary: Vec<_> = outputs
+            .iter()
+            .map(|output| {
+                (
+                    output.name.as_str(),
+                    output.enabled,
+                    output.connected,
+                    output.saved,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("this-computer", true, true, false),
+                ("tv", true, true, true),
+                ("built-in-audio-analog-stereo", false, true, false),
+                ("usb-headset", false, true, false),
+            ],
+            "System default on; new hardware off under its OS name"
+        );
+        assert_eq!(outputs[0].tags, ["default"]);
+        assert_eq!(
+            outputs[0].os_name.as_deref(),
+            Some("Built-in Audio Analog Stereo")
+        );
+
+        // Unplugged: still listed with its settings, not connected.
+        let outputs = merge_outputs(&[hdmi], &discovered[..1]);
+        assert_eq!(outputs[1].name, "tv");
+        assert!(!outputs[1].connected && outputs[1].enabled);
+        assert_eq!(outputs[1].os_name, None);
+        // A saved System default replaces the built-in one.
+        let quiet = OutputOverride {
+            hardware_id: None,
+            name: "desk".into(),
+            tags: Vec::new(),
+            enabled: false,
+            hidden: false,
+        };
+        let outputs = merge_outputs(&[quiet], &[]);
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(
+            (outputs[0].name.as_str(), outputs[0].enabled),
+            ("desk", false)
+        );
+    }
+
+    #[tokio::test]
+    async fn agents_reach_only_switched_on_connected_outputs() {
+        let streams = DeviceStreams::default();
+        let plugged = Arc::new(Mutex::new(true));
+        let discovery = plugged.clone();
+        let directory =
+            DeviceDirectory::with_discovery(&OutputsConfig::default(), streams, move || {
+                let mut outputs = vec![found("pulse:usb", "USB Headset", false)];
+                if *discovery.lock().unwrap() {
+                    outputs.push(found("pulse:hdmi", "HDMI", false));
+                }
+                outputs
+            });
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        directory.attach_store(store.clone());
+        let owner = store.ensure_owner().unwrap();
+        store
+            .user(owner.id)
+            .save_server_output(&crate::store::ServerOutputSettings {
+                hardware_id: "pulse:hdmi".into(),
+                name: "tv".into(),
+                tags: vec!["lounge".into()],
+                enabled: true,
+                hidden: false,
+            })
+            .unwrap();
+        let (devices, allowed) = directory.snapshot(None).await;
+        assert_eq!(
+            summaries(&devices, &allowed)
+                .iter()
+                .map(|device| (device.name.as_str(), device.listening))
+                .collect::<Vec<_>>(),
+            [("this-computer", true), ("tv", true)],
+            "the switched-off USB headset isn't offered to agents"
+        );
+        assert_eq!(directory.server_outputs(None).await.len(), 3);
+
+        *plugged.lock().unwrap() = false;
+        *directory.discovered.lock().unwrap() = None;
+        let (devices, allowed) = directory.snapshot(None).await;
+        assert_eq!(
+            resolve(&devices, &allowed, &Selector::Tag("lounge".into())),
+            Err(ResolveError::NothingListening(Selector::Tag(
+                "lounge".into()
+            ))),
+            "unplugged: known, but nothing listening"
+        );
     }
 
     #[test]
