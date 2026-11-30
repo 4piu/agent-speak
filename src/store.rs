@@ -306,6 +306,13 @@ impl UserId {
     }
 }
 
+/// A browser device, once its listen-only credential has been checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceIdentity {
+    pub device: i64,
+    pub user: UserId,
+}
+
 /// An agent that sent no token, acting as a workspace's guest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuestIdentity {
@@ -747,6 +754,42 @@ impl Store {
             )?;
         }
         Ok(Some(session))
+    }
+
+    /// The browser device behind a listen-only credential, if it's still
+    /// registered and enabled. Use is recorded at most once a minute.
+    pub fn authenticate_device(&self, secret: &str) -> Result<Option<DeviceIdentity>> {
+        if !secret.starts_with(DEVICE_CREDENTIAL_PREFIX) {
+            return Ok(None);
+        }
+        let connection = self.lock();
+        let found = connection
+            .query_row(
+                "SELECT id, user_id, last_seen_at FROM devices
+                 WHERE credential_hash = ?1 AND kind = 'browser' AND enabled = 1",
+                params![hash(secret)],
+                |row| {
+                    Ok((
+                        DeviceIdentity {
+                            device: row.get(0)?,
+                            user: UserId(row.get(1)?),
+                        },
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((identity, last_seen)) = found else {
+            return Ok(None);
+        };
+        let at = now();
+        if last_seen.is_none_or(|seen| seen + 60 <= at) {
+            connection.execute(
+                "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2",
+                params![at, identity.device],
+            )?;
+        }
+        Ok(Some(identity))
     }
 
     /// Sign out: the cookie stops working at once.
@@ -1408,6 +1451,40 @@ mod tests {
                 .unwrap()
                 .guest_agents()
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn device_credentials_identify_their_device_until_removed() {
+        let (store, alice, _) = store_with_two_users();
+        let (phone, credential) = store
+            .user(alice.id)
+            .add_browser_device("phone", &[])
+            .unwrap();
+        let identity = store
+            .authenticate_device(credential.expose())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            identity,
+            DeviceIdentity {
+                device: phone.id,
+                user: alice.id
+            }
+        );
+        assert!(
+            store
+                .authenticate_device("ask_device_wrong")
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.authenticate_device("ask_agent_x").unwrap().is_none());
+        store.user(alice.id).remove_device("phone").unwrap();
+        assert!(
+            store
+                .authenticate_device(credential.expose())
+                .unwrap()
+                .is_none()
         );
     }
 

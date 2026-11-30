@@ -471,6 +471,17 @@ pub struct ServeArgs {
     #[arg(long = "trusted-proxy", value_name = "ADDR|CIDR", requires = "web")]
     pub trusted_proxies: Vec<IpNet>,
 
+    /// UDP port shared by every browser's WebRTC audio. Defaults to the web
+    /// listener's port number.
+    #[arg(long = "webrtc-port", value_name = "PORT", requires = "web")]
+    pub webrtc_port: Option<u16>,
+
+    /// The address browsers send WebRTC audio traffic to, when it isn't one
+    /// of this machine's own (for example a public IP in front of NAT).
+    /// Repeatable.
+    #[arg(long = "webrtc-address", value_name = "IP", requires = "web")]
+    pub webrtc_addresses: Vec<std::net::IpAddr>,
+
     /// Serve HTTPS with this certificate chain (PEM).
     #[arg(long, value_name = "PATH", requires_all = ["tls_key", "web"], conflicts_with = "acme")]
     pub tls_cert: Option<PathBuf>,
@@ -504,6 +515,7 @@ pub struct WebPlan {
     pub data_dir: Option<PathBuf>,
     pub public_names: Vec<PublicName>,
     pub trusted_proxies: Vec<IpNet>,
+    pub webrtc: crate::web::webrtc::WebRtcOptions,
 }
 
 /// Where `serve --web` listens when `--http` isn't given.
@@ -569,6 +581,10 @@ impl ServeArgs {
                 data_dir: self.data_dir.clone(),
                 public_names: self.public_names.clone(),
                 trusted_proxies: self.trusted_proxies.clone(),
+                webrtc: crate::web::webrtc::WebRtcOptions {
+                    port: self.webrtc_port,
+                    addresses: self.webrtc_addresses.clone(),
+                },
             }),
         })
     }
@@ -1450,6 +1466,37 @@ mod tests {
             .is_err(),
             "ACME and a fixed certificate exclude each other"
         );
+    }
+
+    #[test]
+    fn webrtc_follows_the_web_listener_unless_told_otherwise() {
+        use crate::web::webrtc::WebRtcOptions;
+        let web = |args: &[&str]| plan(args).unwrap().web.unwrap().webrtc;
+        let listener: std::net::SocketAddr = "0.0.0.0:9000".parse().unwrap();
+
+        let default = web(&["--web"]);
+        assert_eq!(default, WebRtcOptions::default());
+        assert_eq!(
+            default.config(listener).bind,
+            listener,
+            "same IP and port number"
+        );
+
+        let options = web(&[
+            "--web",
+            "--webrtc-port",
+            "5000",
+            "--webrtc-address",
+            "203.0.113.7",
+            "--webrtc-address",
+            "2001:db8::7",
+        ]);
+        let config = options.config(listener);
+        assert_eq!(config.bind, "0.0.0.0:5000".parse().unwrap());
+        assert_eq!(config.addresses.len(), 2);
+
+        assert!(plan(&["--webrtc-port", "5000"]).is_err(), "needs --web");
+        assert!(plan(&["--web", "--webrtc-address", "speak.example"]).is_err());
     }
 
     #[test]

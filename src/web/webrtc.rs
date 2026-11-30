@@ -1,0 +1,782 @@
+//! Receive-only WebRTC for browser devices (design.md §6.1a), with str0m.
+//!
+//! Every session shares one UDP socket. The server is an ICE-lite peer, so
+//! the browser does the checks, and each datagram goes to the session whose
+//! ICE credentials or nominated address it matches; anything else, such as
+//! a STUN request with unknown credentials, is dropped unanswered. One
+//! thread drives the socket and every session, writing each device's shared
+//! Opus packets (`playback::stream`) to that device's sessions.
+//!
+//! Liveness, from the prototype (poc-findings.md): ICE-lite marks a pair
+//! dead after 15 s without a browser check, but a backgrounded tab can
+//! resume, so a session only closes after nothing has arrived from the
+//! browser for `silence` and then a further `grace` period.
+
+use std::{
+    collections::HashMap,
+    io::ErrorKind,
+    net::{IpAddr, SocketAddr, UdpSocket},
+    sync::{
+        Arc, Mutex, Once,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use crossbeam_channel::{Receiver, Sender};
+use str0m::{
+    Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
+    change::SdpOffer,
+    format::Codec,
+    media::{Frequency, MediaTime, Mid},
+    net::{Protocol, Receive},
+};
+use thiserror::Error;
+use tokio::sync::{
+    broadcast::{self, error::TryRecvError},
+    oneshot,
+};
+
+use crate::playback::stream::{DeviceStreams, Packet};
+
+/// The largest SDP offer accepted; a browser's is a few KiB.
+pub const MAXIMUM_OFFER_BYTES: usize = 64 * 1024;
+/// Sessions one device may hold; a new one replaces the oldest. iOS opens
+/// two, and a reload opens another before the old one times out.
+pub const MAXIMUM_DEVICE_SESSIONS: usize = 4;
+/// Sessions the whole server may hold.
+pub const MAXIMUM_SESSIONS: usize = 64;
+/// The longest the socket thread waits before writing queued packets.
+const TICK: Duration = Duration::from_millis(10);
+
+/// When a quiet session is closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LivenessLimits {
+    /// Nothing from the browser for this long is trouble. Browsers send
+    /// ICE consent checks every few seconds.
+    pub silence: Duration,
+    /// Trouble lasting this long closes the session.
+    pub grace: Duration,
+}
+
+impl Default for LivenessLimits {
+    fn default() -> Self {
+        Self {
+            silence: Duration::from_secs(30),
+            grace: Duration::from_secs(120),
+        }
+    }
+}
+
+/// What `serve` was asked for; the rest follows the web listener.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebRtcOptions {
+    /// UDP port; by default the same number as the first web listener.
+    pub port: Option<u16>,
+    /// `--webrtc-address`: offered to browsers instead of a local address.
+    pub addresses: Vec<IpAddr>,
+}
+
+impl WebRtcOptions {
+    /// The socket shares the first web listener's IP (and, by default, port).
+    pub fn config(&self, web: SocketAddr) -> WebRtcConfig {
+        WebRtcConfig {
+            bind: SocketAddr::new(web.ip(), self.port.unwrap_or(web.port())),
+            addresses: self.addresses.clone(),
+            liveness: LivenessLimits::default(),
+        }
+    }
+}
+
+/// Where the shared socket listens and what browsers are told to reach.
+#[derive(Clone, Debug)]
+pub struct WebRtcConfig {
+    pub bind: SocketAddr,
+    /// Addresses offered to browsers, with the socket's port. Empty means
+    /// the bound address, or, when bound to every interface, the server's
+    /// address on the route back to each browser.
+    pub addresses: Vec<IpAddr>,
+    pub liveness: LivenessLimits,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum OfferError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("too many audio sessions are open")]
+    Busy,
+    #[error("audio sessions aren't available: {0}")]
+    Unavailable(String),
+}
+
+enum Command {
+    Offer {
+        device: i64,
+        offer: String,
+        peer: IpAddr,
+        reply: oneshot::Sender<Result<String, OfferError>>,
+    },
+}
+
+/// The shared WebRTC socket and its sessions; stopped when dropped.
+pub struct WebRtcHub {
+    commands: Sender<Command>,
+    local: SocketAddr,
+    sessions: Arc<Mutex<HashMap<i64, usize>>>,
+    stop: Arc<AtomicBool>,
+    join: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl WebRtcHub {
+    pub fn start(config: WebRtcConfig, streams: DeviceStreams) -> std::io::Result<Self> {
+        static CRYPTO: Once = Once::new();
+        CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
+
+        let socket = UdpSocket::bind(config.bind)?;
+        let local = socket.local_addr()?;
+        let (commands, receiver) = crossbeam_channel::unbounded();
+        let sessions = Arc::new(Mutex::new(HashMap::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = Worker {
+            socket,
+            local,
+            addresses: config.addresses,
+            liveness: config.liveness,
+            streams,
+            commands: receiver,
+            sessions: Vec::new(),
+            counts: sessions.clone(),
+            stop: stop.clone(),
+            next_id: 0,
+        };
+        let join = thread::Builder::new()
+            .name("agent-speak-webrtc".into())
+            .spawn(move || worker.run())?;
+        Ok(Self {
+            commands,
+            local,
+            sessions,
+            stop,
+            join: Mutex::new(Some(join)),
+        })
+    }
+
+    /// The shared socket's address.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local
+    }
+
+    /// Answer a browser device's offer and start its session.
+    pub async fn offer(
+        &self,
+        device: i64,
+        offer: String,
+        peer: IpAddr,
+    ) -> Result<String, OfferError> {
+        validate_offer(&offer)?;
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::Offer {
+                device,
+                offer,
+                peer,
+                reply,
+            })
+            .map_err(|_| OfferError::Unavailable("the WebRTC thread stopped".into()))?;
+        answer
+            .await
+            .map_err(|_| OfferError::Unavailable("the WebRTC thread stopped".into()))?
+    }
+
+    /// Open sessions for a device.
+    pub fn sessions(&self, device: i64) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&device)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+impl Drop for WebRtcHub {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self
+            .join
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            let _ = join.join();
+        }
+    }
+}
+
+/// Accept only what a listening page sends: one receive-only audio section.
+/// Codecs are checked after negotiation (Opus only).
+pub fn validate_offer(offer: &str) -> Result<(), OfferError> {
+    let invalid = |reason: &str| Err(OfferError::Invalid(reason.into()));
+    if offer.len() > MAXIMUM_OFFER_BYTES {
+        return invalid("the offer is too large");
+    }
+    let lines: Vec<&str> = offer.lines().map(str::trim_end).collect();
+    let media: Vec<&&str> = lines.iter().filter(|line| line.starts_with("m=")).collect();
+    match media.as_slice() {
+        [only] if only.starts_with("m=audio ") => {}
+        [_] => return invalid("only audio is accepted"),
+        _ => return invalid("the offer must have exactly one audio section"),
+    }
+    if lines
+        .iter()
+        .any(|line| matches!(*line, "a=sendrecv" | "a=sendonly" | "a=inactive"))
+    {
+        return invalid("the audio section must be receive-only");
+    }
+    if !lines.contains(&"a=recvonly") {
+        return invalid("the audio section must be receive-only");
+    }
+    Ok(())
+}
+
+/// Whether a quiet session should close.
+#[derive(Clone, Copy, Debug)]
+struct Liveness {
+    limits: LivenessLimits,
+    last_heard: Instant,
+    trouble_since: Option<Instant>,
+}
+
+impl Liveness {
+    fn new(limits: LivenessLimits, now: Instant) -> Self {
+        Self {
+            limits,
+            last_heard: now,
+            trouble_since: None,
+        }
+    }
+
+    /// Anything from the browser: it's alive, whatever happened before.
+    fn heard(&mut self, now: Instant) {
+        self.last_heard = now;
+        self.trouble_since = None;
+    }
+
+    fn ice_disconnected(&mut self, now: Instant) {
+        self.trouble_since.get_or_insert(now);
+    }
+
+    fn expired(&mut self, now: Instant) -> bool {
+        let quiet_until = self.last_heard + self.limits.silence;
+        if now > quiet_until {
+            self.trouble_since.get_or_insert(quiet_until);
+        }
+        self.trouble_since
+            .is_some_and(|since| now.saturating_duration_since(since) > self.limits.grace)
+    }
+}
+
+struct Session {
+    id: u64,
+    device: i64,
+    rtc: Rtc,
+    /// Our candidate addresses; a datagram is handed to str0m as if it
+    /// arrived at the one of its family.
+    locals: Vec<SocketAddr>,
+    packets: broadcast::Receiver<Packet>,
+    mid: Option<Mid>,
+    liveness: Liveness,
+}
+
+impl Session {
+    fn local_for(&self, source: SocketAddr) -> SocketAddr {
+        self.locals
+            .iter()
+            .copied()
+            .find(|local| local.is_ipv4() == source.is_ipv4())
+            .unwrap_or(self.locals[0])
+    }
+
+    /// Advance timers, write queued packets and send what str0m produced.
+    /// Returns whether the session stays open.
+    fn pump(&mut self, now: Instant, socket: &UdpSocket) -> bool {
+        if self.rtc.handle_input(Input::Timeout(now)).is_err() {
+            return false;
+        }
+        loop {
+            match self.packets.try_recv() {
+                Ok(packet) => self.write(&packet, now),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Lagged(_)) => continue,
+                // The device was removed.
+                Err(TryRecvError::Closed) => return false,
+            }
+        }
+        loop {
+            match self.rtc.poll_output() {
+                Ok(Output::Timeout(_)) => break,
+                Ok(Output::Transmit(transmit)) => {
+                    let destination = for_socket(socket, transmit.destination);
+                    let _ = socket.send_to(&transmit.contents, destination);
+                }
+                Ok(Output::Event(event)) => match event {
+                    Event::MediaAdded(added) => self.mid = Some(added.mid),
+                    Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
+                        self.liveness.ice_disconnected(now);
+                    }
+                    _ => {}
+                },
+                Err(error) => {
+                    tracing::debug!(session = self.id, %error, "WebRTC session failed");
+                    return false;
+                }
+            }
+        }
+        self.rtc.is_alive() && !self.liveness.expired(now)
+    }
+
+    fn write(&mut self, packet: &Packet, now: Instant) {
+        if !self.rtc.is_connected() {
+            return;
+        }
+        let Some(mid) = self.mid else { return };
+        let Some(writer) = self.rtc.writer(mid) else {
+            return;
+        };
+        let Some(pt) = writer
+            .payload_params()
+            .find(|params| params.spec().codec == Codec::Opus)
+            .map(|params| params.pt())
+        else {
+            return;
+        };
+        let time = MediaTime::new(packet.timestamp, Frequency::FORTY_EIGHT_KHZ);
+        if let Err(error) = writer.write(pt, now, time, packet.payload.to_vec()) {
+            tracing::debug!(session = self.id, %error, "WebRTC packet not written");
+        }
+    }
+}
+
+/// A v4 destination on a dual-stack v6 socket is written v4-mapped.
+fn for_socket(socket: &UdpSocket, destination: SocketAddr) -> SocketAddr {
+    match (socket.local_addr(), destination) {
+        (Ok(SocketAddr::V6(_)), SocketAddr::V4(v4)) => {
+            SocketAddr::new(IpAddr::V6(v4.ip().to_ipv6_mapped()), v4.port())
+        }
+        _ => destination,
+    }
+}
+
+struct Worker {
+    socket: UdpSocket,
+    local: SocketAddr,
+    addresses: Vec<IpAddr>,
+    liveness: LivenessLimits,
+    streams: DeviceStreams,
+    commands: Receiver<Command>,
+    sessions: Vec<Session>,
+    counts: Arc<Mutex<HashMap<i64, usize>>>,
+    stop: Arc<AtomicBool>,
+    next_id: u64,
+}
+
+impl Worker {
+    fn run(mut self) {
+        let mut buffer = vec![0_u8; 2_048];
+        while !self.stop.load(Ordering::Relaxed) {
+            while let Ok(Command::Offer {
+                device,
+                offer,
+                peer,
+                reply,
+            }) = self.commands.try_recv()
+            {
+                let _ = reply.send(self.accept(device, &offer, peer));
+            }
+
+            let now = Instant::now();
+            let before = self.sessions.len();
+            let socket = &self.socket;
+            self.sessions
+                .retain_mut(|session| session.pump(now, socket));
+            if self.sessions.len() != before {
+                self.publish_counts();
+            }
+
+            let _ = self.socket.set_read_timeout(Some(TICK));
+            match self.socket.recv_from(&mut buffer) {
+                Ok((length, source)) => self.route(&buffer[..length], source),
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(error) => {
+                    // ICMP errors from a vanished peer surface here on some
+                    // platforms; they don't concern the other sessions.
+                    tracing::debug!(%error, "WebRTC socket receive failed");
+                }
+            }
+        }
+    }
+
+    /// Hand a datagram to the session it belongs to, or drop it.
+    fn route(&mut self, datagram: &[u8], source: SocketAddr) {
+        let source = SocketAddr::new(source.ip().to_canonical(), source.port());
+        let now = Instant::now();
+        for session in &mut self.sessions {
+            let Ok(contents) = datagram.try_into() else {
+                return;
+            };
+            let input = Input::Receive(
+                now,
+                Receive {
+                    proto: Protocol::Udp,
+                    source,
+                    destination: session.local_for(source),
+                    contents,
+                },
+            );
+            if session.rtc.accepts(&input) {
+                session.liveness.heard(now);
+                let _ = session.rtc.handle_input(input);
+                return;
+            }
+        }
+    }
+
+    fn accept(&mut self, device: i64, offer: &str, peer: IpAddr) -> Result<String, OfferError> {
+        validate_offer(offer)?;
+        let replacing = self
+            .sessions
+            .iter()
+            .filter(|session| session.device == device)
+            .count()
+            >= MAXIMUM_DEVICE_SESSIONS;
+        if !replacing && self.sessions.len() >= MAXIMUM_SESSIONS {
+            return Err(OfferError::Busy);
+        }
+        let offer = SdpOffer::from_sdp_string(offer)
+            .map_err(|error| OfferError::Invalid(format!("the offer isn't valid SDP: {error}")))?;
+        let mut rtc = RtcConfig::new()
+            .set_ice_lite(true)
+            .clear_codecs()
+            .enable_opus(true, false)
+            .build(Instant::now());
+        let locals: Vec<SocketAddr> = self
+            .candidate_addresses(peer)
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, self.local.port()))
+            .collect();
+        for local in &locals {
+            let candidate = Candidate::host(*local, "udp")
+                .map_err(|error| OfferError::Unavailable(format!("candidate {local}: {error}")))?;
+            rtc.add_local_candidate(candidate);
+        }
+        let answer = rtc
+            .sdp_api()
+            .accept_offer(offer)
+            .map_err(|error| OfferError::Invalid(format!("the offer can't be answered: {error}")))?
+            .to_sdp_string();
+        if !answer.to_ascii_lowercase().contains("opus/48000") {
+            return Err(OfferError::Invalid("the offer doesn't accept Opus".into()));
+        }
+        let packets = self
+            .streams
+            .subscribe(device)
+            .map_err(|error| OfferError::Unavailable(error.to_string()))?;
+        if replacing
+            && let Some(oldest) = self
+                .sessions
+                .iter()
+                .position(|session| session.device == device)
+        {
+            let mut old = self.sessions.remove(oldest);
+            old.rtc.disconnect();
+        }
+        self.next_id += 1;
+        self.sessions.push(Session {
+            id: self.next_id,
+            device,
+            rtc,
+            locals,
+            packets,
+            mid: None,
+            liveness: Liveness::new(self.liveness, Instant::now()),
+        });
+        self.publish_counts();
+        Ok(answer)
+    }
+
+    fn candidate_addresses(&self, peer: IpAddr) -> Vec<IpAddr> {
+        if !self.addresses.is_empty() {
+            return self.addresses.clone();
+        }
+        let bound = self.local.ip();
+        if !bound.is_unspecified() {
+            return vec![bound];
+        }
+        let peer = peer.to_canonical();
+        let any: SocketAddr = if peer.is_ipv4() {
+            "0.0.0.0:0".parse().expect("address")
+        } else {
+            "[::]:0".parse().expect("address")
+        };
+        // Connecting a UDP socket sends nothing; it only picks the route.
+        let route = UdpSocket::bind(any)
+            .and_then(|probe| probe.connect((peer, 9)).map(|_| probe))
+            .and_then(|probe| probe.local_addr())
+            .map(|address| address.ip());
+        vec![route.unwrap_or(if peer.is_ipv4() {
+            IpAddr::from([127, 0, 0, 1])
+        } else {
+            IpAddr::from(std::net::Ipv6Addr::LOCALHOST)
+        })]
+    }
+
+    fn publish_counts(&self) {
+        let mut counts = self
+            .counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        counts.clear();
+        for session in &self.sessions {
+            *counts.entry(session.device).or_default() += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZero;
+
+    use rodio::{Player, buffer::SamplesBuffer};
+    use str0m::{
+        change::{SdpAnswer, SdpPendingOffer},
+        media::{Direction, MediaKind},
+    };
+
+    use super::*;
+
+    const LIMITS: LivenessLimits = LivenessLimits {
+        silence: Duration::from_secs(30),
+        grace: Duration::from_secs(120),
+    };
+
+    /// A browser stand-in: a full (not ICE-lite) str0m peer on its own socket.
+    struct Browser {
+        rtc: Rtc,
+        socket: UdpSocket,
+        pending: Option<SdpPendingOffer>,
+        media: usize,
+    }
+
+    impl Browser {
+        fn new() -> (Self, String) {
+            static CRYPTO: Once = Once::new();
+            CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let mut rtc = RtcConfig::new()
+                .clear_codecs()
+                .enable_opus(true, false)
+                .build(Instant::now());
+            rtc.add_local_candidate(Candidate::host(socket.local_addr().unwrap(), "udp").unwrap());
+            let mut change = rtc.sdp_api();
+            change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+            let (offer, pending) = change.apply().unwrap();
+            let browser = Self {
+                rtc,
+                socket,
+                pending: Some(pending),
+                media: 0,
+            };
+            (browser, offer.to_sdp_string())
+        }
+
+        fn answered(&mut self, answer: &str) {
+            let answer = SdpAnswer::from_sdp_string(answer).unwrap();
+            let pending = self.pending.take().unwrap();
+            self.rtc.sdp_api().accept_answer(pending, answer).unwrap();
+        }
+
+        /// Drive the peer for a while, counting received audio frames.
+        fn drive(&mut self, how_long: Duration) {
+            let local = self.socket.local_addr().unwrap();
+            let until = Instant::now() + how_long;
+            let mut buffer = vec![0_u8; 2_048];
+            while Instant::now() < until {
+                loop {
+                    match self.rtc.poll_output().unwrap() {
+                        Output::Timeout(_) => break,
+                        Output::Transmit(transmit) => {
+                            let _ = self
+                                .socket
+                                .send_to(&transmit.contents, transmit.destination);
+                        }
+                        Output::Event(Event::MediaData(_)) => self.media += 1,
+                        Output::Event(_) => {}
+                    }
+                }
+                self.socket
+                    .set_read_timeout(Some(Duration::from_millis(5)))
+                    .unwrap();
+                let input = match self.socket.recv_from(&mut buffer) {
+                    Ok((length, source)) => Input::Receive(
+                        Instant::now(),
+                        Receive {
+                            proto: Protocol::Udp,
+                            source,
+                            destination: local,
+                            contents: buffer[..length].try_into().unwrap(),
+                        },
+                    ),
+                    Err(_) => Input::Timeout(Instant::now()),
+                };
+                self.rtc.handle_input(input).unwrap();
+            }
+        }
+    }
+
+    fn hub(streams: &DeviceStreams) -> WebRtcHub {
+        WebRtcHub::start(
+            WebRtcConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                addresses: Vec::new(),
+                liveness: LIMITS,
+            },
+            streams.clone(),
+        )
+        .unwrap()
+    }
+
+    fn tone() -> SamplesBuffer {
+        let samples: Vec<f32> = (0..8_000)
+            .map(|index| (index as f32 * 440.0 * std::f32::consts::TAU / 16_000.0).sin() * 0.5)
+            .collect();
+        SamplesBuffer::new(NonZero::<u16>::MIN, NonZero::new(16_000).unwrap(), samples)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_browser_plays_a_device_stream_through_the_shared_port() {
+        let streams = DeviceStreams::default();
+        let hub = hub(&streams);
+        let (mut browser, offer) = Browser::new();
+        let answer = hub
+            .offer(5, offer, "127.0.0.1".parse().unwrap())
+            .await
+            .unwrap();
+        assert!(answer.contains(&format!(" {} typ host", hub.local_addr().port())));
+        browser.answered(&answer);
+        assert_eq!(hub.sessions(5), 1);
+        assert!(streams.is_listening(5), "the session subscribes the device");
+
+        let browser = tokio::task::spawn_blocking(move || {
+            browser.drive(Duration::from_millis(600));
+            browser
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let player = Player::connect_new(&streams.mixer(5).unwrap());
+        player.append(tone());
+        let mut browser = browser.await.unwrap();
+        browser.drive(Duration::from_millis(400));
+        // Half a second of tone is ~25 frames; some arrive before DTLS is up.
+        assert!(
+            browser.media >= 10,
+            "{} audio frames received",
+            browser.media
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_stun_gets_no_answer() {
+        let streams = DeviceStreams::default();
+        let hub = hub(&streams);
+        let (_browser, offer) = Browser::new();
+        hub.offer(1, offer, "127.0.0.1".parse().unwrap())
+            .await
+            .unwrap();
+
+        // A STUN binding request with credentials no session has.
+        let mut request = vec![0x00, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42];
+        request.extend([7_u8; 12]);
+        request.extend([0x00, 0x06, 0x00, 0x08]);
+        request.extend(b"nobo:dy!");
+        let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+        stranger.send_to(&request, hub.local_addr()).unwrap();
+        stranger.send_to(b"\x80garbage", hub.local_addr()).unwrap();
+        stranger
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut buffer = [0_u8; 512];
+        assert!(
+            stranger.recv_from(&mut buffer).is_err(),
+            "no reply to a stranger"
+        );
+        assert_eq!(hub.sessions(1), 1, "the real session is untouched");
+    }
+
+    #[tokio::test]
+    async fn a_device_keeps_at_most_four_sessions_replacing_the_oldest() {
+        let streams = DeviceStreams::default();
+        let hub = hub(&streams);
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        for _ in 0..MAXIMUM_DEVICE_SESSIONS + 2 {
+            let (_browser, offer) = Browser::new();
+            hub.offer(2, offer, peer).await.unwrap();
+        }
+        assert_eq!(hub.sessions(2), MAXIMUM_DEVICE_SESSIONS);
+        let (_browser, offer) = Browser::new();
+        hub.offer(3, offer, peer).await.unwrap();
+        assert_eq!(hub.sessions(3), 1, "other devices are separate");
+    }
+
+    #[tokio::test]
+    async fn offers_other_than_one_receive_only_audio_section_are_refused() {
+        let streams = DeviceStreams::default();
+        let hub = hub(&streams);
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        let (_browser, good) = Browser::new();
+        let refused = |offer: String| async { hub.offer(4, offer, peer).await.unwrap_err() };
+
+        let send_receive = good.replace("a=recvonly", "a=sendrecv");
+        assert!(matches!(
+            refused(send_receive).await,
+            OfferError::Invalid(_)
+        ));
+        let video = good.replace("m=audio ", "m=video ");
+        assert!(matches!(refused(video).await, OfferError::Invalid(_)));
+        let two = format!("{good}{}", &good[good.find("m=audio").unwrap()..]);
+        assert!(matches!(refused(two).await, OfferError::Invalid(_)));
+        let data = format!("{good}m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n");
+        assert!(matches!(refused(data).await, OfferError::Invalid(_)));
+        let huge = format!("{good}{}", "a=x\r\n".repeat(MAXIMUM_OFFER_BYTES / 5));
+        assert!(matches!(refused(huge).await, OfferError::Invalid(_)));
+        assert!(matches!(
+            refused("m=audio 9\r\na=recvonly\r\n\u{0}\u{ff}".into()).await,
+            OfferError::Invalid(_)
+        ));
+        let no_opus = good.replace("opus/48000", "PCMU/48000");
+        assert!(matches!(refused(no_opus).await, OfferError::Invalid(_)));
+        assert_eq!(hub.sessions(4), 0);
+        hub.offer(4, good, peer).await.unwrap();
+        assert_eq!(hub.sessions(4), 1);
+    }
+
+    #[test]
+    fn a_quiet_session_closes_only_after_the_grace_period_and_recovers_if_heard() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut liveness = Liveness::new(LIMITS, start);
+        assert!(!liveness.expired(at(29)));
+        // Quiet from 0 s: trouble from 30 s, closed after 150 s.
+        assert!(!liveness.expired(at(149)));
+        // A backgrounded tab thaws: recovered.
+        liveness.heard(at(149));
+        assert!(!liveness.expired(at(170)));
+        // ICE gives up at 175 s (no check for 15 s); still in grace at 294 s.
+        liveness.ice_disconnected(at(175));
+        assert!(!liveness.expired(at(294)));
+        assert!(liveness.expired(at(296)));
+
+        let mut silent = Liveness::new(LIMITS, start);
+        assert!(silent.expired(at(151)));
+    }
+}

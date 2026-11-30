@@ -195,6 +195,7 @@ async fn run_transports(
                     trusted_proxies: web.trusted_proxies.clone(),
                     tls: false,
                 },
+                webrtc: web.webrtc.clone(),
             })
         }
     };

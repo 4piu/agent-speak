@@ -67,6 +67,7 @@ struct BearerToken(Arc<str>);
 pub struct WebSetup {
     pub store: Arc<crate::store::Store>,
     pub policy: crate::web::WebPolicy,
+    pub webrtc: crate::web::webrtc::WebRtcOptions,
 }
 
 /// Running authenticated MCP listeners that share one bearer token.
@@ -125,6 +126,7 @@ impl HttpMcpServer {
             .iter()
             .map(TcpListener::local_addr)
             .collect::<io::Result<_>>()?;
+        let streams = server.device_streams().clone();
         let token = random_token()?;
         let descriptor = HttpMcpDescriptor {
             schema_version: DESCRIPTOR_SCHEMA_VERSION,
@@ -163,8 +165,24 @@ impl HttpMcpServer {
                 MCP_PATH,
             ),
             Some(setup) => {
+                let webrtc = setup.webrtc.config(bound[0]);
+                let hub = crate::web::webrtc::WebRtcHub::start(webrtc.clone(), streams).map_err(
+                    |error| {
+                        io::Error::new(
+                            error.kind(),
+                            format!("can't listen on udp {}: {error}", webrtc.bind),
+                        )
+                    },
+                )?;
+                eprintln!("listening on udp {} (WebRTC audio)", hub.local_addr());
+                for address in &webrtc.addresses {
+                    eprintln!("offering WebRTC address {address}");
+                }
                 let auth = crate::web::McpAuth { store: setup.store };
-                (crate::web::router(mcp, auth, setup.policy), "/")
+                (
+                    crate::web::router(mcp, auth, setup.policy, Some(Arc::new(hub))),
+                    "/",
+                )
             }
         };
 

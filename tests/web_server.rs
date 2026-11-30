@@ -437,3 +437,102 @@ fn first_run_needs_no_setup_for_browsers_or_agents() {
     assert!(head.contains("location: /login"));
     assert_eq!(request(port, "GET", "/login", &[], "").0, 200);
 }
+
+/// A receive-only audio offer shaped like Chrome's.
+const BROWSER_OFFER: &str = "v=0\r
+o=- 4611731400430051336 2 IN IP4 127.0.0.1\r
+s=-\r
+t=0 0\r
+a=group:BUNDLE 0\r
+a=extmap-allow-mixed\r
+a=msid-semantic: WMS\r
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r
+c=IN IP4 0.0.0.0\r
+a=rtcp:9 IN IP4 0.0.0.0\r
+a=ice-ufrag:Fx2b\r
+a=ice-pwd:k3J9yZ0Qe1mVb7rT5uW2pL8c\r
+a=ice-options:trickle\r
+a=fingerprint:sha-256 6B:8B:5D:EA:59:04:20:23:29:C8:87:1C:CC:87:32:BE:DD:8C:66:A5:8E:50:55:EA:8C:D3:B6:5C:09:5E:D6:BC\r
+a=setup:actpass\r
+a=mid:0\r
+a=recvonly\r
+a=rtcp-mux\r
+a=rtpmap:111 opus/48000/2\r
+a=rtcp-fb:111 transport-cc\r
+a=fmtp:111 minptime=10;useinbandfec=1\r
+";
+
+#[test]
+fn browser_devices_post_webrtc_offers_with_their_credential() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let server = start(&data, &config);
+    let port = server.port;
+
+    let store = agent_speak::store::Store::open(&data).unwrap();
+    let owner = store.ensure_owner().unwrap();
+    let (_, credential) = store
+        .user(owner.id)
+        .add_browser_device("phone", &[])
+        .unwrap();
+    let bearer = format!("Bearer {}", credential.expose());
+    let origin = format!("http://127.0.0.1:{port}");
+    let origin = origin.as_str();
+    let sdp = [
+        ("Authorization", bearer.as_str()),
+        ("Content-Type", "application/sdp"),
+        ("Origin", origin),
+    ];
+    let offer = |headers: &[(&str, &str)], body: &str| {
+        request(port, "POST", "/webrtc/offer", headers, body)
+    };
+
+    let (status, head) = offer(&sdp, BROWSER_OFFER);
+    assert_eq!(status, 201, "{head}");
+    assert!(head.contains("content-type: application/sdp"), "{head}");
+    assert!(head.contains("cache-control: no-store"), "{head}");
+
+    assert_eq!(
+        offer(
+            &[("Content-Type", "application/sdp"), ("Origin", origin)],
+            BROWSER_OFFER
+        )
+        .0,
+        401
+    );
+    let wrong = [
+        ("Authorization", "Bearer ask_device_nope"),
+        ("Content-Type", "application/sdp"),
+        ("Origin", origin),
+    ];
+    assert_eq!(offer(&wrong, BROWSER_OFFER).0, 401);
+    // An agent token isn't a device credential.
+    let agent = [
+        ("Authorization", "Bearer ask_agent_nope"),
+        ("Content-Type", "application/sdp"),
+        ("Origin", origin),
+    ];
+    assert_eq!(offer(&agent, BROWSER_OFFER).0, 401);
+    let text = [
+        ("Authorization", bearer.as_str()),
+        ("Content-Type", "text/plain"),
+        ("Origin", origin),
+    ];
+    assert_eq!(offer(&text, BROWSER_OFFER).0, 415);
+    let elsewhere = [
+        ("Authorization", bearer.as_str()),
+        ("Content-Type", "application/sdp"),
+        ("Origin", "http://elsewhere.example"),
+    ];
+    assert_eq!(offer(&elsewhere, BROWSER_OFFER).0, 403);
+    let video = BROWSER_OFFER.replace("m=audio", "m=video");
+    assert_eq!(offer(&sdp, &video).0, 400);
+    let huge = format!("{BROWSER_OFFER}{}", "a=x\r\n".repeat(14_000));
+    assert_eq!(offer(&sdp, &huge).0, 413);
+
+    // A removed device's credential stops working.
+    store.user(owner.id).remove_device("phone").unwrap();
+    assert_eq!(offer(&sdp, BROWSER_OFFER).0, 401);
+}
