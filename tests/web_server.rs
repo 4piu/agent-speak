@@ -574,6 +574,29 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     let huge = format!("{BROWSER_OFFER}{}", "a=x\r\n".repeat(14_000));
     assert_eq!(post("/listen/offer", &sdp(&phone), &huge).0, 413);
 
+    // The page reports its state and diagnostics.
+    let json = |cookie: &str| {
+        vec![
+            ("Cookie", cookie.to_owned()),
+            ("Origin", origin.to_owned()),
+            ("Content-Type", "application/json".to_owned()),
+        ]
+    };
+    let report = r#"{"state":"needs_tap","output":null,"events":["12:00:00 speech: play() failed: NotAllowedError"]}"#;
+    assert_eq!(post("/listen/report", &json(&phone), report).0, 204);
+    assert_eq!(
+        post("/listen/report", &json(&phone), r#"{"state":"ready"}"#).0,
+        204
+    );
+    assert_eq!(
+        post("/listen/report", &json(&phone), r#"{"state":"asleep"}"#).0,
+        400
+    );
+    assert_eq!(post("/listen/report", &json(&phone), "not json").0, 400);
+    assert_eq!(post("/listen/report", &json(&session), report).0, 401);
+    let flood = format!(r#"{{"state":"ready","events":["{}"]}}"#, "x".repeat(20_000));
+    assert_eq!(post("/listen/report", &json(&phone), &flood).0, 413);
+
     // "Add a device": a code for a browser that isn't signed in.
     let (status, head, page) = post("/devices/add", &form(&session), "");
     assert_eq!(status, 200, "{head}");

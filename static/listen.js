@@ -30,6 +30,33 @@ function listen(root) {
   let pausedSince = null;
   let context = null;
   let bytes = 0;
+  let pausedByUser = false;
+
+  // Diagnostics go to the server log (no SDP, no secrets), batched.
+  const events = [];
+  let reported = null;
+  function note(text) {
+    events.push(new Date().toISOString().slice(11, 19) + " " + text);
+    if (events.length > 50) events.shift();
+  }
+  function pageState() {
+    if (pausedByUser) return "paused";
+    return needsTap() ? "needs_tap" : "ready";
+  }
+  // Report state changes at once, and diagnostics every 30 s.
+  function report(beacon) {
+    if (!wanted) return;
+    const state = pageState();
+    if (state === reported && !events.length) return;
+    const body = JSON.stringify({ state, output: null, events: events.splice(0) });
+    reported = state;
+    if (beacon && navigator.sendBeacon) {
+      navigator.sendBeacon("/listen/report", new Blob([body], { type: "text/plain" }));
+      return;
+    }
+    fetch("/listen/report", { method: "POST", headers: { "Content-Type": "application/json" }, body, credentials: "same-origin", keepalive: true })
+      .catch(() => { reported = null; });
+  }
 
   // A 10 s mono WAV looped next to WebRTC: a 15 Hz tone at −66 dBFS mean
   // power. Chromium freezes a hidden page 90 s after its last output above
@@ -63,6 +90,7 @@ function listen(root) {
     if (!context) {
       context = new AC();
       context.onstatechange = () => {
+        note("audio context: " + context.state);
         lostToOtherApp = context.state === "interrupted";
         show();
       };
@@ -75,30 +103,39 @@ function listen(root) {
     context.resume().catch(() => {});
   }
 
+  // Needs a tap: play() was refused, audio stayed paused for over 5 s, or
+  // another app took over (design.md §7). A pause with retries running isn't.
+  function needsTap() {
+    return lostToOtherApp || playRefused || (pausedSince !== null && Date.now() - pausedSince > 5000);
+  }
+
   function show() {
     const connected = pc && pc.connectionState === "connected";
-    const paused = wanted && speech.paused;
+    const paused = wanted && !pausedByUser && speech.paused;
     if (paused && pausedSince === null) pausedSince = Date.now();
     if (!paused) pausedSince = null;
-    const needsTap = lostToOtherApp || playRefused || (pausedSince !== null && Date.now() - pausedSince > 5000);
     let state, kind;
     if (!wanted) [state, kind] = ["Not listening", ""];
-    else if (needsTap) [state, kind] = ["Needs a tap", "attention"];
+    else if (pausedByUser) [state, kind] = ["Paused", ""];
+    else if (needsTap()) [state, kind] = ["Needs a tap", "attention"];
     else if (connected) [state, kind] = ["Listening", "ready"];
     else [state, kind] = ["Connecting", ""];
     $("state").textContent = state;
     $("dot").className = "dot " + kind;
     startButton.hidden = wanted;
-    resumeButton.hidden = !(wanted && needsTap);
+    resumeButton.hidden = !(wanted && (needsTap() || pausedByUser));
+    if (wanted && pageState() !== reported) report(false);
     $("connection").textContent = pc ? pc.connectionState : "None";
     $("data").textContent = Math.round(bytes / 1000) + " KB";
   }
 
   function play(why) {
-    for (const element of [speech, keepalive]) {
+    if (pausedByUser) return;
+    for (const [element, name] of [[speech, "speech"], [keepalive, "keep-alive"]]) {
       if (!wanted || !element.paused) continue;
       if (!(element.srcObject || element.getAttribute("src"))) continue;
       element.play().then(() => { playRefused = false; show(); }).catch((error) => {
+        note(`${name}: play() failed after ${why}: ${error.name}`);
         if (error.name === "NotAllowedError") playRefused = true;
         show();
       });
@@ -117,6 +154,7 @@ function listen(root) {
     };
     peer.onconnectionstatechange = () => {
       if (peer !== pc) return;
+      note("connection: " + peer.connectionState);
       show();
       clearTimeout(disconnectTimer);
       if (peer.connectionState === "failed") reconnect();
@@ -137,10 +175,11 @@ function listen(root) {
         location.reload();
         return;
       }
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok) throw new Error(response.status + " " + (await response.text()).trim());
       if (peer !== pc) return;
       await peer.setRemoteDescription({ type: "answer", sdp: await response.text() });
     } catch (error) {
+      note("connect failed: " + error.message);
       if (peer === pc) setTimeout(reconnect, 3000);
     }
     show();
@@ -154,8 +193,19 @@ function listen(root) {
     if (!("mediaSession" in navigator)) return;
     navigator.mediaSession.metadata = new MediaMetadata({ title: "Agent Speak", artist: device });
     try {
-      navigator.mediaSession.setActionHandler("play", () => play("system play"));
+      // Pausing from the lock screen detaches the device: agents see it as
+      // not listening until Play.
+      navigator.mediaSession.setActionHandler("play", () => {
+        note("system controls: play");
+        pausedByUser = false;
+        navigator.mediaSession.playbackState = "playing";
+        play("system play");
+        show();
+      });
       navigator.mediaSession.setActionHandler("pause", () => {
+        note("system controls: pause");
+        pausedByUser = true;
+        navigator.mediaSession.playbackState = "paused";
         speech.pause();
         keepalive.pause();
         show();
@@ -166,6 +216,7 @@ function listen(root) {
 
   startButton.addEventListener("click", () => {
     wanted = true;
+    note("listen tapped");
     sentinel();
     keepalive.src = keepAliveWav();
     // Start both elements on the tap itself, so they're unlocked.
@@ -176,6 +227,8 @@ function listen(root) {
   });
 
   resumeButton.addEventListener("click", () => {
+    note("tap to resume");
+    pausedByUser = false;
     lostToOtherApp = false;
     playRefused = false;
     pausedSince = null;
@@ -186,12 +239,22 @@ function listen(root) {
 
   // Recover by itself: after a system pause, and when the page comes back.
   for (const element of [speech, keepalive]) {
-    element.addEventListener("pause", () => { show(); setTimeout(() => play("paused"), 1000); });
+    element.addEventListener("pause", () => {
+      if (!pausedByUser) note((element === speech ? "speech" : "keep-alive") + " paused by the system");
+      show();
+      setTimeout(() => play("paused"), 1000);
+    });
     element.addEventListener("playing", show);
   }
-  document.addEventListener("resume", () => play("page resumed"));
+  document.addEventListener("resume", () => { note("page resumed"); play("page resumed"); });
+  document.addEventListener("freeze", () => { note("page frozen"); report(true); });
   addEventListener("focus", () => play("focus"));
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) play("visible"); });
+  addEventListener("pagehide", () => report(true));
+  document.addEventListener("visibilitychange", () => {
+    note("visibility: " + document.visibilityState);
+    if (!document.hidden) play("visible");
+  });
+  setInterval(() => { if (events.length) report(false); }, 30000);
 
   setInterval(async () => {
     if (pc && !document.hidden) {

@@ -52,6 +52,18 @@ pub struct Packet {
     pub payload: Arc<[u8]>,
 }
 
+/// What a device's listening page last said about itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageState {
+    /// Playing, or ready to: what a fresh connection assumes.
+    #[default]
+    Ready,
+    /// The browser refused or stopped playback; someone has to tap.
+    NeedsTap,
+    /// Paused on purpose, from the page or the lock screen.
+    Paused,
+}
+
 /// Every browser device's stream, started on first use.
 #[derive(Clone, Default)]
 pub struct DeviceStreams {
@@ -67,13 +79,41 @@ impl DeviceStreams {
     /// Receive the device's packets. The device counts as listening while
     /// any subscription is open.
     pub fn subscribe(&self, device: i64) -> Result<broadcast::Receiver<Packet>, PlaybackError> {
-        Ok(self.stream(device)?.packets.subscribe())
+        let stream = self.stream(device)?;
+        // A new connection starts from a fresh page.
+        *stream
+            .page
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = PageReport::default();
+        Ok(stream.packets.subscribe())
     }
 
+    /// Connected, and the page says it can play: agents may send to it.
     pub fn is_listening(&self, device: i64) -> bool {
+        self.lock().get(&device).is_some_and(|stream| {
+            stream.packets.receiver_count() > 0 && stream.page_report().state == PageState::Ready
+        })
+    }
+
+    /// Whether any connection is open, whatever the page reports.
+    pub fn is_connected(&self, device: i64) -> bool {
         self.lock()
             .get(&device)
             .is_some_and(|stream| stream.packets.receiver_count() > 0)
+    }
+
+    /// Record what the device's page reports about itself.
+    pub fn set_page_report(&self, device: i64, report: PageReport) {
+        if let Some(stream) = self.lock().get(&device) {
+            *stream
+                .page
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = report;
+        }
+    }
+
+    pub fn page_report(&self, device: i64) -> Option<PageReport> {
+        self.lock().get(&device).map(|stream| stream.page_report())
     }
 
     /// Stop a removed device's stream; its subscriptions end.
@@ -105,8 +145,18 @@ impl DeviceStreams {
     }
 }
 
+/// The page's own report: its state and its audio output.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageReport {
+    pub state: PageState,
+    /// The output name where the browser revealed it, else `None`
+    /// ("System default").
+    pub output: Option<String>,
+}
+
 struct DeviceStream {
     mixer: Mixer,
+    page: Mutex<PageReport>,
     packets: broadcast::Sender<Packet>,
     encoded: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -133,10 +183,20 @@ impl DeviceStream {
             .map_err(|error| PlaybackError::Backend(error.to_string()))?;
         Ok(Self {
             mixer,
+            page: Mutex::default(),
             packets,
             encoded,
             stop,
         })
+    }
+}
+
+impl DeviceStream {
+    fn page_report(&self) -> PageReport {
+        self.page
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
@@ -375,6 +435,27 @@ mod tests {
         }
         assert!(counts[0] > 5);
         assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
+    }
+
+    #[tokio::test]
+    async fn a_page_that_needs_a_tap_or_paused_is_not_listening() {
+        let streams = DeviceStreams::default();
+        let _connection = streams.subscribe(8).unwrap();
+        assert!(streams.is_listening(8));
+        for state in [PageState::NeedsTap, PageState::Paused] {
+            streams.set_page_report(
+                8,
+                PageReport {
+                    state,
+                    output: None,
+                },
+            );
+            assert!(!streams.is_listening(8), "{state:?}");
+            assert!(streams.is_connected(8));
+        }
+        // A reconnecting page starts fresh.
+        let _again = streams.subscribe(8).unwrap();
+        assert!(streams.is_listening(8));
     }
 
     #[tokio::test]

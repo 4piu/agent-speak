@@ -25,7 +25,7 @@ use super::{
     webrtc::{self, WebRtcHub},
 };
 use crate::{
-    playback::stream::DeviceStreams,
+    playback::stream::{DeviceStreams, PageReport, PageState},
     store::{DeviceIdentity, SETUP_CODE_LIFETIME, Store, StoreError, UserId},
 };
 
@@ -34,6 +34,10 @@ const SECURE_DEVICE_COOKIE: &str = "__Secure-ask_device";
 /// Like the session cookie, it outlives any server-side state; removing the
 /// device is what ends it.
 const COOKIE_MAX_AGE: i64 = 400 * 24 * 60 * 60;
+/// A page report: state, output and a batch of diagnostic events.
+const MAXIMUM_REPORT_BYTES: usize = 16 * 1024;
+const MAXIMUM_REPORT_EVENTS: usize = 50;
+const MAXIMUM_EVENT_CHARACTERS: usize = 300;
 
 /// What the listen routes need besides sign-in.
 #[derive(Clone)]
@@ -66,6 +70,10 @@ pub fn routes(auth: AuthState, setup: ListenSetup) -> Router {
         .route("/listen", get(listen_page))
         .route("/listen/device", post(listen_here))
         .route("/listen/code", post(use_code))
+        .route(
+            "/listen/report",
+            post(report).layer(DefaultBodyLimit::max(MAXIMUM_REPORT_BYTES)),
+        )
         .route("/static/listen.js", get(listen_js))
         .route("/devices/add", post(add_device))
         .route("/devices/{name}/rename", post(rename))
@@ -112,6 +120,15 @@ fn set_device_cookie(secret: &str, https: bool) -> HeaderValue {
 impl ListenState {
     /// The device behind the request's device cookie, with its name.
     async fn device(&self, headers: &HeaderMap) -> Option<(DeviceIdentity, String)> {
+        self.device_with_tags(headers)
+            .await
+            .map(|(identity, name, _)| (identity, name))
+    }
+
+    async fn device_with_tags(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<(DeviceIdentity, String, Vec<String>)> {
         let secret = device_cookie(headers)?;
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
@@ -122,7 +139,7 @@ impl ListenState {
                 .ok()?
                 .into_iter()
                 .find(|device| device.id == identity.device)?;
-            Some((identity, device.name))
+            Some((identity, device.name, device.tags))
         })
         .await
         .ok()?
@@ -175,6 +192,7 @@ impl ListenState {
 struct ListenPage<'a> {
     /// This browser's device name, once it is one.
     device: Option<&'a str>,
+    tags: String,
     /// Signed in, so "Listen on this device" works without a code.
     signed_in: bool,
     name: &'a str,
@@ -195,11 +213,16 @@ async fn listen_page(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some((_, name)) = state.device(&headers).await {
+    if let Some((_, name, tags)) = state.device_with_tags(&headers).await {
         return page(
             StatusCode::OK,
             ListenPage {
                 device: Some(&name),
+                tags: if tags.is_empty() {
+                    "None".into()
+                } else {
+                    tags.join(", ")
+                },
                 signed_in: false,
                 name: "",
                 error: None,
@@ -221,6 +244,7 @@ async fn listen_page(
         StatusCode::OK,
         ListenPage {
             device: None,
+            tags: String::new(),
             signed_in,
             name: "",
             error: None,
@@ -243,6 +267,7 @@ async fn listen_here(
             StatusCode::UNPROCESSABLE_ENTITY,
             ListenPage {
                 device: None,
+                tags: String::new(),
                 signed_in: true,
                 name: &form.name,
                 error: Some(message),
@@ -262,6 +287,7 @@ async fn use_code(
             StatusCode::UNPROCESSABLE_ENTITY,
             ListenPage {
                 device: None,
+                tags: String::new(),
                 signed_in: false,
                 name: &form.name,
                 error: Some(message),
@@ -296,6 +322,56 @@ async fn use_code(
         Ok(response) => response,
         Err(message) => failed(format!("{message}. Ask for a new code.")),
     }
+}
+
+#[derive(Deserialize)]
+struct PageReportBody {
+    state: String,
+    #[serde(default)]
+    output: Option<String>,
+    #[serde(default)]
+    events: Vec<String>,
+}
+
+/// `POST /listen/report`: the page's state (design.md §7: Ready, Needs a
+/// tap, or paused from the lock screen), its audio output (§5.2), and
+/// diagnostic events, which go to the server log.
+async fn report(State(state): State<ListenState>, headers: HeaderMap, body: String) -> Response {
+    let Some((device, name)) = state.device(&headers).await else {
+        return plain(StatusCode::UNAUTHORIZED, "this browser isn't a device\n");
+    };
+    let Ok(body) = serde_json::from_str::<PageReportBody>(&body) else {
+        return plain(StatusCode::BAD_REQUEST, "expected a JSON page report\n");
+    };
+    let page_state = match body.state.as_str() {
+        "ready" => PageState::Ready,
+        "needs_tap" => PageState::NeedsTap,
+        "paused" => PageState::Paused,
+        _ => return plain(StatusCode::BAD_REQUEST, "unknown state\n"),
+    };
+    let clean = |text: &str| -> String {
+        text.chars()
+            .filter(|character| !character.is_control())
+            .take(MAXIMUM_EVENT_CHARACTERS)
+            .collect()
+    };
+    for event in body.events.iter().take(MAXIMUM_REPORT_EVENTS) {
+        tracing::info!(device = %name, "page: {}", clean(event));
+    }
+    let output = body
+        .output
+        .as_deref()
+        .map(|output| clean(output).chars().take(128).collect::<String>())
+        .filter(|output| !output.is_empty());
+    let report = PageReport {
+        state: page_state,
+        output,
+    };
+    if state.setup.streams.page_report(device.device).as_ref() != Some(&report) {
+        tracing::info!(device = %name, state = ?report.state, "device page state");
+    }
+    state.setup.streams.set_page_report(device.device, report);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// `POST /listen/offer`: the device's SDP offer, answered with the server's
