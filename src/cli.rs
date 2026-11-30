@@ -15,9 +15,8 @@ use thiserror::Error;
 
 use crate::accounts::{AccountError, hash_password, validate_name, validate_password};
 use crate::config::{
-    BuiltInConfigOverrides, ConfigError, LogLevel, OutputCategory, OutputTargetConfig,
-    OutputTargetKind, OutputsConfig, ValidatedConfig, built_in_config, load_config,
-    load_discovered_config,
+    BuiltInConfigOverrides, ConfigError, LogLevel, OutputsConfig, ServerOutputConfig,
+    ServerOutputKind, ValidatedConfig, built_in_config, load_config, load_discovered_config,
 };
 use crate::net::{IpNet, PublicName};
 use crate::playback::{
@@ -1093,7 +1092,15 @@ fn annotate_config_sections(source: &str) -> String {
     );
     output.push_str("# Profile identity\n");
     output.push_str("# The schema version is fixed; profile_name is a diagnostic label.\n");
+    const OUTPUTS_HEADING: (&str, &str) = (
+        "Audio outputs",
+        "The audio outputs of this machine. Agents address each by name, or by tag; a call with neither uses the tag \"default\".",
+    );
+    let mut outputs_heading_written = false;
     for line in source.lines() {
+        if line == "[outputs]" {
+            outputs_heading_written = true;
+        }
         let heading = match line {
             "[permissions]" => Some((
                 "Permissions",
@@ -1103,10 +1110,11 @@ fn annotate_config_sections(source: &str) -> String {
                 "Playback",
                 "Sets gain, queueing, and decoded-audio safety limits.",
             )),
-            "[outputs]" => Some((
-                "Audio outputs",
-                "Names the default output and the targets exposed to agents.",
-            )),
+            "[outputs]" => Some(OUTPUTS_HEADING),
+            "[[outputs.devices]]" if !outputs_heading_written => {
+                outputs_heading_written = true;
+                Some(OUTPUTS_HEADING)
+            }
             "[tts]" => Some((
                 "Text to speech",
                 "Selects the provider and universal host-side synthesis policy. Provider-specific settings belong under provider_options.",
@@ -1135,8 +1143,8 @@ fn annotate_config_sections(source: &str) -> String {
             output.push_str("# ");
             output.push_str(description);
             output.push('\n');
-        } else if line == "[[outputs.targets]]" {
-            output.push_str("# One agent-visible audio target.\n");
+        } else if line == "[[outputs.devices]]" {
+            output.push_str("# One audio output, with the name and tags agents use.\n");
         } else if line == "[[audio_cues]]" {
             output.push_str("# One reusable agent-visible sound or speech cue.\n");
         }
@@ -1148,17 +1156,16 @@ fn annotate_config_sections(source: &str) -> String {
 
 fn outputs_for_devices(devices: &[OutputDevice]) -> OutputsConfig {
     let mut outputs = OutputsConfig::default();
-    let mut used_ids = HashSet::from(["system".to_owned()]);
-    outputs.targets.extend(
+    let mut used_ids = HashSet::from([crate::config::DEFAULT_SERVER_OUTPUT.to_owned()]);
+    outputs.devices.extend(
         devices
             .iter()
             .enumerate()
-            .map(|(index, device)| OutputTargetConfig {
-                id: unique_device_alias(&device.name, index + 1, &mut used_ids),
-                description: device.name.clone(),
-                kind: OutputTargetKind::Device,
+            .map(|(index, device)| ServerOutputConfig {
+                name: unique_device_alias(&device.name, index + 1, &mut used_ids),
+                kind: ServerOutputKind::Device,
                 device_id: Some(device.device_id.clone()),
-                allow: vec![OutputCategory::Audio, OutputCategory::Speech],
+                tags: Vec::new(),
             }),
     );
     outputs
@@ -1747,10 +1754,10 @@ mod tests {
 
         let source = render_device_toml(&devices).unwrap();
         let parsed: toml::Value = toml::from_str(&source).unwrap();
-        let targets = parsed["outputs"]["targets"].as_array().unwrap();
-        assert_eq!(targets.len(), 2);
-        assert_eq!(targets[1]["id"].as_str(), Some("desk-speakers"));
-        assert_eq!(targets[1]["device_id"].as_str(), Some("wasapi:stable-id"));
+        let outputs = parsed["outputs"]["devices"].as_array().unwrap();
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[1]["name"].as_str(), Some("desk-speakers"));
+        assert_eq!(outputs[1]["device_id"].as_str(), Some("wasapi:stable-id"));
 
         let inventory: serde_json::Value =
             serde_json::from_str(&render_device_json(&devices)).unwrap();
@@ -1805,14 +1812,14 @@ mod tests {
         ];
         let outputs = outputs_for_devices(&devices);
         let ids: Vec<_> = outputs
-            .targets
+            .devices
             .iter()
-            .map(|target| target.id.as_str())
+            .map(|output| output.name.as_str())
             .collect();
         assert_eq!(
             ids,
             [
-                "system",
+                "this-computer",
                 "speakers-usb-audio",
                 "speakers-usb-audio-2",
                 "device-3"
@@ -1832,9 +1839,10 @@ mod tests {
         assert_eq!(profile.profile_name, "local");
         assert!(profile.permissions.arbitrary_text);
         assert!(!profile.permissions.arbitrary_local_audio);
-        assert_eq!(profile.outputs.targets[1].id, "desk-speakers");
+        assert_eq!(profile.outputs.devices[0].tags, ["default"]);
+        assert_eq!(profile.outputs.devices[1].name, "desk-speakers");
         assert_eq!(
-            profile.outputs.targets[1].device_id.as_deref(),
+            profile.outputs.devices[1].device_id.as_deref(),
             Some("wasapi:stable-id")
         );
         assert!(source.contains("# [[audio_cues]]"));
@@ -1850,8 +1858,7 @@ mod tests {
         for section in [
             "[permissions]",
             "[playback]",
-            "[outputs]",
-            "[[outputs.targets]]",
+            "[[outputs.devices]]",
             "[tts]",
             "[logging]",
         ] {

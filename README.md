@@ -406,7 +406,7 @@ Start from one of these complete examples:
 | --- | --- |
 | `[permissions]` | Allow arbitrary text or arbitrary local audio |
 | `[playback]` | Set gain, queueing, concurrency, and duration limits |
-| `[outputs]` | Name allowed default or fixed output devices |
+| `[[outputs.devices]]` | Name this machine's audio outputs and tag them; agents address a device by `device` (name) or `tag`, and calls with neither go to the tag `default` |
 | `[tts]` | Select the provider, audio policy, provider permissions, and text limit |
 | `[logging]` | Configure diagnostics and optional history |
 | `[[audio_cues]]` | Define approved speech or audio-file actions |
@@ -423,7 +423,7 @@ an external provider is selected by its portable executable name without
 Windows' `.exe`:
 
 ```toml
-schema_version = 1
+schema_version = 2
 
 # Selects the speech provider and universal host-side synthesis policy.
 [tts]

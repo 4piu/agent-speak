@@ -1045,6 +1045,31 @@ impl WorkspaceScope<'_> {
         self.workspace
     }
 
+    /// The device names and tags this workspace's agents may use; both
+    /// empty means all of the user's devices.
+    pub fn allowed_selectors(&self) -> Result<(Vec<String>, Vec<String>)> {
+        let connection = self.store.lock();
+        let mut statement = connection.prepare(
+            "SELECT s.kind, s.value FROM workspace_selectors s
+             JOIN workspaces w ON w.id = s.workspace_id
+             WHERE s.workspace_id = ?1 AND w.user_id = ?2 ORDER BY s.kind, s.value",
+        )?;
+        let rows = statement
+            .query_map(params![self.workspace.0, self.user.0], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (mut names, mut tags) = (Vec::new(), Vec::new());
+        for (kind, value) in rows {
+            if kind == "device" {
+                names.push(value)
+            } else {
+                tags.push(value)
+            }
+        }
+        Ok((names, tags))
+    }
+
     /// Whether agents without a token act as this workspace's guest.
     pub fn guest_agents(&self) -> Result<bool> {
         Ok(self.store.lock().query_row(

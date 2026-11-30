@@ -1,4 +1,4 @@
-schema_version = 1
+schema_version = 2
 profile_name = "text-notifications"
 
 # Controls which arbitrary content MCP clients may play.
@@ -17,16 +17,12 @@ maximum_queue_items = 16
 maximum_mix_streams = 2
 maximum_audio_seconds = 0
 
-# Names the default output and the targets exposed to agents.
-[outputs]
-default_target = "system"
-
-# Defines one agent-visible audio target.
-[[outputs.targets]]
-id = "system"
-description = "Current system default audio device"
+# The audio outputs of this machine. Agents address each by name, or by tag;
+# a call with neither uses the tag "default".
+[[outputs.devices]]
+name = "this-computer"
 kind = "system_default"
-allow = ["audio", "speech"]
+tags = ["default"]
 
 # Selects the speech provider and universal host-side synthesis policy.
 [tts]

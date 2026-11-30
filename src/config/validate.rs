@@ -6,7 +6,7 @@ use std::{
 
 use super::{
     AudioCueKind, MAXIMUM_AUDIO_CUES, MAXIMUM_MIX_STREAMS, MAXIMUM_QUEUE_ITEMS,
-    MAXIMUM_TEXT_CHARACTERS, OutputTargetKind, ProfileConfig, SCHEMA_VERSION, TtsProvider,
+    MAXIMUM_TEXT_CHARACTERS, ProfileConfig, SCHEMA_VERSION, ServerOutputKind, TtsProvider,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,73 +47,57 @@ pub fn resolve_and_validate(
 }
 
 fn validate_outputs(profile: &ProfileConfig, issues: &mut Vec<ValidationIssue>) {
-    if profile.outputs.targets.is_empty() {
-        issues.push(ValidationIssue::new(
-            "outputs.targets",
-            "must contain at least one output target",
-        ));
-    }
-
-    let mut identifiers = HashSet::new();
-    for (index, target) in profile.outputs.targets.iter().enumerate() {
-        let base = format!("outputs.targets[{index}]");
-        if !valid_entry_id(&target.id) {
+    let mut names = HashSet::new();
+    for (index, output) in profile.outputs.devices.iter().enumerate() {
+        let base = format!("outputs.devices[{index}]");
+        if !valid_entry_id(&output.name) {
             issues.push(ValidationIssue::new(
-                format!("{base}.id"),
+                format!("{base}.name"),
                 "must match [a-zA-Z0-9][a-zA-Z0-9._-]{0,63}",
             ));
         }
-        if !identifiers.insert(target.id.as_str()) {
+        if !names.insert(output.name.as_str()) {
             issues.push(ValidationIssue::new(
-                format!("{base}.id"),
-                "must be unique within the output target allowlist",
+                format!("{base}.name"),
+                "must be unique among outputs.devices",
             ));
         }
-        if target.description.chars().count() > 1_000 {
-            issues.push(ValidationIssue::new(
-                format!("{base}.description"),
-                "must contain no more than 1000 Unicode characters",
-            ));
-        }
-
-        let mut categories = HashSet::new();
-        for category in &target.allow {
-            if !categories.insert(*category) {
+        let mut tags = HashSet::new();
+        for (tag_index, tag) in output.tags.iter().enumerate() {
+            if !valid_entry_id(tag) {
                 issues.push(ValidationIssue::new(
-                    format!("{base}.allow"),
-                    "must not contain duplicate categories",
+                    format!("{base}.tags[{tag_index}]"),
+                    "must match [a-zA-Z0-9][a-zA-Z0-9._-]{0,63}",
                 ));
-                break;
+            }
+            if !tags.insert(tag.as_str()) {
+                issues.push(ValidationIssue::new(
+                    format!("{base}.tags[{tag_index}]"),
+                    "must not repeat a tag",
+                ));
             }
         }
 
-        match target.kind {
-            OutputTargetKind::SystemDefault if target.device_id.is_some() => {
+        match output.kind {
+            ServerOutputKind::SystemDefault if output.device_id.is_some() => {
                 issues.push(ValidationIssue::new(
                     format!("{base}.device_id"),
-                    "is not allowed for a system_default target",
+                    "is not allowed for a system_default output",
                 ));
             }
-            OutputTargetKind::Device
-                if target
+            ServerOutputKind::Device
+                if output
                     .device_id
                     .as_deref()
                     .is_none_or(|device_id| device_id.trim().is_empty()) =>
             {
                 issues.push(ValidationIssue::new(
                     format!("{base}.device_id"),
-                    "is required and must not be empty for a device target",
+                    "is required and must not be empty for a device output",
                 ));
             }
             _ => {}
         }
-    }
-
-    if !identifiers.contains(profile.outputs.default_target.as_str()) {
-        issues.push(ValidationIssue::new(
-            "outputs.default_target",
-            "must identify one of outputs.targets",
-        ));
     }
 }
 
@@ -559,8 +543,8 @@ fn is_nonlocal_windows_path(_path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::config::{
-        AudioCueConfig, ConcurrencyMode, LogLevel, LoggingConfig, OutputCategory,
-        OutputTargetConfig, OutputsConfig, PermissionsConfig, PlaybackConfig, TtsConfig,
+        AudioCueConfig, ConcurrencyMode, LogLevel, LoggingConfig, OutputsConfig, PermissionsConfig,
+        PlaybackConfig, ServerOutputConfig, TtsConfig,
     };
 
     fn valid_profile() -> ProfileConfig {
@@ -676,130 +660,86 @@ mod tests {
         assert!(resolve_and_validate(mix, Path::new(".")).is_ok());
     }
 
-    #[test]
-    fn accepts_an_explicit_device_output_target() {
-        let mut profile = valid_profile();
-        profile.outputs = OutputsConfig {
-            default_target: "private-headset".into(),
-            targets: vec![OutputTargetConfig {
-                id: "private-headset".into(),
-                description: "Private headset".into(),
-                kind: OutputTargetKind::Device,
-                device_id: Some("stable-private-endpoint-id".into()),
-                allow: vec![OutputCategory::Audio, OutputCategory::Speech],
-            }],
-        };
-
-        assert!(resolve_and_validate(profile, Path::new(".")).is_ok());
-    }
-
-    #[test]
-    fn output_targets_must_be_nonempty_and_include_the_default() {
-        let mut profile = valid_profile();
-        profile.outputs.targets.clear();
-        let fields = issue_fields(profile);
-        assert!(fields.contains(&"outputs.targets".to_owned()));
-        assert!(fields.contains(&"outputs.default_target".to_owned()));
-
-        let mut missing_default = valid_profile();
-        missing_default.outputs.default_target = "not-allowed".into();
-        assert!(issue_fields(missing_default).contains(&"outputs.default_target".to_owned()));
-    }
-
-    #[test]
-    fn validates_output_target_ids_descriptions_and_allow_categories() {
-        let mut profile = valid_profile();
-        profile.outputs.default_target = "bad id".into();
-        profile.outputs.targets = vec![
-            OutputTargetConfig {
-                id: "bad id".into(),
-                description: "🎧".repeat(1_001),
-                kind: OutputTargetKind::SystemDefault,
-                device_id: None,
-                allow: vec![OutputCategory::Audio, OutputCategory::Audio],
-            },
-            OutputTargetConfig {
-                id: "bad id".into(),
-                description: String::new(),
-                kind: OutputTargetKind::SystemDefault,
-                device_id: None,
-                allow: vec![],
-            },
-        ];
-
-        let fields = issue_fields(profile);
-        for expected in [
-            "outputs.targets[0].id",
-            "outputs.targets[0].description",
-            "outputs.targets[0].allow",
-            "outputs.targets[1].id",
-        ] {
-            assert!(fields.contains(&expected.to_owned()), "missing {expected}");
+    fn output(
+        name: &str,
+        kind: ServerOutputKind,
+        device_id: Option<&str>,
+        tags: &[&str],
+    ) -> ServerOutputConfig {
+        ServerOutputConfig {
+            name: name.into(),
+            kind,
+            device_id: device_id.map(Into::into),
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
         }
     }
 
     #[test]
-    fn output_target_id_uses_the_same_boundaries_as_cue_ids() {
-        let valid_id = format!("a{}", "_".repeat(63));
-        let invalid_id = format!("a{}", "_".repeat(64));
+    fn accepts_named_tagged_outputs_or_none_at_all() {
         let mut profile = valid_profile();
-        profile.outputs.default_target = valid_id.clone();
-        profile.outputs.targets = vec![
-            OutputTargetConfig {
-                id: valid_id,
-                description: String::new(),
-                kind: OutputTargetKind::SystemDefault,
-                device_id: None,
-                allow: vec![OutputCategory::Audio],
-            },
-            OutputTargetConfig {
-                id: invalid_id,
-                description: String::new(),
-                kind: OutputTargetKind::SystemDefault,
-                device_id: None,
-                allow: vec![OutputCategory::Speech],
-            },
+        profile.outputs.devices = vec![
+            output(
+                "this-computer",
+                ServerOutputKind::SystemDefault,
+                None,
+                &["default"],
+            ),
+            output(
+                "desk-speakers",
+                ServerOutputKind::Device,
+                Some("wasapi:stable-id"),
+                &["desk", "default"],
+            ),
         ];
+        assert!(resolve_and_validate(profile, Path::new(".")).is_ok());
 
+        // A server with no speakers of its own serves browser devices only.
+        let mut headless = valid_profile();
+        headless.outputs.devices.clear();
+        assert!(resolve_and_validate(headless, Path::new(".")).is_ok());
+    }
+
+    #[test]
+    fn validates_output_names_and_tags() {
+        let mut profile = valid_profile();
+        let long = format!("a{}", "b".repeat(64));
+        profile.outputs.devices = vec![
+            output(
+                "bad name",
+                ServerOutputKind::SystemDefault,
+                None,
+                &["ok", "bad tag", "ok"],
+            ),
+            output("bad name", ServerOutputKind::SystemDefault, None, &[]),
+            output(&long, ServerOutputKind::SystemDefault, None, &[]),
+        ];
         let fields = issue_fields(profile);
-        assert!(!fields.contains(&"outputs.targets[0].id".to_owned()));
-        assert!(fields.contains(&"outputs.targets[1].id".to_owned()));
+        for field in [
+            "outputs.devices[0].name",
+            "outputs.devices[0].tags[1]",
+            "outputs.devices[0].tags[2]",
+            "outputs.devices[1].name",
+            "outputs.devices[2].name",
+        ] {
+            assert!(fields.contains(&field.to_owned()), "{field} in {fields:?}");
+        }
     }
 
     #[test]
     fn validates_output_kind_and_device_id_consistency() {
         let mut profile = valid_profile();
-        profile.outputs.targets = vec![
-            OutputTargetConfig {
-                id: "system".into(),
-                description: String::new(),
-                kind: OutputTargetKind::SystemDefault,
-                device_id: Some("must-not-be-present".into()),
-                allow: vec![OutputCategory::Audio],
-            },
-            OutputTargetConfig {
-                id: "missing-device-id".into(),
-                description: String::new(),
-                kind: OutputTargetKind::Device,
-                device_id: None,
-                allow: vec![OutputCategory::Audio],
-            },
-            OutputTargetConfig {
-                id: "blank-device-id".into(),
-                description: String::new(),
-                kind: OutputTargetKind::Device,
-                device_id: Some(" \t".into()),
-                allow: vec![OutputCategory::Speech],
-            },
+        profile.outputs.devices = vec![
+            output("a", ServerOutputKind::SystemDefault, Some("x"), &[]),
+            output("b", ServerOutputKind::Device, None, &[]),
+            output("c", ServerOutputKind::Device, Some("  "), &[]),
         ];
-
         let fields = issue_fields(profile);
-        for expected in [
-            "outputs.targets[0].device_id",
-            "outputs.targets[1].device_id",
-            "outputs.targets[2].device_id",
+        for field in [
+            "outputs.devices[0].device_id",
+            "outputs.devices[1].device_id",
+            "outputs.devices[2].device_id",
         ] {
-            assert!(fields.contains(&expected.to_owned()), "missing {expected}");
+            assert!(fields.contains(&field.to_owned()), "{field} in {fields:?}");
         }
     }
 

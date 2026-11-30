@@ -186,8 +186,10 @@ async fn run_transports(
                 "agents without a token: {}",
                 if guests { "accepted" } else { "refused" }
             );
+            let store = std::sync::Arc::new(store);
+            server.devices().attach_store(store.clone());
             Some(agent_speak::http::WebSetup {
-                store: std::sync::Arc::new(store),
+                store,
                 policy: agent_speak::web::WebPolicy {
                     public_names: web.public_names.clone(),
                     trusted_proxies: web.trusted_proxies.clone(),

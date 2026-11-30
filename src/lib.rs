@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod cli;
 pub mod config;
 pub mod control;
+pub mod devices;
 mod history;
 pub mod http;
 #[cfg(target_os = "macos")]

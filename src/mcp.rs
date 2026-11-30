@@ -43,8 +43,9 @@ use uuid::Uuid;
 use crate::{
     config::{
         AudioCueConfig, AudioCueKind, ConcurrencyMode as PolicyConcurrency, EffectiveCapabilities,
-        OutputCategory, OutputTargetKind, ProfileConfig, TtsProvider, ValidatedConfig,
+        ProfileConfig, TtsProvider, ValidatedConfig,
     },
+    devices::{self, DeviceDirectory, Route, Selector},
     history::{HistoryMetadata, HistoryRecorder},
     playback::{
         ConcurrencyMode, OutputTarget, PlaybackError, PlaybackHandle, PlaybackJob, PlaybackState,
@@ -63,7 +64,7 @@ const TOOL_NAMES: [&str; 7] = [
     "play_audio_source",
 ];
 
-const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain, concurrency, and output_target to use the user's configured defaults. enqueue waits behind active playback; interrupt stops every active item, starts the replacement, and retains already queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in the FIFO. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
+const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Address a device with `device` (a name) or `tag`; with neither, playback goes to the user's `default` tag. If nothing is listening there, the call fails with nothing_listening and nothing is queued. enqueue waits behind active playback; interrupt stops every active item, starts the replacement, and retains already queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in the FIFO. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
 
 #[derive(Debug, Error)]
 pub enum ServerStartupError {
@@ -157,6 +158,7 @@ pub struct AgentSpeakServer {
     playback: PlaybackHandle,
     history: Option<HistoryRecorder>,
     utterance_options_schema: Arc<Option<serde_json::Value>>,
+    directory: DeviceDirectory,
     tool_router: ToolRouter<Self>,
 }
 
@@ -287,8 +289,14 @@ impl AgentSpeakServer {
             playback,
             history: None,
             utterance_options_schema: Arc::new(utterance_options_schema),
+            directory: DeviceDirectory::new(&config.profile().outputs),
             tool_router,
         }
+    }
+
+    /// The devices agents address; web mode attaches the store to it.
+    pub fn devices(&self) -> &DeviceDirectory {
+        &self.directory
     }
 
     pub async fn shutdown(&self) -> Result<(), PlaybackError> {
@@ -352,48 +360,40 @@ impl AgentSpeakServer {
         ))
     }
 
-    fn resolve_output_target(
+    /// The device a call goes to, by the agent's `device` or `tag`
+    /// (design.md §5). Returns its name, for history, and its route.
+    async fn resolve_device(
         &self,
-        requested: Option<&str>,
-        category: OutputCategory,
+        device: Option<String>,
+        tag: Option<String>,
     ) -> Result<(String, OutputTarget), ToolFailure> {
-        let target_id = requested.unwrap_or(&self.profile.outputs.default_target);
-        let target = self
-            .profile
-            .outputs
-            .targets
-            .iter()
-            .find(|target| target.id == target_id)
-            .ok_or_else(|| {
-                ToolFailure::new(
-                    "unknown_output_target",
-                    "output target is not present in the startup allowlist",
-                    false,
-                )
-            })?;
-        if !target.allow.contains(&category) {
-            return Err(ToolFailure::new(
-                "output_not_allowed",
-                "output target does not allow this kind of playback",
+        let selector = Selector::from_arguments(device, tag)
+            .map_err(|error| ToolFailure::new("invalid_selector", error.to_string(), false))?;
+        let (devices, allowed) = self.directory.snapshot().await;
+        let found = devices::resolve(&devices, &allowed, &selector).map_err(|error| {
+            // Nothing listening may change any moment; an unknown name won't.
+            let retryable = matches!(error, devices::ResolveError::NothingListening(_));
+            ToolFailure::new(error.code(), error.to_string(), retryable)
+        })?;
+        match found.as_slice() {
+            [one] => match &one.route {
+                Route::Server(target) => Ok((one.name.clone(), target.clone())),
+                // Browser streaming arrives with the device stream engine.
+                Route::Browser(_) => Err(ToolFailure::new(
+                    "nothing_listening",
+                    format!("no {selector} is listening"),
+                    true,
+                )),
+            },
+            several => Err(ToolFailure::new(
+                "several_devices",
+                format!(
+                    "{selector} matches {} listening devices; playing on several at once isn't available yet, so name one device",
+                    several.len()
+                ),
                 false,
-            ));
+            )),
         }
-
-        let output = match target.kind {
-            OutputTargetKind::SystemDefault => OutputTarget::SystemDefault,
-            OutputTargetKind::Device => target
-                .device_id
-                .clone()
-                .map(OutputTarget::DeviceId)
-                .ok_or_else(|| {
-                    ToolFailure::new(
-                        "invalid_output_target",
-                        "configured device output has no endpoint identity",
-                        false,
-                    )
-                })?,
-        };
-        Ok((target.id.clone(), output))
     }
 
     async fn accept_job(
@@ -468,12 +468,15 @@ impl AgentSpeakServer {
 impl AgentSpeakServer {
     #[tool(
         name = "get_audio_capabilities",
-        description = "Call this once before the first audible action in a session. Returns the immutable startup policy, visible tools, output aliases, defaults, and limits without playing audio.",
+        description = "Call this once before the first audible action in a session. Returns the startup policy, visible tools, the devices you may address (names, tags, and whether each is listening now), defaults, and limits without playing audio. Device availability changes; call again rather than relying on an old answer.",
         annotations(title = "Get Audio Capabilities", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<EffectiveCapabilities>()
     )]
     async fn get_audio_capabilities(&self) -> CallToolResult {
-        Self::result(self.capabilities.as_ref())
+        let (devices, allowed) = self.directory.snapshot().await;
+        let mut capabilities = self.capabilities.as_ref().clone();
+        capabilities.devices = devices::summaries(&devices, &allowed);
+        Self::result(&capabilities)
     }
 
     #[tool(
@@ -579,15 +582,11 @@ impl AgentSpeakServer {
                 Ok(options) => options,
                 Err(error) => return error.into_result(),
             };
-        let category = match cue.kind {
-            AudioCueKind::AudioFile => OutputCategory::Audio,
-            AudioCueKind::Speech => OutputCategory::Speech,
+        let (device_name, output_target) = match self.resolve_device(input.device, input.tag).await
+        {
+            Ok(target) => target,
+            Err(error) => return error.into_result(),
         };
-        let (output_target_id, output_target) =
-            match self.resolve_output_target(input.output_target.as_deref(), category) {
-                Ok(target) => target,
-                Err(error) => return error.into_result(),
-            };
         let playback_id = Uuid::new_v4();
         let history_metadata = HistoryMetadata {
             tool: "play_audio_cue",
@@ -598,7 +597,7 @@ impl AgentSpeakServer {
             cue_id: Some(cue.id.clone()),
             gain,
             concurrency: concurrency_name(concurrency),
-            output_target: output_target_id,
+            device: device_name.clone(),
             spoken_text: None,
         };
         let job = match self.job_for_audio_cue(playback_id, cue, gain, output_target) {
@@ -649,8 +648,7 @@ impl AgentSpeakServer {
             Ok(options) => options,
             Err(error) => return error.into_result(),
         };
-        let (output_target_id, output_target) = match self
-            .resolve_output_target(input.output_target.as_deref(), OutputCategory::Speech)
+        let (device_name, output_target) = match self.resolve_device(input.device, input.tag).await
         {
             Ok(target) => target,
             Err(error) => return error.into_result(),
@@ -677,7 +675,7 @@ impl AgentSpeakServer {
             cue_id: None,
             gain,
             concurrency: concurrency_name(concurrency),
-            output_target: output_target_id,
+            device: device_name.clone(),
             spoken_text,
         };
         let job = PlaybackJob::speech_with_options_to(
@@ -720,8 +718,7 @@ impl AgentSpeakServer {
             Ok(options) => options,
             Err(error) => return error.into_result(),
         };
-        let (output_target_id, output_target) = match self
-            .resolve_output_target(input.output_target.as_deref(), OutputCategory::Audio)
+        let (device_name, output_target) = match self.resolve_device(input.device, input.tag).await
         {
             Ok(target) => target,
             Err(error) => return error.into_result(),
@@ -736,7 +733,7 @@ impl AgentSpeakServer {
             cue_id: None,
             gain,
             concurrency: concurrency_name(concurrency),
-            output_target: output_target_id,
+            device: device_name.clone(),
             spoken_text: None,
         };
         let job = PlaybackJob::audio_to(Uuid::new_v4(), prepared, gain as f32, output_target);
@@ -818,9 +815,13 @@ struct PlayAudioCueInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "Omit for the configured default; otherwise use a startup-approved output alias from get_audio_capabilities"
+        description = "One device by the name listed in get_audio_capabilities. Give this or `tag`, not both; give neither for the user's `default` tag"
     )]
-    output_target: Option<String>,
+    device: Option<String>,
+    #[schemars(
+        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device`, not both"
+    )]
+    tag: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -843,9 +844,13 @@ struct SpeakTextInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "Omit for the configured default; otherwise use a startup-approved output alias from get_audio_capabilities"
+        description = "One device by the name listed in get_audio_capabilities. Give this or `tag`, not both; give neither for the user's `default` tag"
     )]
-    output_target: Option<String>,
+    device: Option<String>,
+    #[schemars(
+        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device`, not both"
+    )]
+    tag: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -862,9 +867,13 @@ struct PlaySourceInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "Omit for the configured default; otherwise use a startup-approved output alias from get_audio_capabilities"
+        description = "One device by the name listed in get_audio_capabilities. Give this or `tag`, not both; give neither for the user's `default` tag"
     )]
-    output_target: Option<String>,
+    device: Option<String>,
+    #[schemars(
+        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device`, not both"
+    )]
+    tag: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1176,14 +1185,10 @@ mod tests {
     use rmcp::{ClientHandler, ServiceExt, model::CallToolRequestParams};
     use std::fs;
 
-    const SYSTEM_OUTPUTS: &str = r#"[outputs]
-default_target = "system"
-
-[[outputs.targets]]
-id = "system"
-description = "Current system default audio device"
+    const SYSTEM_OUTPUTS: &str = r#"[[outputs.devices]]
+name = "system"
 kind = "system_default"
-allow = ["audio", "speech"]
+tags = ["default"]
 "#;
 
     struct NoopBackend;
@@ -1290,7 +1295,7 @@ default_gain = 0.4
         };
         format!(
             r#"
-schema_version = 1
+schema_version = 2
 profile_name = "contract-test"
 
 [permissions]
@@ -1420,58 +1425,68 @@ history_include_spoken_text = false
         );
     }
 
-    #[test]
-    fn resolves_only_allowed_output_aliases_without_exposing_device_ids() {
+    #[tokio::test]
+    async fn devices_resolve_by_name_or_tag_without_exposing_hardware_ids() {
         let directory = tempfile::tempdir().unwrap();
         let source = profile_source(true, false, false).replace(
             SYSTEM_OUTPUTS,
-            r#"[outputs]
-default_target = "system"
-
-[[outputs.targets]]
-id = "system"
-description = "Current default"
+            r#"[[outputs.devices]]
+name = "speakers"
 kind = "system_default"
-allow = ["audio", "speech"]
+tags = ["default", "office"]
 
-[[outputs.targets]]
-id = "desk"
-description = "Desk speakers"
+[[outputs.devices]]
+name = "desk"
 kind = "device"
 device_id = "wasapi:private-endpoint-id"
-allow = ["audio"]
+tags = ["office"]
 "#,
         );
         let server = profile_server(&source, directory.path());
 
         assert_eq!(
-            server
-                .resolve_output_target(None, OutputCategory::Speech)
-                .unwrap(),
-            ("system".to_owned(), OutputTarget::SystemDefault)
+            server.resolve_device(None, None).await.unwrap(),
+            ("speakers".to_owned(), OutputTarget::SystemDefault)
         );
         assert_eq!(
             server
-                .resolve_output_target(Some("desk"), OutputCategory::Audio)
+                .resolve_device(Some("desk".into()), None)
+                .await
                 .unwrap(),
             (
                 "desk".to_owned(),
                 OutputTarget::DeviceId("wasapi:private-endpoint-id".to_owned())
             )
         );
+        let code = |result: Result<(String, OutputTarget), ToolFailure>| result.unwrap_err().code;
         assert_eq!(
-            server
-                .resolve_output_target(Some("desk"), OutputCategory::Speech)
-                .unwrap_err()
-                .code,
-            "output_not_allowed"
+            code(server.resolve_device(Some("garage".into()), None).await),
+            "unknown_device"
         );
         assert_eq!(
-            server
-                .resolve_output_target(Some("not-approved"), OutputCategory::Audio)
-                .unwrap_err()
-                .code,
-            "unknown_output_target"
+            code(server.resolve_device(None, Some("kitchen".into())).await),
+            "nothing_listening"
+        );
+        assert_eq!(
+            code(
+                server
+                    .resolve_device(Some("desk".into()), Some("office".into()))
+                    .await
+            ),
+            "invalid_selector"
+        );
+        // Fan-out to several devices comes with per-device queues.
+        assert_eq!(
+            code(server.resolve_device(None, Some("office".into())).await),
+            "several_devices"
+        );
+
+        let listed = server.get_audio_capabilities().await;
+        let json = serde_json::to_string(&listed.structured_content).unwrap();
+        assert!(json.contains("\"name\":\"desk\""));
+        assert!(
+            !json.contains("wasapi"),
+            "hardware IDs never reach the model"
         );
     }
 
@@ -1492,7 +1507,8 @@ allow = ["audio"]
                     path: path.clone(),
                     gain: None,
                     concurrency: None,
-                    output_target: None,
+                    device: None,
+                    tag: None,
                 }))
                 .await;
             assert_eq!(accepted.is_error, Some(false));
@@ -1504,7 +1520,8 @@ allow = ["audio"]
                 path: config_directory.path().join("missing.wav"),
                 gain: None,
                 concurrency: None,
-                output_target: None,
+                device: None,
+                tag: None,
             }))
             .await;
         assert_eq!(missing.is_error, Some(true));
@@ -1524,7 +1541,8 @@ allow = ["audio"]
                 utterance_options: None,
                 gain: None,
                 concurrency: None,
-                output_target: None,
+                device: None,
+                tag: None,
             }))
             .await;
         let playback_id = accepted.structured_content.unwrap()["playback_id"]
@@ -1591,7 +1609,8 @@ allow = ["audio"]
                 utterance_options: None,
                 gain: None,
                 concurrency: None,
-                output_target: None,
+                device: None,
+                tag: None,
             }))
             .await;
         let playback_id = accepted.structured_content.unwrap()["playback_id"]
@@ -1659,7 +1678,8 @@ allow = ["audio"]
                 utterance_options: None,
                 gain: None,
                 concurrency: None,
-                output_target: None,
+                device: None,
+                tag: None,
             }))
             .await;
         let playback_id = accepted.structured_content.unwrap()["playback_id"]
@@ -1700,7 +1720,8 @@ allow = ["audio"]
                 utterance_options: None,
                 gain: None,
                 concurrency: None,
-                output_target: None,
+                device: None,
+                tag: None,
             }))
             .await;
         let playback_id = accepted.structured_content.unwrap()["playback_id"]
@@ -1750,7 +1771,8 @@ allow = ["audio"]
                 cue_id: "mutable".into(),
                 gain: None,
                 concurrency: None,
-                output_target: None,
+                device: None,
+                tag: None,
             }))
             .await;
         assert_eq!(rejected.is_error, Some(true));
@@ -1765,7 +1787,8 @@ allow = ["audio"]
                 cue_id: "mutable".into(),
                 gain: None,
                 concurrency: None,
-                output_target: None,
+                device: None,
+                tag: None,
             }))
             .await;
         assert_eq!(accepted.is_error, Some(false));
@@ -1793,7 +1816,8 @@ allow = ["audio"]
                 utterance_options: None,
                 gain: None,
                 concurrency: None,
-                output_target: None,
+                device: None,
+                tag: None,
             }))
             .await;
         assert_eq!(result.is_error, Some(false));
@@ -1989,7 +2013,13 @@ allow = ["audio"]
         assert_eq!(speak_annotations.destructive_hint, Some(false));
         assert_eq!(speak_annotations.idempotent_hint, Some(false));
         assert_eq!(speak_annotations.open_world_hint, Some(true));
-        assert!(speak_schema.input_schema["properties"]["output_target"].is_object());
+        assert!(speak_schema.input_schema["properties"]["device"].is_object());
+        assert!(speak_schema.input_schema["properties"]["tag"].is_object());
+        assert!(
+            speak_schema.input_schema["properties"]
+                .get("output_target")
+                .is_none()
+        );
         assert!(
             speak_schema.input_schema["properties"]["concurrency"]["description"]
                 .as_str()
@@ -2018,7 +2048,7 @@ allow = ["audio"]
 
         let arguments = json!({
             "text": "This request must be rejected before playback.",
-            "output_target": "not-approved"
+            "device": "not-approved"
         })
         .as_object()
         .unwrap()
@@ -2030,7 +2060,7 @@ allow = ["audio"]
         assert_eq!(rejected.is_error, Some(true));
         assert_eq!(
             rejected.structured_content.unwrap()["error"]["code"],
-            "unknown_output_target"
+            "unknown_device"
         );
 
         let accepted = client

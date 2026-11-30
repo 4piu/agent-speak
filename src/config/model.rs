@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 use crate::playback::PLAYBACK_STATUS_RETENTION_ITEMS;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const MAXIMUM_AUDIO_CUES: usize = 256;
 pub const MAXIMUM_QUEUE_ITEMS: usize = 1_024;
 pub const DEFAULT_MAXIMUM_MIX_STREAMS: usize = 2;
@@ -28,51 +28,52 @@ pub struct ProfileConfig {
     pub audio_cues: Vec<AudioCueConfig>,
 }
 
+/// The audio outputs of the machine Agent Speak runs on, each a device that
+/// agents address by name or tag (design.md §5, §5.1). Browser devices come
+/// from the web UI, not the profile.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputsConfig {
-    pub default_target: String,
-    pub targets: Vec<OutputTargetConfig>,
+    /// May be empty, for a server with no speakers of its own.
+    pub devices: Vec<ServerOutputConfig>,
 }
 
 impl Default for OutputsConfig {
     fn default() -> Self {
         Self {
-            default_target: "system".to_owned(),
-            targets: vec![OutputTargetConfig {
-                id: "system".to_owned(),
-                description: "Current system default audio device".to_owned(),
-                kind: OutputTargetKind::SystemDefault,
+            devices: vec![ServerOutputConfig {
+                name: DEFAULT_SERVER_OUTPUT.to_owned(),
+                kind: ServerOutputKind::SystemDefault,
                 device_id: None,
-                allow: vec![OutputCategory::Audio, OutputCategory::Speech],
+                tags: vec![DEFAULT_TAG.to_owned()],
             }],
         }
     }
 }
 
+/// The tag used when an agent names no device or tag.
+pub const DEFAULT_TAG: &str = "default";
+/// The name of the built-in profile's only output.
+pub const DEFAULT_SERVER_OUTPUT: &str = "this-computer";
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct OutputTargetConfig {
-    pub id: String,
-    pub description: String,
-    pub kind: OutputTargetKind,
-    #[serde(default)]
+pub struct ServerOutputConfig {
+    pub name: String,
+    pub kind: ServerOutputKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
-    pub allow: Vec<OutputCategory>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum OutputTargetKind {
+pub enum ServerOutputKind {
+    /// Whatever the operating system's default output is at play time.
     SystemDefault,
+    /// One specific output, by its platform identity.
     Device,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum OutputCategory {
-    Audio,
-    Speech,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -326,25 +327,21 @@ pub struct EffectiveCapabilities {
     pub permissions: EffectivePermissions,
     pub audio_cues_available: bool,
     pub audio: AudioCapabilities,
-    pub outputs: OutputCapabilities,
+    /// The devices the caller may address, with whether each is listening.
+    pub devices: Vec<DeviceSummary>,
     pub playback: PlaybackCapabilities,
     pub tts: TtsCapabilities,
     pub history_enabled: bool,
 }
 
+/// A device as agents see it: the user's chosen name and tags, never a
+/// hardware identity or an address.
 #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct OutputCapabilities {
-    pub default_target: String,
-    pub targets: Vec<OutputTargetSummary>,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct OutputTargetSummary {
-    pub id: String,
-    pub description: String,
-    pub allow: Vec<OutputCategory>,
+pub struct DeviceSummary {
+    pub name: String,
+    pub tags: Vec<String>,
+    pub listening: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -428,19 +425,18 @@ impl ProfileConfig {
                     .map(str::to_owned)
                     .collect(),
             },
-            outputs: OutputCapabilities {
-                default_target: self.outputs.default_target.clone(),
-                targets: self
-                    .outputs
-                    .targets
-                    .iter()
-                    .map(|target| OutputTargetSummary {
-                        id: target.id.clone(),
-                        description: target.description.clone(),
-                        allow: target.allow.clone(),
-                    })
-                    .collect(),
-            },
+            // Server outputs are always ready; the MCP server replaces this
+            // with the live list, browser devices included.
+            devices: self
+                .outputs
+                .devices
+                .iter()
+                .map(|output| DeviceSummary {
+                    name: output.name.clone(),
+                    tags: output.tags.clone(),
+                    listening: true,
+                })
+                .collect(),
             playback: PlaybackCapabilities {
                 minimum_gain: self.playback.minimum_gain,
                 maximum_gain: self.playback.maximum_gain,

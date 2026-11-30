@@ -386,7 +386,7 @@ mod tests {
     use super::*;
 
     const VALID: &str = r#"
-schema_version = 1
+schema_version = 2
 profile_name = "default"
 
 [permissions]
@@ -403,14 +403,10 @@ maximum_queue_items = 16
 maximum_mix_streams = 2
 maximum_audio_seconds = 0
 
-[outputs]
-default_target = "system"
-
-[[outputs.targets]]
-id = "system"
-description = "Current system default audio device"
+[[outputs.devices]]
+name = "system"
 kind = "system_default"
-allow = ["audio", "speech"]
+tags = ["default"]
 
 [tts]
 enabled = true
@@ -426,14 +422,10 @@ history_enabled = false
 history_include_spoken_text = false
 "#;
 
-    const DEFAULT_OUTPUTS: &str = r#"[outputs]
-default_target = "system"
-
-[[outputs.targets]]
-id = "system"
-description = "Current system default audio device"
+    const DEFAULT_OUTPUTS: &str = r#"[[outputs.devices]]
+name = "system"
 kind = "system_default"
-allow = ["audio", "speech"]
+tags = ["default"]
 "#;
 
     #[test]
@@ -623,9 +615,9 @@ speed = 1.1"#,
         assert_eq!(profile.playback.maximum_queue_items, 16);
         assert_eq!(profile.playback.maximum_mix_streams, 2);
         assert_eq!(profile.playback.maximum_audio_seconds, 0);
-        assert_eq!(profile.outputs.default_target, "system");
-        assert_eq!(profile.outputs.targets.len(), 1);
-        assert_eq!(profile.outputs.targets[0].id, "system");
+        assert_eq!(profile.outputs.devices.len(), 1);
+        assert_eq!(profile.outputs.devices[0].name, "this-computer");
+        assert_eq!(profile.outputs.devices[0].tags, ["default"]);
         assert_eq!(profile.tts.maximum_characters, 300);
         #[cfg(target_os = "linux")]
         assert!(matches!(
@@ -664,14 +656,11 @@ speed = 1.1"#,
                 "audio": {
                     "formats": ["wav", "mp3", "flac", "ogg_vorbis"]
                 },
-                "outputs": {
-                    "default_target": "system",
-                    "targets": [{
-                        "id": "system",
-                        "description": "Current system default audio device",
-                        "allow": ["audio", "speech"]
-                    }]
-                },
+                "devices": [{
+                    "name": "this-computer",
+                    "tags": ["default"],
+                    "listening": true
+                }],
                 "playback": {
                     "minimum_gain": 0.0,
                     "maximum_gain": 0.7,
@@ -745,15 +734,11 @@ speed = 1.1"#,
     fn capabilities_and_audio_cue_summaries_are_sanitized() {
         let source = VALID.replace(
             DEFAULT_OUTPUTS,
-            r#"[outputs]
-default_target = "private-headset"
-
-[[outputs.targets]]
-id = "private-headset"
-description = "Private headset"
+            r#"[[outputs.devices]]
+name = "private-headset"
 kind = "device"
 device_id = "secret-stable-device-id"
-allow = ["speech"]
+tags = ["default"]
 "#,
         );
         let profile_source = format!(
@@ -778,15 +763,12 @@ allow = ["speech"]
         }
 
         assert_eq!(
-            serde_json::to_value(&config.capabilities().outputs).unwrap(),
-            serde_json::json!({
-                "default_target": "private-headset",
-                "targets": [{
-                    "id": "private-headset",
-                    "description": "Private headset",
-                    "allow": ["speech"]
-                }]
-            })
+            serde_json::to_value(&config.capabilities().devices).unwrap(),
+            serde_json::json!([{
+                "name": "private-headset",
+                "tags": ["default"],
+                "listening": true
+            }])
         );
 
         let summaries = config.profile().audio_cue_summaries();
@@ -797,17 +779,13 @@ allow = ["speech"]
     }
 
     #[test]
-    fn parser_rejects_unknown_output_kinds_and_categories() {
+    fn parser_rejects_unknown_output_kinds_and_retired_fields() {
         let unknown_kind = VALID.replace(
             DEFAULT_OUTPUTS,
-            r#"[outputs]
-default_target = "system"
-
-[[outputs.targets]]
-id = "system"
-description = "System"
+            r#"[[outputs.devices]]
+name = "system"
 kind = "automatic"
-allow = ["audio"]
+tags = ["default"]
 "#,
         );
         assert!(matches!(
@@ -815,16 +793,14 @@ allow = ["audio"]
             Err(ConfigError::Parse(_))
         ));
 
+        // Schema 1's descriptions and categories are gone, not ignored.
         let unknown_category = VALID.replace(
             DEFAULT_OUTPUTS,
-            r#"[outputs]
-default_target = "system"
-
-[[outputs.targets]]
-id = "system"
-description = "System"
+            r#"[[outputs.devices]]
+name = "system"
 kind = "system_default"
-allow = ["music"]
+description = "Speakers"
+allow = ["audio"]
 "#,
         );
         assert!(matches!(
@@ -1040,7 +1016,7 @@ arbitrary_local_audio = true
         let profile = config.profile();
         assert_eq!(profile.profile_name, "default");
         assert_eq!(profile.playback.default_gain, 0.4);
-        assert_eq!(profile.outputs.default_target, "system");
+        assert_eq!(profile.outputs.devices[0].name, "this-computer");
         assert!(!profile.permissions.arbitrary_text);
         assert!(profile.permissions.arbitrary_local_audio);
         let provider = profile.tts.utterpipe().unwrap();
