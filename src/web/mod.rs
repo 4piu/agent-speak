@@ -3,10 +3,10 @@
 //! Every request passes, in order:
 //! 1. **client resolution:** the peer address, or the forwarded client when the
 //!    peer is a trusted proxy (loopback, or `--trusted-proxy`);
-//! 2. **the `Host` rule:** `localhost`, any IP literal, or a `--public-name`;
-//!    anything else gets 421. DNS rebinding always arrives with a domain name,
-//!    so IP literals are safe to accept, and wildcard binds need no list of
-//!    interface addresses;
+//! 2. **a well-formed `Host`**, any name (user, 2026-11-30): a server listening
+//!    beyond loopback with no password set is a deliberate choice, so names
+//!    aren't restricted. DNS rebinding is not blocked by name;
+//!    `--public-name` only widens the `Origin` rule (step 3);
 //! 3. **the `Origin` rule** for state-changing requests and `/mcp`;
 //! 4. **security headers** on every response, and no CORS.
 
@@ -114,17 +114,9 @@ impl WebPolicy {
         Client { address, https }
     }
 
-    /// The `Host` rule: `localhost`, an IP literal, or a public name.
-    pub fn host_allowed(&self, host: &str) -> bool {
-        let Some(authority) = split_authority(host) else {
-            return false;
-        };
-        authority.host == "localhost"
-            || authority.host.parse::<IpAddr>().is_ok()
-            || self.public_names.iter().any(|name| {
-                name.host == authority.host
-                    && name.port.is_none_or(|port| Some(port) == authority.port)
-            })
+    /// Any well-formed `Host` is accepted; there is no list of names.
+    pub fn host_well_formed(host: &str) -> bool {
+        split_authority(host).is_some()
     }
 
     /// The `Origin` rule: the request's own origin, or a public name. `null`
@@ -189,12 +181,9 @@ async fn guard(State(state): State<GuardState>, mut request: Request, next: Next
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    if !state.policy.host_allowed(&host) {
-        tracing::info!(%host, path = request.uri().path(), "refused: unknown host name");
-        return refuse(
-            StatusCode::MISDIRECTED_REQUEST,
-            "unknown host name; add it with --public-name\n",
-        );
+    if !WebPolicy::host_well_formed(&host) {
+        tracing::info!(%host, path = request.uri().path(), "refused: malformed Host");
+        return refuse(StatusCode::BAD_REQUEST, "malformed Host header\n");
     }
     let is_mcp = request.uri().path() == "/mcp" || request.uri().path().starts_with("/mcp/");
     let changes_state = !matches!(*request.method(), Method::GET | Method::HEAD);
@@ -500,26 +489,19 @@ mod tests {
     }
 
     #[test]
-    fn host_rule_accepts_ip_literals_localhost_and_public_names_only() {
-        let policy = policy(&[], &["speak.example.net", "https://alt.example.net:8443"]);
+    fn any_well_formed_host_is_accepted() {
         for good in [
             "127.0.0.1:8787",
-            "192.168.1.20",
             "[::1]:8787",
             "localhost:8787",
-            "Speak.Example.net",
-            "alt.example.net:8443",
+            "WS-Workstation:8787",
+            "ws-workstation.local",
+            "speak.example.net",
         ] {
-            assert!(policy.host_allowed(good), "{good}");
+            assert!(WebPolicy::host_well_formed(good), "{good}");
         }
-        for bad in [
-            "evil.example",
-            "speak.example.net.evil.example",
-            "alt.example.net:9000",
-            "",
-            "a b",
-        ] {
-            assert!(!policy.host_allowed(bad), "{bad}");
+        for bad in ["", "a b"] {
+            assert!(!WebPolicy::host_well_formed(bad), "{bad}");
         }
     }
 

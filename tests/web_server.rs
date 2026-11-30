@@ -174,10 +174,17 @@ fn web_mode_guards_every_request_and_serves_mcp_to_agent_tokens() {
     assert!(head.contains("frame-ancestors 'none'"));
     assert!(!head.contains("access-control-allow-origin"));
 
-    // The Host rule.
+    // Any host name reaches the server (no Host allow-list).
     assert_eq!(
-        request(port, "GET", "/login", &[("Host", "evil.example")], "").0,
-        421
+        request(
+            port,
+            "GET",
+            "/login",
+            &[("Host", "ws-workstation.local:8787")],
+            ""
+        )
+        .0,
+        200
     );
     assert_eq!(
         request(port, "GET", "/login", &[("Host", "localhost:1")], "").0,

@@ -461,8 +461,9 @@ pub struct ServeArgs {
     #[arg(long, value_name = "DIR", requires = "web")]
     pub data_dir: Option<PathBuf>,
 
-    /// A name browsers use to reach the server, such as
-    /// `https://speak.example.net`. Repeatable.
+    /// An extra origin pages may post from, such as
+    /// `https://speak.example.net` behind a proxy that rewrites the Host
+    /// header. Not needed to reach the server by name. Repeatable.
     #[arg(long = "public-name", value_name = "NAME", requires = "web")]
     pub public_names: Vec<PublicName>,
 
