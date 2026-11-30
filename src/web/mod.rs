@@ -190,6 +190,7 @@ async fn guard(State(state): State<GuardState>, mut request: Request, next: Next
         .unwrap_or("")
         .to_owned();
     if !state.policy.host_allowed(&host) {
+        tracing::info!(%host, path = request.uri().path(), "refused: unknown host name");
         return refuse(
             StatusCode::MISDIRECTED_REQUEST,
             "unknown host name; add it with --public-name\n",
@@ -198,6 +199,7 @@ async fn guard(State(state): State<GuardState>, mut request: Request, next: Next
     let is_mcp = request.uri().path() == "/mcp" || request.uri().path().starts_with("/mcp/");
     let changes_state = !matches!(*request.method(), Method::GET | Method::HEAD);
     if request.method() == Method::OPTIONS {
+        tracing::info!(path = request.uri().path(), "refused: CORS preflight");
         // No CORS: preflights never succeed.
         return refuse(
             StatusCode::FORBIDDEN,
@@ -214,12 +216,23 @@ async fn guard(State(state): State<GuardState>, mut request: Request, next: Next
             .get("sec-fetch-site")
             .and_then(|value| value.to_str().ok());
         let allowed = match (origin, fetch_site) {
+            // An opaque origin says nothing; judge by where the browser
+            // says the request came from.
+            (Some("null"), Some(site)) => matches!(site, "same-origin" | "none"),
             (Some(origin), _) => state.policy.origin_allowed(origin, &host, client),
             (None, Some(site)) => matches!(site, "same-origin" | "none"),
             // Agents and scripts send neither; `/mcp` still needs a bearer token.
             (None, None) => is_mcp,
         };
         if !allowed {
+            tracing::info!(
+                method = %request.method(),
+                path = request.uri().path(),
+                origin = origin.unwrap_or("-"),
+                fetch_site = fetch_site.unwrap_or("-"),
+                %host,
+                "refused: origin not allowed"
+            );
             return refuse(
                 StatusCode::FORBIDDEN,
                 "cross-origin requests are not allowed\n",
@@ -244,7 +257,9 @@ fn secure_headers(headers: &mut HeaderMap) {
         CONTENT_SECURITY_POLICY,
     );
     set(headers, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    set(headers, header::REFERRER_POLICY, "no-referrer");
+    // `no-referrer` would make Safari send `Origin: null` on same-origin
+    // form posts. Setup codes travel in the fragment, never a referrer.
+    set(headers, header::REFERRER_POLICY, "same-origin");
     set(headers, header::X_FRAME_OPTIONS, "DENY");
     set(headers, header::CACHE_CONTROL, "no-store");
     headers

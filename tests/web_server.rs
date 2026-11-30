@@ -552,6 +552,16 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     let mut elsewhere = sdp(&phone);
     elsewhere[1].1 = "http://elsewhere.example".into();
     assert_eq!(post("/listen/offer", &elsewhere, BROWSER_OFFER).0, 403);
+    // Safari sends `Origin: null` under some referrer policies; then the
+    // browser's own Sec-Fetch-Site decides.
+    let mut opaque = sdp(&phone);
+    opaque[1].1 = "null".into();
+    opaque.push(("Sec-Fetch-Site", "same-origin".into()));
+    assert_eq!(post("/listen/offer", &opaque, BROWSER_OFFER).0, 201);
+    opaque[3].1 = "cross-site".into();
+    assert_eq!(post("/listen/offer", &opaque, BROWSER_OFFER).0, 403);
+    opaque.pop();
+    assert_eq!(post("/listen/offer", &opaque, BROWSER_OFFER).0, 403);
     let video = BROWSER_OFFER.replace("m=audio", "m=video");
     assert_eq!(post("/listen/offer", &sdp(&phone), &video).0, 400);
     let huge = format!("{BROWSER_OFFER}{}", "a=x\r\n".repeat(14_000));
@@ -568,7 +578,10 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         .and_then(|rest| rest.split('<').next())
         .unwrap()
         .to_owned();
-    assert!(page.contains(&format!("<code>http://127.0.0.1:{port}/listen</code>")), "{page}");
+    assert!(
+        page.contains(&format!("<code>http://127.0.0.1:{port}/listen</code>")),
+        "{page}"
+    );
     let stranger = |body: &str| {
         let headers = [
             ("Origin", origin.to_owned()),
