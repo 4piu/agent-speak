@@ -18,7 +18,7 @@ use std::{
 
 use crate::{
     config::{DEFAULT_TAG, DeviceSummary, OutputsConfig, ServerOutputConfig, ServerOutputKind},
-    playback::OutputTarget,
+    playback::{OutputTarget, stream::DeviceStreams},
     store::{DEFAULT_WORKSPACE, DeviceKind, Store, UserId, WorkspaceId},
 };
 
@@ -194,13 +194,15 @@ pub fn resolve<'a>(
 pub struct DeviceDirectory {
     server: Arc<[Device]>,
     store: Arc<OnceLock<Arc<Store>>>,
+    streams: DeviceStreams,
 }
 
 impl DeviceDirectory {
-    pub fn new(outputs: &OutputsConfig) -> Self {
+    pub fn new(outputs: &OutputsConfig, streams: DeviceStreams) -> Self {
         Self {
             server: outputs.devices.iter().map(Device::server_output).collect(),
             store: Arc::default(),
+            streams,
         }
     }
 
@@ -241,8 +243,8 @@ impl DeviceDirectory {
                         .map(|device| Device {
                             name: device.name,
                             tags: device.tags,
-                            // Browsers listen once the device stream engine exists.
-                            listening: false,
+                            // Listening: a connection is subscribed to its stream.
+                            listening: self.streams.is_listening(device.id),
                             route: Route::Browser(device.id),
                         }),
                 );
@@ -397,7 +399,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_directory_follows_browser_devices_and_workspace_limits() {
-        let directory = DeviceDirectory::new(&OutputsConfig::default());
+        let streams = DeviceStreams::default();
+        let directory = DeviceDirectory::new(&OutputsConfig::default(), streams.clone());
         let (devices, _) = directory.snapshot(None).await;
         assert_eq!(devices.len(), 1, "stdio: the profile's outputs only");
 
@@ -417,7 +420,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["this-computer", "phone"]
         );
-        assert!(!shown[1].listening, "not streaming yet");
+        assert!(!shown[1].listening, "no connection yet");
+        // A connection subscribing makes it listen; dropping it stops that.
+        let connection = streams.subscribe(phone.id).unwrap();
+        let (live, live_allowed) = directory.snapshot(None).await;
+        assert_eq!(
+            names(resolve(
+                &live,
+                &live_allowed,
+                &Selector::Tag("pocket".into())
+            )),
+            ["phone"]
+        );
+        drop(connection);
         assert_eq!(
             resolve(&devices, &allowed, &Selector::Device("phone".into())),
             Err(ResolveError::NothingListening(Selector::Device(

@@ -21,10 +21,10 @@ use rodio::cpal::{
     self,
     traits::{DeviceTrait, HostTrait},
 };
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source, mixer::Mixer};
 use uuid::Uuid;
 
-use super::{CompletionNotifier, PlaybackError};
+use super::{CompletionNotifier, PlaybackError, stream::DeviceStreams};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioFormat {
@@ -51,6 +51,8 @@ pub enum OutputTarget {
     SystemDefault,
     /// Open exactly this CPAL output device, without falling back to another.
     DeviceId(String),
+    /// A browser device's stream, by its store ID (see `stream`).
+    Browser(i64),
 }
 
 /// Read-only metadata for an available CPAL output device.
@@ -283,6 +285,9 @@ pub trait AudioAdapter: 'static {
             OutputTarget::DeviceId(device_id) => Err(PlaybackError::OutputUnavailable(format!(
                 "audio adapter does not support output device `{device_id}`"
             ))),
+            OutputTarget::Browser(_) => Err(PlaybackError::OutputUnavailable(
+                "audio adapter does not support browser devices".into(),
+            )),
         }
     }
 
@@ -370,7 +375,10 @@ impl StreamState {
 }
 
 struct OpenedOutput {
-    sink: MixerDeviceSink,
+    mixer: Mixer,
+    /// The sound card stream, for a server output; `None` for a browser
+    /// device, whose stream engine pulls from the mixer itself.
+    _sink: Option<MixerDeviceSink>,
     state: Arc<StreamState>,
 }
 
@@ -417,17 +425,34 @@ trait AudioEngine: 'static {
 struct RodioEngine {
     outputs: HashMap<String, OpenedOutput>,
     active: HashMap<Uuid, ActivePlayer>,
+    streams: DeviceStreams,
 }
 
 impl RodioEngine {
-    fn new() -> Self {
+    fn new(streams: DeviceStreams) -> Self {
         Self {
             outputs: HashMap::new(),
             active: HashMap::new(),
+            streams,
         }
     }
 
     fn ensure_output(&mut self, target: &OutputTarget) -> Result<String, PlaybackError> {
+        if let OutputTarget::Browser(device) = target {
+            let output_id = format!("browser:{device}");
+            if !self.outputs.contains_key(&output_id) {
+                let mixer = self.streams.mixer(*device)?;
+                self.outputs.insert(
+                    output_id.clone(),
+                    OpenedOutput {
+                        mixer,
+                        _sink: None,
+                        state: Arc::new(StreamState::default()),
+                    },
+                );
+            }
+            return Ok(output_id);
+        }
         let (device, device_id) = resolve_output_device(target)?;
         let can_reuse = self
             .outputs
@@ -469,8 +494,14 @@ impl RodioEngine {
                 "selected output device `{device_id}` failed while opening"
             )));
         }
-        self.outputs
-            .insert(device_id.clone(), OpenedOutput { sink, state });
+        self.outputs.insert(
+            device_id.clone(),
+            OpenedOutput {
+                mixer: sink.mixer().clone(),
+                _sink: Some(sink),
+                state,
+            },
+        );
         Ok(device_id)
     }
 
@@ -491,7 +522,7 @@ impl RodioEngine {
         let output = self.outputs.get(&device_id).ok_or_else(|| {
             PlaybackError::Backend("audio output initialization returned no sink".into())
         })?;
-        let player = Arc::new(Player::connect_new(output.sink.mixer()));
+        let player = Arc::new(Player::connect_new(&output.mixer));
         player.pause();
         player.set_volume(gain);
         let (source, runtime_limit) = source.into_parts();
@@ -577,7 +608,7 @@ impl RodioEngine {
         let output = self.outputs.get(&device_id).ok_or_else(|| {
             PlaybackError::Backend("audio output initialization returned no sink".into())
         })?;
-        let player = Arc::new(Player::connect_new(output.sink.mixer()));
+        let player = Arc::new(Player::connect_new(&output.mixer));
         player.pause();
         player.set_volume(gain);
         if let Err(completion) = output.state.install(completion, player.clone()) {
@@ -817,6 +848,11 @@ fn resolve_output_device(target: &OutputTarget) -> Result<(cpal::Device, String)
                 })
                 .map(|device| (device, true))?
         }
+        OutputTarget::Browser(_) => {
+            return Err(PlaybackError::OutputUnavailable(
+                "a browser device is not a sound card".into(),
+            ));
+        }
     };
     // CPAL's ALSA backend deliberately reports the virtual `default` device
     // with an unknown direction because its capabilities are knowable only by
@@ -907,7 +943,12 @@ pub struct RodioAudio {
 
 impl RodioAudio {
     pub fn new() -> Result<Self, PlaybackError> {
-        Self::with_engine(RodioEngine::new)
+        Self::with_streams(DeviceStreams::default())
+    }
+
+    /// Play server outputs and the given browser device streams.
+    pub fn with_streams(streams: DeviceStreams) -> Result<Self, PlaybackError> {
+        Self::with_engine(move || RodioEngine::new(streams))
     }
 
     fn with_engine<E>(factory: impl FnOnce() -> E + Send + 'static) -> Result<Self, PlaybackError>
@@ -1333,6 +1374,84 @@ mod tests {
         wav.extend_from_slice(&2_u32.to_le_bytes());
         wav.extend_from_slice(&0_i16.to_le_bytes());
         wav
+    }
+
+    /// PCM, mono, 16 kHz: a 440 Hz tone.
+    fn tone_wav(seconds: f32) -> Vec<u8> {
+        let samples: Vec<i16> = (0..(seconds * 16_000.0) as usize)
+            .map(|index| {
+                ((index as f32 * 440.0 * std::f32::consts::TAU / 16_000.0).sin() * 12_000.0) as i16
+            })
+            .collect();
+        let data_bytes = (samples.len() * 2) as u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&16_000_u32.to_le_bytes());
+        wav.extend_from_slice(&32_000_u32.to_le_bytes());
+        wav.extend_from_slice(&2_u16.to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[tokio::test]
+    async fn prepared_audio_plays_to_a_browser_device_stream_and_completes() {
+        let streams = super::super::stream::DeviceStreams::default();
+        let mut connection = streams.subscribe(9).unwrap();
+        let backend_streams = streams.clone();
+        let handle = PlaybackHandle::spawn(2, move || {
+            let output = RodioAudio::with_streams(backend_streams)?;
+            Ok(SystemBackend::new(Some(output), None::<SharedTestTts>))
+        })
+        .unwrap();
+        let id = Uuid::new_v4();
+        handle
+            .submit_to(
+                id,
+                super::super::Namespace::Local,
+                vec![super::super::Delivery {
+                    lane: "phone".into(),
+                    job: PlaybackJob::audio_to(
+                        id,
+                        PreparedAudio::from_memory(tone_wav(0.3)).unwrap(),
+                        0.8,
+                        OutputTarget::Browser(9),
+                    ),
+                }],
+                ConcurrencyMode::Enqueue,
+            )
+            .await
+            .unwrap();
+
+        let mut audible = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let state = handle.status(id).await.unwrap().unwrap().state;
+            while let Ok(packet) = connection.try_recv() {
+                // Speech-sized frames, not DTX trickle.
+                if packet.payload.len() > 20 {
+                    audible += 1;
+                }
+            }
+            if state.is_terminal() {
+                assert_eq!(state, super::super::PlaybackState::Completed);
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "never completed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // 300 ms of tone is about 15 frames.
+        assert!((10..=20).contains(&audible), "{audible} audible frames");
+        handle.shutdown().await.unwrap();
     }
 
     #[tokio::test]

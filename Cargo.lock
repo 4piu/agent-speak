@@ -19,6 +19,7 @@ dependencies = [
  "objc2-avf-audio",
  "objc2-core-foundation",
  "objc2-foundation",
+ "opusic-sys",
  "rmcp",
  "rodio",
  "rpassword",

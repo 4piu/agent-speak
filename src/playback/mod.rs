@@ -8,6 +8,7 @@
 
 mod actor;
 mod audio;
+pub mod stream;
 mod tts;
 
 pub use actor::{

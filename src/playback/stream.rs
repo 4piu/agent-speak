@@ -1,0 +1,407 @@
+//! The device stream engine (design.md §6.1): one continuous audio stream per
+//! browser device, encoded once and fanned out to every connection.
+//!
+//! A browser device is a rodio mixer, like a sound card's, so players, gain
+//! balancing and completion work exactly as for the server's own outputs.
+//! Instead of a sound card, a pacing thread pulls the mix in real time, one
+//! 20 ms frame at a time, and encodes it with Opus (16 kHz mono, 20 kbps VBR,
+//! DTX, voice). Each packet goes to every subscriber through one broadcast
+//! channel, so a device's cost doesn't grow with its connections (iOS opens
+//! two). Silence costs almost nothing: DTX frames aren't sent, and nothing is
+//! encoded while nobody is subscribed.
+
+use std::{
+    collections::HashMap,
+    num::NonZero,
+    ptr::NonNull,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use opusic_sys as ffi;
+use rodio::mixer::{Mixer, MixerSource};
+use tokio::sync::broadcast;
+
+use super::PlaybackError;
+
+/// The stream's sample rate. Opus accepts 8, 12, 16, 24 or 48 kHz.
+pub const STREAM_SAMPLE_RATE: u32 = 16_000;
+/// Opus target bitrate for speech (design.md §6.3).
+pub const STREAM_BITRATE: i32 = 20_000;
+const FRAME: Duration = Duration::from_millis(20);
+const FRAME_SAMPLES: usize = (STREAM_SAMPLE_RATE / 50) as usize;
+/// RTP carries Opus timestamps on a 48 kHz clock whatever the input rate.
+pub const RTP_TICKS_PER_FRAME: u32 = 960;
+/// Frames this short carry no audio (DTX); they aren't sent.
+const DTX_FRAME_BYTES: usize = 2;
+/// Packets a slow subscriber may fall behind before it skips ahead.
+const SUBSCRIBER_BACKLOG: usize = 64;
+/// If the pacing thread falls this far behind, it resynchronises rather
+/// than bursting to catch up.
+const MAXIMUM_LAG: Duration = Duration::from_millis(200);
+
+/// One encoded 20 ms frame.
+#[derive(Clone, Debug)]
+pub struct Packet {
+    /// On the 48 kHz RTP clock; frames skipped by DTX still advance it.
+    pub timestamp: u64,
+    pub payload: Arc<[u8]>,
+}
+
+/// Every browser device's stream, started on first use.
+#[derive(Clone, Default)]
+pub struct DeviceStreams {
+    streams: Arc<Mutex<HashMap<i64, Arc<DeviceStream>>>>,
+}
+
+impl DeviceStreams {
+    /// The device's mixer, for players to play into.
+    pub fn mixer(&self, device: i64) -> Result<Mixer, PlaybackError> {
+        Ok(self.stream(device)?.mixer.clone())
+    }
+
+    /// Receive the device's packets. The device counts as listening while
+    /// any subscription is open.
+    pub fn subscribe(&self, device: i64) -> Result<broadcast::Receiver<Packet>, PlaybackError> {
+        Ok(self.stream(device)?.packets.subscribe())
+    }
+
+    pub fn is_listening(&self, device: i64) -> bool {
+        self.lock()
+            .get(&device)
+            .is_some_and(|stream| stream.packets.receiver_count() > 0)
+    }
+
+    /// Stop a removed device's stream; its subscriptions end.
+    pub fn remove(&self, device: i64) {
+        self.lock().remove(&device);
+    }
+
+    /// Frames encoded so far, for tests and diagnostics.
+    pub fn encoded_frames(&self, device: i64) -> u64 {
+        self.lock()
+            .get(&device)
+            .map_or(0, |stream| stream.encoded.load(Ordering::Relaxed))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Arc<DeviceStream>>> {
+        self.streams
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn stream(&self, device: i64) -> Result<Arc<DeviceStream>, PlaybackError> {
+        let mut streams = self.lock();
+        if let Some(stream) = streams.get(&device) {
+            return Ok(stream.clone());
+        }
+        let stream = Arc::new(DeviceStream::start(device)?);
+        streams.insert(device, stream.clone());
+        Ok(stream)
+    }
+}
+
+struct DeviceStream {
+    mixer: Mixer,
+    packets: broadcast::Sender<Packet>,
+    encoded: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl DeviceStream {
+    fn start(device: i64) -> Result<Self, PlaybackError> {
+        let rate = NonZero::new(STREAM_SAMPLE_RATE).expect("non-zero rate");
+        let (mixer, source) = rodio::mixer::mixer(NonZero::<u16>::MIN, rate);
+        let encoder = Encoder::new()?;
+        let (packets, _) = broadcast::channel(SUBSCRIBER_BACKLOG);
+        let encoded = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let pacer = Pacer {
+            source,
+            encoder,
+            packets: packets.clone(),
+            encoded: encoded.clone(),
+            stop: stop.clone(),
+        };
+        thread::Builder::new()
+            .name(format!("agent-speak-device-{device}"))
+            .spawn(move || pacer.run())
+            .map_err(|error| PlaybackError::Backend(error.to_string()))?;
+        Ok(Self {
+            mixer,
+            packets,
+            encoded,
+            stop,
+        })
+    }
+}
+
+impl Drop for DeviceStream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Pacer {
+    source: MixerSource,
+    encoder: Encoder,
+    packets: broadcast::Sender<Packet>,
+    encoded: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Pacer {
+    fn run(mut self) {
+        let mut frame = [0.0f32; FRAME_SAMPLES];
+        let mut output = [0u8; 1_276];
+        let mut timestamp = 0u64;
+        let mut next = Instant::now();
+        while !self.stop.load(Ordering::Relaxed) {
+            // Always pull, so players advance in real time and complete
+            // whether or not anyone is listening.
+            for sample in &mut frame {
+                *sample = self.source.next().unwrap_or(0.0).clamp(-1.0, 1.0);
+            }
+            if self.packets.receiver_count() > 0 {
+                match self.encoder.encode(&frame, &mut output) {
+                    Ok(length) => {
+                        self.encoded.fetch_add(1, Ordering::Relaxed);
+                        if length > DTX_FRAME_BYTES {
+                            let _ = self.packets.send(Packet {
+                                timestamp,
+                                payload: Arc::from(&output[..length]),
+                            });
+                        }
+                    }
+                    Err(error) => tracing::warn!(%error, "device stream frame not encoded"),
+                }
+            }
+            timestamp += u64::from(RTP_TICKS_PER_FRAME);
+            next += FRAME;
+            let now = Instant::now();
+            if now > next + MAXIMUM_LAG {
+                next = now;
+            } else if next > now {
+                thread::sleep(next - now);
+            }
+        }
+    }
+}
+
+/// A libopus encoder, used only on its pacing thread.
+struct Encoder(NonNull<ffi::OpusEncoder>);
+
+// The encoder state is plain memory owned by this value and only ever used
+// from one thread at a time (moved into the pacing thread).
+unsafe impl Send for Encoder {}
+
+impl Encoder {
+    fn new() -> Result<Self, PlaybackError> {
+        let mut error = 0;
+        // SAFETY: valid rate, channel count and application constant; libopus
+        // reports failure through `error` and a null pointer.
+        let state = unsafe {
+            ffi::opus_encoder_create(
+                STREAM_SAMPLE_RATE as i32,
+                1,
+                ffi::OPUS_APPLICATION_VOIP,
+                &mut error,
+            )
+        };
+        let state = NonNull::new(state)
+            .filter(|_| error == ffi::OPUS_OK)
+            .ok_or_else(|| PlaybackError::Backend(format!("Opus encoder not created ({error})")))?;
+        let encoder = Self(state);
+        for (request, value) in [
+            (ffi::OPUS_SET_BITRATE_REQUEST, STREAM_BITRATE),
+            (ffi::OPUS_SET_VBR_REQUEST, 1),
+            (ffi::OPUS_SET_DTX_REQUEST, 1),
+            (ffi::OPUS_SET_SIGNAL_REQUEST, ffi::OPUS_SIGNAL_VOICE),
+        ] {
+            // SAFETY: each request takes one `opus_int32` argument.
+            let result = unsafe { ffi::opus_encoder_ctl(encoder.0.as_ptr(), request, value) };
+            if result != ffi::OPUS_OK {
+                return Err(PlaybackError::Backend(format!(
+                    "Opus encoder setting {request} refused ({result})"
+                )));
+            }
+        }
+        Ok(encoder)
+    }
+
+    fn encode(&mut self, frame: &[f32; FRAME_SAMPLES], output: &mut [u8]) -> Result<usize, String> {
+        // SAFETY: `frame` holds exactly one frame of mono samples and
+        // `output` is writable for its whole length.
+        let length = unsafe {
+            ffi::opus_encode_float(
+                self.0.as_ptr(),
+                frame.as_ptr(),
+                FRAME_SAMPLES as i32,
+                output.as_mut_ptr(),
+                output.len() as i32,
+            )
+        };
+        usize::try_from(length).map_err(|_| format!("libopus error {length}"))
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: created by `opus_encoder_create` and destroyed once.
+        unsafe { ffi::opus_encoder_destroy(self.0.as_ptr()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rodio::{Player, buffer::SamplesBuffer};
+
+    use super::*;
+
+    /// Decode packets back to samples, filling DTX gaps with silence.
+    fn decode(packets: &[Packet]) -> Vec<f32> {
+        let mut error = 0;
+        // SAFETY: as for the encoder.
+        let decoder = unsafe { ffi::opus_decoder_create(STREAM_SAMPLE_RATE as i32, 1, &mut error) };
+        assert!(!decoder.is_null() && error == ffi::OPUS_OK);
+        let mut samples = Vec::new();
+        let mut expected = packets.first().map_or(0, |packet| packet.timestamp);
+        for packet in packets {
+            while expected < packet.timestamp {
+                samples.extend([0.0; FRAME_SAMPLES]);
+                expected += u64::from(RTP_TICKS_PER_FRAME);
+            }
+            let mut frame = [0.0f32; FRAME_SAMPLES];
+            // SAFETY: the payload and frame buffers are valid for their lengths.
+            let decoded = unsafe {
+                ffi::opus_decode_float(
+                    decoder,
+                    packet.payload.as_ptr(),
+                    packet.payload.len() as i32,
+                    frame.as_mut_ptr(),
+                    FRAME_SAMPLES as i32,
+                    0,
+                )
+            };
+            assert_eq!(decoded, FRAME_SAMPLES as i32);
+            samples.extend(frame);
+            expected += u64::from(RTP_TICKS_PER_FRAME);
+        }
+        // SAFETY: created above, destroyed once.
+        unsafe { ffi::opus_decoder_destroy(decoder) };
+        samples
+    }
+
+    fn tone(hz: f32, seconds: f32, rate: u32) -> SamplesBuffer {
+        let count = (seconds * rate as f32) as usize;
+        let samples: Vec<f32> = (0..count)
+            .map(|index| (index as f32 * hz * std::f32::consts::TAU / rate as f32).sin() * 0.5)
+            .collect();
+        SamplesBuffer::new(NonZero::<u16>::MIN, NonZero::new(rate).unwrap(), samples)
+    }
+
+    async fn collect(
+        receiver: &mut broadcast::Receiver<Packet>,
+        for_how_long: Duration,
+    ) -> Vec<Packet> {
+        let mut packets = Vec::new();
+        let deadline = tokio::time::Instant::now() + for_how_long;
+        while let Ok(Ok(packet)) = tokio::time::timeout_at(deadline, receiver.recv()).await {
+            packets.push(packet);
+        }
+        packets
+    }
+
+    #[tokio::test]
+    async fn a_tone_comes_out_encoded_at_its_length_and_pitch() {
+        let streams = DeviceStreams::default();
+        let mut receiver = streams.subscribe(7).unwrap();
+        assert!(streams.is_listening(7));
+        // A 44.1 kHz source is converted to the stream's rate on the way in.
+        let player = Player::connect_new(&streams.mixer(7).unwrap());
+        player.append(tone(440.0, 0.5, 44_100));
+        let packets = collect(&mut receiver, Duration::from_millis(900)).await;
+
+        let samples = decode(&packets);
+        let loud: Vec<f32> = samples
+            .iter()
+            .copied()
+            .filter(|sample| sample.abs() > 0.05)
+            .collect();
+        let heard = loud.len() as f32 / STREAM_SAMPLE_RATE as f32;
+        assert!(
+            (0.4..0.6).contains(&heard),
+            "about half a second of tone, got {heard} s"
+        );
+
+        // Count rising zero crossings over the loud part: ~440 per second.
+        let start = samples
+            .iter()
+            .position(|sample| sample.abs() > 0.05)
+            .unwrap();
+        let window = &samples[start + 800..start + 800 + 4_000];
+        let crossings = window
+            .windows(2)
+            .filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0)
+            .count() as f32;
+        let pitch = crossings / (window.len() as f32 / STREAM_SAMPLE_RATE as f32);
+        assert!((pitch - 440.0).abs() < 15.0, "pitch {pitch} Hz");
+
+        // Timestamps advance by one 20 ms frame on the 48 kHz clock.
+        for pair in packets.windows(2) {
+            let step = pair[1].timestamp - pair[0].timestamp;
+            assert_eq!(step % u64::from(RTP_TICKS_PER_FRAME), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn each_frame_is_encoded_once_however_many_connections() {
+        let streams = DeviceStreams::default();
+        let mut receivers: Vec<_> = (0..3).map(|_| streams.subscribe(1).unwrap()).collect();
+        let player = Player::connect_new(&streams.mixer(1).unwrap());
+        player.append(tone(300.0, 0.3, STREAM_SAMPLE_RATE));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+
+        let encoded = streams.encoded_frames(1);
+        // ~20 frames in 400 ms, not three times that.
+        assert!((15..=26).contains(&encoded), "{encoded} frames encoded");
+        let mut counts = Vec::new();
+        for receiver in &mut receivers {
+            counts.push(collect(receiver, Duration::from_millis(1)).await.len());
+        }
+        assert!(counts[0] > 5);
+        assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_stream_sends_almost_nothing_and_encodes_nothing_unheard() {
+        let streams = DeviceStreams::default();
+        // Nobody listening: the stream runs, but nothing is encoded.
+        let _ = streams.mixer(3).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(streams.encoded_frames(3), 0);
+        assert!(!streams.is_listening(3));
+
+        // Listening to silence: once libopus enters DTX (after ~200 ms),
+        // only an occasional comfort-noise update goes out.
+        let mut receiver = streams.subscribe(3).unwrap();
+        let _warm_up = collect(&mut receiver, Duration::from_millis(400)).await;
+        let packets = collect(&mut receiver, Duration::from_millis(1_000)).await;
+        let bytes: usize = packets.iter().map(|packet| packet.payload.len()).sum();
+        assert!(
+            packets.len() <= 5,
+            "{} packets in a silent second",
+            packets.len()
+        );
+        assert!(bytes < 200, "{bytes} bytes in a silent second");
+
+        drop(receiver);
+        assert!(!streams.is_listening(3));
+        streams.remove(3);
+        assert_eq!(streams.encoded_frames(3), 0, "gone after removal");
+    }
+}

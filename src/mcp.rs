@@ -51,7 +51,7 @@ use crate::{
     playback::{
         ConcurrencyMode, Delivery, Namespace, OutputTarget, PlaybackError, PlaybackHandle,
         PlaybackJob, PlaybackState, PreparedAudio, RodioAudio, SystemBackend, SystemTts,
-        TtsAdapter, TtsCapabilities,
+        TtsAdapter, TtsCapabilities, stream::DeviceStreams,
     },
     provider::{UtterPipeTts, projected_utterance_options_schema, validate_utterance_options},
     store::{UserId, WorkspaceId},
@@ -199,6 +199,7 @@ pub struct AgentSpeakServer {
     history: Option<HistoryRecorder>,
     utterance_options_schema: Arc<Option<serde_json::Value>>,
     directory: DeviceDirectory,
+    streams: DeviceStreams,
     tool_router: ToolRouter<Self>,
 }
 
@@ -223,13 +224,15 @@ impl AgentSpeakServer {
         let maximum_audio_seconds = profile.playback.maximum_audio_seconds;
         let maximum_queue_items = profile.playback.maximum_queue_items;
         let maximum_mix_streams = profile.playback.maximum_mix_streams;
+        let streams = DeviceStreams::default();
+        let actor_streams = streams.clone();
         let (playback, utterance_options_schema) =
             PlaybackHandle::spawn_with_metadata_and_active_capacity(
                 maximum_queue_items,
                 maximum_mix_streams,
                 move || {
                     let output = (audio_enabled || tts_enabled)
-                        .then(RodioAudio::new)
+                        .then(|| RodioAudio::with_streams(actor_streams))
                         .transpose()?;
                     let audio = audio_enabled.then(|| {
                         output
@@ -291,7 +294,7 @@ impl AgentSpeakServer {
             None
         };
 
-        let mut server = Self::from_parts(config, playback, utterance_options_schema);
+        let mut server = Self::from_parts(config, playback, utterance_options_schema, streams);
         server.history = history;
         Ok(server)
     }
@@ -300,6 +303,7 @@ impl AgentSpeakServer {
         config: ValidatedConfig,
         playback: PlaybackHandle,
         utterance_options_schema: Option<serde_json::Value>,
+        streams: DeviceStreams,
     ) -> Self {
         let mut tool_router = Self::tool_router();
         for name in TOOL_NAMES {
@@ -329,9 +333,15 @@ impl AgentSpeakServer {
             playback,
             history: None,
             utterance_options_schema: Arc::new(utterance_options_schema),
-            directory: DeviceDirectory::new(&config.profile().outputs),
+            directory: DeviceDirectory::new(&config.profile().outputs, streams.clone()),
+            streams,
             tool_router,
         }
+    }
+
+    /// Browser devices' audio streams; the WebRTC transport subscribes here.
+    pub fn device_streams(&self) -> &DeviceStreams {
+        &self.streams
     }
 
     /// The devices agents address; web mode attaches the store to it.
@@ -419,14 +429,10 @@ impl AgentSpeakServer {
         found
             .into_iter()
             .map(|device| match &device.route {
-                Route::Server(target) => Ok((device.name.clone(), target.clone())),
-                // Browser streaming arrives with the device stream engine.
-                Route::Browser(_) => Err(ToolFailure::new(
-                    "nothing_listening",
-                    format!("no {selector} is listening"),
-                    true,
-                )),
+                Route::Server(target) => (device.name.clone(), target.clone()),
+                Route::Browser(id) => (device.name.clone(), OutputTarget::Browser(*id)),
             })
+            .map(Ok)
             .collect()
     }
 
@@ -1425,13 +1431,13 @@ tags = ["default"]
     fn default_server() -> AgentSpeakServer {
         let config = built_in_config(BuiltInConfigOverrides::default()).unwrap();
         let playback = PlaybackHandle::spawn(16, || Ok(NoopBackend)).unwrap();
-        AgentSpeakServer::from_parts(config, playback, None)
+        AgentSpeakServer::from_parts(config, playback, None, DeviceStreams::default())
     }
 
     fn profile_server(source: &str, base: &Path) -> AgentSpeakServer {
         let config = parse_config(source, base, ConfigOrigin::BuiltInDefaults).unwrap();
         let playback = PlaybackHandle::spawn(16, || Ok(NoopBackend)).unwrap();
-        AgentSpeakServer::from_parts(config, playback, None)
+        AgentSpeakServer::from_parts(config, playback, None, DeviceStreams::default())
     }
 
     fn profile_source(arbitrary_text: bool, arbitrary_audio: bool, cue: bool) -> String {
@@ -1810,7 +1816,7 @@ tags = ["office"]
     async fn cancellation_stops_active_playback_and_is_idempotent() {
         let config = built_in_config(BuiltInConfigOverrides::default()).unwrap();
         let playback = PlaybackHandle::spawn(16, || Ok(HoldingBackend::default())).unwrap();
-        let server = AgentSpeakServer::from_parts(config, playback, None);
+        let server = AgentSpeakServer::from_parts(config, playback, None, DeviceStreams::default());
         let accepted = server
             .speak_text_as(
                 Caller::LOCAL,
@@ -1891,7 +1897,7 @@ tags = ["office"]
     async fn cancellation_failure_is_sanitized_and_preserves_observed_state() {
         let config = built_in_config(BuiltInConfigOverrides::default()).unwrap();
         let playback = PlaybackHandle::spawn(16, || Ok(StopFailingBackend::default())).unwrap();
-        let server = AgentSpeakServer::from_parts(config, playback, None);
+        let server = AgentSpeakServer::from_parts(config, playback, None, DeviceStreams::default());
         let accepted = server
             .speak_text_as(
                 Caller::LOCAL,
@@ -1939,7 +1945,7 @@ tags = ["office"]
     async fn failed_playback_status_exposes_only_a_stable_error_code() {
         let config = built_in_config(BuiltInConfigOverrides::default()).unwrap();
         let playback = PlaybackHandle::spawn(16, || Ok(FailingBackend)).unwrap();
-        let server = AgentSpeakServer::from_parts(config, playback, None);
+        let server = AgentSpeakServer::from_parts(config, playback, None, DeviceStreams::default());
         let accepted = server
             .speak_text_as(
                 Caller::LOCAL,
@@ -2045,7 +2051,8 @@ tags = ["office"]
         let history_path = config.profile().logging.history_path.clone().unwrap();
         let playback = PlaybackHandle::spawn(16, || Ok(NoopBackend)).unwrap();
         let history = HistoryRecorder::start(&history_path, playback.subscribe()).unwrap();
-        let mut server = AgentSpeakServer::from_parts(config, playback, None);
+        let mut server =
+            AgentSpeakServer::from_parts(config, playback, None, DeviceStreams::default());
         server.history = Some(history);
 
         let result = server
@@ -2372,7 +2379,12 @@ tags = ["office"]
         let config =
             parse_config(&source, directory.path(), ConfigOrigin::BuiltInDefaults).unwrap();
         let playback = PlaybackHandle::spawn(16, || Ok(NoopBackend)).unwrap();
-        let server = AgentSpeakServer::from_parts(config, playback, Some(utterance_schema()));
+        let server = AgentSpeakServer::from_parts(
+            config,
+            playback,
+            Some(utterance_schema()),
+            DeviceStreams::default(),
+        );
         let control = server.clone();
         let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
         let server_task = tokio::spawn(async move {

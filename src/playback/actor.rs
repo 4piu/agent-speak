@@ -980,9 +980,7 @@ impl<B: PlaybackBackend> Actor<B> {
                 self.entries.remove(&entry);
             }
             self.emit(playback_id, state, error);
-        } else if current == Some(PlaybackState::Accepted)
-            && states.contains(&EntryState::Active)
-        {
+        } else if current == Some(PlaybackState::Accepted) && states.contains(&EntryState::Active) {
             self.emit(playback_id, PlaybackState::Playing, None);
         }
     }

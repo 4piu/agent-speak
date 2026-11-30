@@ -39,6 +39,7 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 argon2 = "0.6.0"
 rpassword = "7.5.5"
 askama = "0.16.1"
+opusic-sys = { version = "0.7.9", default-features = false, features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }

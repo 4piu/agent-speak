@@ -49,9 +49,11 @@ pub trait TtsAdapter: 'static {
     ) -> Result<(), PlaybackError> {
         match target {
             OutputTarget::SystemDefault => self.speak(text, gain, completion),
-            OutputTarget::DeviceId(_) => Err(PlaybackError::OutputUnavailable(
-                "system TTS does not support explicit output routing".into(),
-            )),
+            OutputTarget::DeviceId(_) | OutputTarget::Browser(_) => {
+                Err(PlaybackError::OutputUnavailable(
+                    "system TTS does not support explicit output routing".into(),
+                ))
+            }
         }
     }
 
