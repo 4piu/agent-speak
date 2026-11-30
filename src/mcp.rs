@@ -42,6 +42,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use crate::{
+    activity::{Activity, ActivityItem, ActivityKind, AgentRef},
     config::{
         AudioCueConfig, AudioCueKind, ConcurrencyMode as PolicyConcurrency, EffectiveCapabilities,
         ProfileConfig, TtsProvider, ValidatedConfig,
@@ -157,36 +158,50 @@ impl TtsAdapter for ConfiguredTts {
 
 /// Who is calling: from the web guards' identity on an HTTP request, else a
 /// local caller (stdio, the desktop transport).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Caller {
     namespace: Namespace,
     workspace: Option<(UserId, WorkspaceId)>,
+    /// Who to credit in activity and history.
+    agent: AgentRef,
 }
 
 impl Caller {
     const LOCAL: Self = Self {
         namespace: Namespace::Local,
         workspace: None,
+        agent: AgentRef::Client(None),
     };
 
     /// rmcp copies the HTTP request's parts, with the identity the web
     /// guards attached, into each tool call's context.
     fn of(context: &RequestContext<RoleServer>) -> Self {
-        Self::from_parts(context.extensions.get::<axum::http::request::Parts>())
+        let client = context
+            .peer
+            .peer_info()
+            .map(|info| Arc::<str>::from(info.client_info.name.as_str()));
+        let mut caller = Self::from_parts(context.extensions.get::<axum::http::request::Parts>());
+        if let AgentRef::Client(name) = &mut caller.agent {
+            *name = client;
+        }
+        caller
     }
 
     fn from_parts(parts: Option<&axum::http::request::Parts>) -> Self {
         let identity = parts
             .and_then(|parts| parts.extensions.get::<McpCaller>())
             .copied();
-        let (user, workspace) = match identity {
-            Some(McpCaller::Agent(agent)) => (agent.user, agent.workspace),
-            Some(McpCaller::Guest(guest)) => (guest.user, guest.workspace),
+        let (user, workspace, agent) = match identity {
+            Some(McpCaller::Agent(agent)) => {
+                (agent.user, agent.workspace, AgentRef::Token(agent.token_id))
+            }
+            Some(McpCaller::Guest(guest)) => (guest.user, guest.workspace, AgentRef::Client(None)),
             None => return Self::LOCAL,
         };
         Self {
             namespace: Namespace::Workspace(workspace.get()),
             workspace: Some((user, workspace)),
+            agent,
         }
     }
 }
@@ -197,6 +212,7 @@ pub struct AgentSpeakServer {
     capabilities: Arc<EffectiveCapabilities>,
     playback: PlaybackHandle,
     history: Option<HistoryRecorder>,
+    activity: Activity,
     utterance_options_schema: Arc<Option<serde_json::Value>>,
     directory: DeviceDirectory,
     streams: DeviceStreams,
@@ -327,16 +343,29 @@ impl AgentSpeakServer {
             }
         }
 
+        let activity = Activity::default();
+        activity.follow(playback.subscribe());
         Self {
             profile: Arc::new(config.profile().clone()),
             capabilities: Arc::new(config.capabilities().clone()),
             playback,
             history: None,
+            activity,
             utterance_options_schema: Arc::new(utterance_options_schema),
             directory: DeviceDirectory::new(&config.profile().outputs, streams.clone()),
             streams,
             tool_router,
         }
+    }
+
+    /// Recent playback, for the web UI.
+    pub fn activity(&self) -> &Activity {
+        &self.activity
+    }
+
+    /// The playback actor, for the web UI's skip and stop.
+    pub fn playback(&self) -> &PlaybackHandle {
+        &self.playback
     }
 
     /// Browser devices' audio streams; the WebRTC transport subscribes here.
@@ -437,6 +466,9 @@ impl AgentSpeakServer {
     }
 
     /// Queue one item: one job per device, seen by the agent as one item.
+    /// `live_text` is what the activity view shows while the item is live:
+    /// the spoken text, or the cue's ID.
+    #[allow(clippy::too_many_arguments)]
     async fn accept(
         &self,
         caller: &Caller,
@@ -444,7 +476,24 @@ impl AgentSpeakServer {
         jobs: Vec<(String, PlaybackJob)>,
         mode: ConcurrencyMode,
         history_metadata: HistoryMetadata,
+        live_text: Option<String>,
     ) -> Result<AcceptanceOutput, ToolFailure> {
+        self.activity.record(ActivityItem {
+            id: playback_id,
+            namespace: caller.namespace,
+            agent: caller.agent.clone(),
+            kind: match history_metadata.tool {
+                "speak_text" => ActivityKind::Speech,
+                "play_audio_cue" => ActivityKind::Cue,
+                _ => ActivityKind::Audio,
+            },
+            text: live_text,
+            devices: jobs.iter().map(|(lane, _)| lane.clone()).collect(),
+            state: PlaybackState::Accepted,
+            error: None,
+            created_at: OffsetDateTime::now_utc().unix_timestamp(),
+            ended_at: None,
+        });
         if let Some(history) = &self.history {
             history.track(playback_id, history_metadata);
         }
@@ -466,6 +515,7 @@ impl AgentSpeakServer {
                     .unwrap_or_else(|_| "unknown".to_owned()),
             }),
             Err(error) => {
+                self.activity.forget(playback_id);
                 if let Some(history) = &self.history {
                     history.forget(playback_id);
                 }
@@ -738,7 +788,14 @@ impl AgentSpeakServer {
         }
 
         match self
-            .accept(&caller, playback_id, jobs, concurrency, history_metadata)
+            .accept(
+                &caller,
+                playback_id,
+                jobs,
+                concurrency,
+                history_metadata,
+                Some(cue.id.clone()),
+            )
             .await
         {
             Ok(output) => Self::result(&output),
@@ -831,7 +888,14 @@ impl AgentSpeakServer {
             .collect();
 
         match self
-            .accept(&caller, playback_id, jobs, concurrency, history_metadata)
+            .accept(
+                &caller,
+                playback_id,
+                jobs,
+                concurrency,
+                history_metadata,
+                Some(input.text.clone()),
+            )
             .await
         {
             Ok(output) => Self::result(&output),
@@ -898,7 +962,14 @@ impl AgentSpeakServer {
             .collect();
 
         match self
-            .accept(&caller, playback_id, jobs, concurrency, history_metadata)
+            .accept(
+                &caller,
+                playback_id,
+                jobs,
+                concurrency,
+                history_metadata,
+                None,
+            )
             .await
         {
             Ok(output) => Self::result(&output),

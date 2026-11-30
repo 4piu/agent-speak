@@ -1,6 +1,7 @@
 //! Core library for Agent Speak.
 
 pub mod accounts;
+pub mod activity;
 pub mod cli;
 pub mod config;
 pub mod control;
