@@ -1,18 +1,165 @@
 // Small shared behaviours for the signed-in pages (no inline script: CSP).
+// Pages work without it except for these conveniences.
 "use strict";
-document.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-copy]");
-  if (!button) return;
-  const source = document.getElementById(button.dataset.copy);
-  if (!source || !navigator.clipboard) return;
-  navigator.clipboard.writeText(source.textContent).then(() => {
-    button.classList.add("copied");
-    setTimeout(() => button.classList.remove("copied"), 1500);
-  });
-});
-// A menu closes when something else is clicked.
-document.addEventListener("click", (event) => {
-  for (const menu of document.querySelectorAll("details.menu[open]")) {
-    if (!menu.contains(event.target)) menu.removeAttribute("open");
+
+// Times in the browser's own zone: "10:42", "Today 10:42", "12 Nov".
+function localTimes(root) {
+  const now = new Date();
+  const sameDay = (a, b) => a.toDateString() === b.toDateString();
+  const yesterday = new Date(now.getTime() - 86400000);
+  const clock = (date) => date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }).replace(/\s/g, "\u00a0");
+  const day = (date) => date.toLocaleDateString([], { day: "numeric", month: "short" });
+  for (const element of root.querySelectorAll("time[data-format]")) {
+    const date = new Date(element.getAttribute("datetime"));
+    if (isNaN(date)) continue;
+    const format = element.dataset.format;
+    let text;
+    if (format === "date") text = day(date);
+    else if (format === "day") {
+      text = sameDay(date, now) ? "Today " + clock(date)
+        : sameDay(date, yesterday) ? "Yesterday"
+        : day(date);
+    } else text = sameDay(date, now) ? clock(date) : day(date) + " " + clock(date);
+    element.textContent = text;
+    element.title = date.toLocaleString();
   }
+}
+
+// "Show all" only when a quote is actually clamped.
+function clamps(root) {
+  for (const quote of root.querySelectorAll("[data-clamp]")) {
+    const button = quote.parentElement.querySelector("[data-show-all]");
+    if (button) button.hidden = quote.scrollHeight <= quote.clientHeight + 1;
+  }
+}
+
+function refresh(root) {
+  localTimes(root);
+  clamps(root);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  refresh(document);
+  // A card opened from a link (#anchor) scrolls into view.
+  if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "center" });
+});
+document.addEventListener("htmx:afterSwap", (event) => refresh(event.target));
+
+document.addEventListener("click", (event) => {
+  const target = event.target;
+
+  // Fold and unfold: [data-expand] names the panel it shows or hides. A
+  // device card closes the others.
+  const toggle = target.closest("[data-expand]");
+  if (toggle) {
+    const panel = document.getElementById(toggle.dataset.expand);
+    if (panel) {
+      const opening = panel.hidden;
+      if (opening && toggle.classList.contains("device-toggle")) {
+        for (const other of document.querySelectorAll(".device-toggle[aria-expanded='true']")) {
+          if (other === toggle) continue;
+          other.setAttribute("aria-expanded", "false");
+          const otherPanel = document.getElementById(other.dataset.expand);
+          if (otherPanel) otherPanel.hidden = true;
+        }
+      }
+      panel.hidden = !opening;
+      for (const control of document.querySelectorAll(`[aria-controls="${panel.id}"]`)) {
+        control.setAttribute("aria-expanded", String(opening));
+      }
+      if (opening) panel.querySelector("input:not([type=hidden])")?.focus();
+    }
+    return;
+  }
+
+  // "Only some": show the picker; nothing is saved until a pick.
+  const reveal = target.closest("[data-reveal]");
+  if (reveal) {
+    const panel = document.getElementById(reveal.dataset.reveal);
+    if (panel) panel.hidden = false;
+    for (const radio of reveal.parentElement.querySelectorAll("[role=radio]")) {
+      radio.setAttribute("aria-checked", String(radio.closest("[data-reveal]") === reveal || radio === reveal));
+    }
+    return;
+  }
+
+  // Agents: the tool choice switches the command shown.
+  const tool = target.closest("[data-tool]");
+  if (tool) {
+    for (const pill of document.querySelectorAll("[data-tool]")) {
+      pill.setAttribute("aria-pressed", String(pill === tool));
+    }
+    for (const command of document.querySelectorAll("[data-command]")) {
+      command.hidden = command.dataset.command !== tool.dataset.tool;
+    }
+    resetCopy();
+    return;
+  }
+
+  // Copy the command shown.
+  const copy = target.closest("[data-copy-command]");
+  if (copy) {
+    const shown = document.querySelector("[data-command]:not([hidden])");
+    if (shown && navigator.clipboard) {
+      navigator.clipboard.writeText(shown.textContent).then(() => {
+        copy.querySelector("[data-copy-icon]").hidden = true;
+        copy.querySelector("[data-copied-icon]").hidden = false;
+        copy.setAttribute("aria-label", "Copied");
+        document.querySelector("[data-copy-status]").textContent = "Copied";
+      });
+    }
+    return;
+  }
+
+  const showAll = target.closest("[data-show-all]");
+  if (showAll) {
+    const quote = showAll.parentElement.querySelector("[data-clamp]");
+    const open = quote.classList.toggle("clamped") === false;
+    showAll.textContent = open ? "Show less" : "Show all";
+    return;
+  }
+
+  // Menus and selects close when something else is clicked.
+  for (const menu of document.querySelectorAll("details.menu[open], details.select[open]")) {
+    if (!menu.contains(target)) menu.removeAttribute("open");
+  }
+});
+
+function resetCopy() {
+  const copy = document.querySelector("[data-copy-command]");
+  if (!copy) return;
+  copy.querySelector("[data-copy-icon]").hidden = false;
+  copy.querySelector("[data-copied-icon]").hidden = true;
+  copy.setAttribute("aria-label", "Copy command");
+  document.querySelector("[data-copy-status]").textContent = "";
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  for (const menu of document.querySelectorAll("details.menu[open], details.select[open]")) {
+    menu.removeAttribute("open");
+    menu.querySelector("summary")?.focus();
+  }
+});
+
+// The tag field: suggestions narrow as you type; "Create tag" for a new one.
+document.addEventListener("input", (event) => {
+  const input = event.target.closest("[data-tag-input]");
+  if (!input) return;
+  const field = input.closest(".tag-field");
+  const popup = field.querySelector(".popup");
+  const typed = input.value.trim().toLowerCase();
+  let shown = 0, exact = false;
+  for (const option of field.querySelectorAll("[data-tag]")) {
+    const match = !typed || option.dataset.tag.includes(typed);
+    option.hidden = !match;
+    if (match) shown++;
+    if (option.dataset.tag === typed) exact = true;
+  }
+  const create = field.querySelector("[data-create]");
+  create.hidden = !typed || exact;
+  field.querySelector("[data-create-name]").textContent = typed;
+  const heading = popup.querySelector(".heading");
+  if (heading) heading.hidden = shown === 0;
+  popup.classList.toggle("has-options", shown > 0 || !create.hidden);
 });

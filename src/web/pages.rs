@@ -1,9 +1,16 @@
-//! The signed-in web UI (design.md §8): Home, History, Devices, Agents and
-//! Settings. Pages are rendered on the server; htmx swaps live fragments
-//! when the activity feed (`GET /events`, Server-Sent Events) says
-//! something changed.
+//! The signed-in web UI (design.md §8), built to the mockup canvas: Home
+//! (first run and everyday), History, Devices, Agents and Settings. Pages
+//! are rendered on the server; htmx swaps the live parts of Home when the
+//! activity feed (`GET /events`, Server-Sent Events) says something changed.
+//! Changes are plain form posts that come back to the same page.
 
-use std::{collections::HashMap, convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    convert::Infallible,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use askama::Template;
 use axum::{
@@ -18,7 +25,7 @@ use axum::{
 };
 use futures::Stream;
 use serde::Deserialize;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use super::{
@@ -35,7 +42,7 @@ use crate::{
         stream::{DeviceStreams, PageState},
     },
     store::{
-        AuditEntry, DEFAULT_WORKSPACE, DeviceKind, SYSTEM_DEFAULT_HARDWARE_ID,
+        AuditEntry, DEFAULT_WORKSPACE, Device, DeviceKind, SYSTEM_DEFAULT_HARDWARE_ID,
         ServerOutputSettings, Store, StoreError, UserId,
     },
 };
@@ -61,6 +68,7 @@ struct AppState {
     auth: AuthState,
     store: Arc<Store>,
     setup: Arc<AppSetup>,
+    started: OffsetDateTime,
 }
 
 pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
@@ -68,33 +76,42 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         store: auth.store.clone(),
         auth,
         setup: Arc::new(setup),
+        started: OffsetDateTime::now_utc(),
     };
     Router::new()
         .route("/", get(home))
         .route("/history", get(history))
         .route("/devices", get(devices))
+        .route("/outputs/{key}", post(change_output))
+        .route("/browsers/{id}", post(change_browser))
         .route("/agents", get(agents).post(connect_agent))
+        .route("/agents/guests", post(set_guests))
         .route("/agents/{name}/remove", post(remove_agent))
-        .route("/settings", get(settings).post(save_settings))
+        .route("/settings", get(settings))
+        .route("/settings/history", post(save_history_settings))
+        .route("/settings/reach", post(save_reach))
         .route("/events", get(events))
         .route("/fragments/now", get(now_fragment))
         .route("/fragments/devices", get(devices_fragment))
+        .route("/fragments/earlier", get(earlier_fragment))
         .route("/fragments/stop", get(stop_fragment))
         .route("/stop", post(stop))
         .route("/test", post(test_sentence))
         .route("/items/{id}/skip", post(skip))
-        .route("/outputs/{key}", post(save_output))
         .route("/static/htmx.js", get(htmx_js))
         .route("/static/htmx-sse.js", get(htmx_sse_js))
         .route("/static/app.js", get(app_js))
+        .route("/static/fonts/{file}", get(font))
         .with_state(state)
 }
 
-fn script(source: &'static str) -> Response {
+// ---- Static files ---------------------------------------------------------
+
+fn script(source: &'static str, cache: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::CACHE_CONTROL, cache),
         ],
         source,
     )
@@ -102,23 +119,43 @@ fn script(source: &'static str) -> Response {
 }
 
 async fn htmx_js() -> Response {
-    script(include_str!("../../static/vendor/htmx.min.js"))
+    script(
+        include_str!("../../static/vendor/htmx.min.js"),
+        "public, max-age=86400",
+    )
+}
+
+async fn htmx_sse_js() -> Response {
+    script(
+        include_str!("../../static/vendor/htmx-sse.min.js"),
+        "public, max-age=86400",
+    )
 }
 
 async fn app_js() -> Response {
+    script(include_str!("../../static/app.js"), "no-cache")
+}
+
+/// Inter, Space Grotesk and JetBrains Mono (SIL Open Font License 1.1),
+/// Latin subsets; other scripts fall back to the system's fonts.
+async fn font(Path(file): Path<String>) -> Response {
+    let bytes: &'static [u8] = match file.as_str() {
+        "inter.woff2" => include_bytes!("../../static/fonts/inter.woff2"),
+        "space-grotesk.woff2" => include_bytes!("../../static/fonts/space-grotesk.woff2"),
+        "jetbrains-mono.woff2" => include_bytes!("../../static/fonts/jetbrains-mono.woff2"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
     (
         [
-            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=604800"),
         ],
-        include_str!("../../static/app.js"),
+        bytes,
     )
         .into_response()
 }
 
-async fn htmx_sse_js() -> Response {
-    script(include_str!("../../static/vendor/htmx-sse.min.js"))
-}
+// ---- Helpers --------------------------------------------------------------
 
 /// The signed-in user, or the response that sends them to sign in.
 macro_rules! signed_in {
@@ -160,8 +197,8 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
-/// htmx requests get 204 (the feed refreshes the page); plain form posts
-/// go back to where they came from.
+/// htmx requests (stop, skip, test) get 204: the feed refreshes the page.
+/// Plain form posts go back to where they came from.
 fn done(headers: &HeaderMap, fallback: &str) -> Response {
     if headers.contains_key("hx-request") {
         StatusCode::NO_CONTENT.into_response()
@@ -170,14 +207,164 @@ fn done(headers: &HeaderMap, fallback: &str) -> Response {
     }
 }
 
+fn back(location: &str) -> Response {
+    Redirect::to(location).into_response()
+}
+
+fn encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// An anchor-safe ID for a device card.
+fn anchor(prefix: &str, key: &str) -> String {
+    let safe: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("{prefix}-{safe}")
+}
+
+/// A Lucide icon (ISC), inline and decorative.
+pub fn icon(name: &str, size: u32) -> String {
+    let body = match name {
+        "logo" => {
+            r#"<path d="M4 9v6"/><path d="M8 6v12"/><path d="M12 3v18"/><path d="M16 7v10"/><path d="M20 10v4"/>"#
+        }
+        "stop" => r#"<rect x="6" y="6" width="12" height="12" rx="1.5"/>"#,
+        "skip" => r#"<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>"#,
+        "chevron-down" => r#"<path d="m6 9 6 6 6-6"/>"#,
+        "chevron-right" => r#"<path d="m9 18 6-6-6-6"/>"#,
+        "chevron-left" => r#"<path d="m15 18-6-6 6-6"/>"#,
+        "smartphone" => {
+            r#"<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>"#
+        }
+        "tablet" => {
+            r#"<rect width="16" height="20" x="4" y="2" rx="2" ry="2"/><line x1="12" x2="12.01" y1="18" y2="18"/>"#
+        }
+        "laptop" => {
+            r#"<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>"#
+        }
+        "monitor" => {
+            r#"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"#
+        }
+        "speaker" => {
+            r#"<rect width="16" height="20" x="4" y="2" rx="2"/><path d="M12 6h.01"/><circle cx="12" cy="14" r="4"/><path d="M12 14h.01"/>"#
+        }
+        "headphones" => {
+            r#"<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>"#
+        }
+        "plus" => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
+        "qr" => {
+            r#"<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#
+        }
+        "pencil" => {
+            r#"<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>"#
+        }
+        "eye" => {
+            r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"#
+        }
+        "eye-off" => {
+            r#"<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>"#
+        }
+        "trash" => {
+            r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>"#
+        }
+        "x" => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
+        "copy" => {
+            r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
+        }
+        "check" => r#"<path d="M20 6 9 17l-5-5"/>"#,
+        "security" => {
+            r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"#
+        }
+        "voice" => {
+            r#"<path d="M2 13a2 2 0 0 0 2-2V7a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0V4a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0v-4a2 2 0 0 1 2-2"/>"#
+        }
+        "devices" => {
+            r#"<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>"#
+        }
+        "clock" => r#"<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>"#,
+        "activity" => {
+            r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>"#
+        }
+        "sun" => {
+            r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>"#
+        }
+        "moon" => r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#,
+        _ => "",
+    };
+    let stroke = if name == "stop" { "2.6" } else { "2" };
+    format!(
+        r#"<svg class="icon" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{body}</svg>"#
+    )
+}
+
+/// A time the browser shows in its own zone (`app.js`): "10:42" (clock),
+/// "Today 10:42" (day-time) or "12 Nov" (date). The UTC clock time is the
+/// fallback without script.
+pub fn time_tag(at: &i64, format: &str) -> String {
+    let moment = OffsetDateTime::from_unix_timestamp(*at).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    let iso = moment.format(&Rfc3339).unwrap_or_default();
+    let fallback = format!("{:02}:{:02}", moment.hour(), moment.minute());
+    format!(r#"<time datetime="{iso}" data-format="{format}">{fallback}</time>"#)
+}
+
+fn now() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+
+fn ago(at: i64) -> String {
+    let seconds = (now() - at).max(0);
+    match seconds {
+        0..=59 => "Just now".into(),
+        60..=3_599 => format!("{} min ago", seconds / 60),
+        3_600..=86_399 => format!("{} h ago", seconds / 3_600),
+        86_400..=172_799 => "Yesterday".into(),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
+fn span(seconds: i64) -> String {
+    match seconds.max(0) {
+        0..=59 => "less than a minute".into(),
+        60..=3_599 => format!("{} min", seconds / 60),
+        3_600..=86_399 => format!("{} h", seconds / 3_600),
+        86_400..=172_799 => "1 day".into(),
+        _ => format!("{} days", seconds / 86_400),
+    }
+}
+
+fn retention_label(seconds: i64) -> String {
+    match seconds {
+        3_600 => "1 hour".into(),
+        86_400 => "24 hours".into(),
+        604_800 => "7 days".into(),
+        2_592_000 => "30 days".into(),
+        _ if seconds % 86_400 == 0 => format!("{} days", seconds / 86_400),
+        _ => format!("{} hours", (seconds / 3_600).max(1)),
+    }
+}
+
+const RETENTION_CHOICES: [i64; 4] = [3_600, 86_400, 604_800, 2_592_000];
+
 // ---- Shared view models ---------------------------------------------------
 
-/// The five device states (design.md §8), shown as a dot plus the word.
+/// The device states (design.md §8; Components board), as dot plus word.
+/// Paused (from the phone's lock screen) was added with the user's OK.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Playing,
     Ready,
     NeedsTap,
+    Paused,
     Offline,
     Off,
 }
@@ -188,6 +375,7 @@ impl Status {
             Self::Playing => "Playing",
             Self::Ready => "Ready",
             Self::NeedsTap => "Needs a tap",
+            Self::Paused => "Paused",
             Self::Offline => "Offline",
             Self::Off => "Off",
         }
@@ -198,47 +386,114 @@ impl Status {
             Self::Playing => "playing",
             Self::Ready => "ready",
             Self::NeedsTap => "attention",
+            Self::Paused | Self::Off => "off",
             Self::Offline => "offline",
-            Self::Off => "off",
         }
     }
 }
 
-pub struct DeviceRow {
-    pub name: String,
-    pub kind: &'static str,
-    pub status: Status,
-    pub tags: Vec<String>,
-    /// Server outputs: the settings key (hardware ID); browsers: empty.
-    pub key: String,
-    pub os_name: String,
-    pub enabled: bool,
-    pub hidden: bool,
-    pub connected: bool,
-    pub output: String,
+pub struct TagRow {
+    pub tag: String,
+    pub uses: String,
 }
 
+pub struct DeviceRow {
+    /// Server outputs: the hardware key; browsers: the store ID.
+    pub key: String,
+    pub anchor: String,
+    pub name: String,
+    pub server: bool,
+    pub icon: &'static str,
+    pub status: Status,
+    pub tags: Vec<String>,
+    /// Server outputs: the hardware's own name.
+    pub hardware: String,
+    pub enabled: bool,
+    pub hidden: bool,
+    pub browser: String,
+    pub output: String,
+    pub connection: String,
+    pub seen: String,
+    /// Tags in use elsewhere, for the tag field's suggestions.
+    pub suggestions: Vec<TagRow>,
+    pub open: bool,
+}
+
+impl DeviceRow {
+    pub fn action(&self) -> String {
+        if self.server {
+            format!("/outputs/{}", encode(&self.key))
+        } else {
+            format!("/browsers/{}", self.key)
+        }
+    }
+}
+
+fn server_icon(output: &ServerOutput) -> &'static str {
+    let name = output.os_name.as_deref().unwrap_or("").to_ascii_lowercase();
+    if ["headphone", "headset", "airpods", "bluetooth", "earbud"]
+        .iter()
+        .any(|word| name.contains(word))
+    {
+        "headphones"
+    } else if ["hdmi", "displayport", "monitor", "display"]
+        .iter()
+        .any(|word| name.contains(word))
+    {
+        "monitor"
+    } else {
+        "speaker"
+    }
+}
+
+fn browser_icon(browser: Option<&str>) -> &'static str {
+    match browser {
+        Some(label) if label.ends_with("iPadOS") => "tablet",
+        Some(label) if label.ends_with("iOS") || label.ends_with("Android") => "smartphone",
+        Some(_) => "laptop",
+        None => "smartphone",
+    }
+}
+
+/// One activity item as the pages show it.
 pub struct ItemRow {
     pub id: String,
+    pub at: i64,
     pub agent: String,
-    pub what: String,
+    /// "speech", "sound “done”", "audio file".
+    pub kind: String,
+    /// The quote on Home: speech text in quotes, or "Sound “done”".
+    pub quote: String,
     pub text: Option<String>,
+    pub speech: bool,
     pub devices: String,
-    pub state: &'static str,
-    pub state_class: &'static str,
-    pub when: String,
-    pub error: Option<String>,
+    pub sent_to: String,
+    pub result: &'static str,
+    pub problem: bool,
     pub playing: bool,
 }
 
-fn ago(at: i64) -> String {
-    let seconds = (OffsetDateTime::now_utc().unix_timestamp() - at).max(0);
-    match seconds {
-        0..=9 => "just now".into(),
-        10..=59 => format!("{seconds} s ago"),
-        60..=3_599 => format!("{} min ago", seconds / 60),
-        3_600..=86_399 => format!("{} h ago", seconds / 3_600),
-        _ => format!("{} d ago", seconds / 86_400),
+impl ItemRow {
+    /// History's line: what was said when kept, else who and what.
+    pub fn line(&self) -> String {
+        match &self.text {
+            Some(text) if self.speech => text.clone(),
+            _ => format!("{} · {}", self.agent, self.kind),
+        }
+    }
+
+    /// Home's "Earlier" line.
+    pub fn summary(&self) -> String {
+        match (&self.text, self.speech) {
+            (Some(cue), false) if self.kind.starts_with("sound") => {
+                let mut chars = cue.chars();
+                let name: String = chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                });
+                format!("{name} sound · {}", self.agent)
+            }
+            _ => format!("{} · {}", self.agent, self.kind),
+        }
     }
 }
 
@@ -247,35 +502,55 @@ fn agent_label(agent: &AgentRef, tokens: &HashMap<i64, String>) -> String {
         AgentRef::Token(id) => tokens
             .get(id)
             .cloned()
-            .unwrap_or_else(|| "Removed agent".into()),
+            .unwrap_or_else(|| "removed agent".into()),
         AgentRef::Client(Some(name)) => format!("{name} (no key)"),
-        AgentRef::Client(None) => "Agent (no key)".into(),
+        AgentRef::Client(None) => "agent without a key".into(),
     }
 }
 
 fn item_row(item: &ActivityItem, tokens: &HashMap<i64, String>) -> ItemRow {
-    let (state, state_class) = match item.state {
-        PlaybackState::Accepted => ("Waiting", "offline"),
-        PlaybackState::Playing => ("Playing", "playing"),
-        PlaybackState::Completed => ("Played", "ready"),
-        PlaybackState::Interrupted => ("Stopped", "off"),
-        PlaybackState::Failed => ("Didn't play", "attention"),
+    let (result, problem) = match item.state {
+        PlaybackState::Accepted => ("Waiting", false),
+        PlaybackState::Playing => ("Playing", false),
+        PlaybackState::Completed => ("Played", false),
+        PlaybackState::Interrupted => ("Skipped", false),
+        PlaybackState::Failed => ("Not played", true),
     };
-    let what = match item.kind {
-        ActivityKind::Speech => "Speech",
-        ActivityKind::Cue => "Sound",
-        ActivityKind::Audio => "Audio file",
+    let (kind, quote) = match item.kind {
+        ActivityKind::Speech => (
+            "speech".to_owned(),
+            item.text
+                .as_deref()
+                .map_or_else(|| "Speech".to_owned(), |text| format!("“{text}”")),
+        ),
+        ActivityKind::Cue => {
+            let cue = item.text.as_deref().unwrap_or("cue");
+            (format!("sound “{cue}”"), format!("Sound “{cue}”"))
+        }
+        ActivityKind::Audio => ("audio file".to_owned(), "Audio file".to_owned()),
+    };
+    let devices = item.devices.join(", ");
+    let reached = if devices.is_empty() {
+        "nothing listening".to_owned()
+    } else {
+        devices.clone()
+    };
+    let sent_to = match &item.tag {
+        Some(tag) => format!("tag {tag} · {reached}"),
+        None => reached,
     };
     ItemRow {
         id: item.id.to_string(),
+        at: item.created_at,
         agent: agent_label(&item.agent, tokens),
-        what: what.into(),
+        kind,
+        quote,
         text: item.text.clone(),
-        devices: item.devices.join(", "),
-        state,
-        state_class,
-        when: ago(item.created_at),
-        error: item.error.clone(),
+        speech: item.kind == ActivityKind::Speech,
+        devices,
+        sent_to,
+        result,
+        problem,
         playing: item.state == PlaybackState::Playing,
     }
 }
@@ -295,7 +570,20 @@ impl AppState {
         .unwrap_or_default()
     }
 
-    /// Every device, server outputs first, with its status now.
+    async fn can_sign_out(&self) -> bool {
+        self.auth.needs_password().await
+    }
+
+    fn anything_playing(&self) -> bool {
+        self.setup
+            .server
+            .activity()
+            .live(None)
+            .iter()
+            .any(|item| item.state == PlaybackState::Playing)
+    }
+
+    /// Every device with its state now: server outputs, then browsers.
     async fn device_rows(&self, user: UserId) -> Vec<DeviceRow> {
         let live = self.setup.server.activity().live(None);
         let playing = |name: &str| {
@@ -307,8 +595,8 @@ impl AppState {
         let outputs = self.setup.server.devices().server_outputs(Some(user)).await;
         let mut rows: Vec<DeviceRow> = outputs
             .into_iter()
-            .map(|output: ServerOutput| {
-                let status = if !output.enabled {
+            .map(|output| {
+                let status = if !output.enabled || output.hidden {
                     Status::Off
                 } else if !output.connected {
                     Status::Offline
@@ -317,25 +605,32 @@ impl AppState {
                 } else {
                     Status::Ready
                 };
+                let key = output.key().to_owned();
                 DeviceRow {
-                    kind: if output.hardware_id.is_none() {
-                        "default"
+                    anchor: anchor("out", &key),
+                    icon: server_icon(&output),
+                    hardware: if output.hardware_id.is_none() {
+                        "System default".into()
                     } else {
-                        "speaker"
+                        output.os_name.clone().unwrap_or_default()
                     },
-                    key: output.key().to_owned(),
-                    os_name: output.os_name.clone().unwrap_or_default(),
-                    name: output.name,
+                    key,
+                    server: true,
                     status,
+                    name: output.name,
                     tags: output.tags,
                     enabled: output.enabled,
                     hidden: output.hidden,
-                    connected: output.connected,
+                    browser: String::new(),
                     output: String::new(),
+                    connection: String::new(),
+                    seen: String::new(),
+                    suggestions: Vec::new(),
+                    open: false,
                 }
             })
             .collect();
-        let browsers = blocking(&self.store, move |store| store.user(user).devices())
+        let browsers: Vec<Device> = blocking(&self.store, move |store| store.user(user).devices())
             .await
             .unwrap_or_default();
         let streams = &self.setup.streams;
@@ -345,41 +640,84 @@ impl AppState {
                 .filter(|device| device.kind == DeviceKind::Browser)
                 .map(|device| {
                     let report = streams.page_report(device.id);
-                    let status = if !streams.is_connected(device.id) {
+                    let client = streams.client_info(device.id);
+                    let connected = streams.is_connected(device.id);
+                    let page_state = report.as_ref().map(|report| report.state);
+                    let status = if !connected {
                         Status::Offline
                     } else {
-                        match report.as_ref().map(|report| report.state) {
+                        match page_state {
                             Some(PageState::NeedsTap) => Status::NeedsTap,
-                            Some(PageState::Paused) => Status::Off,
+                            Some(PageState::Paused) => Status::Paused,
                             _ if playing(&device.name) => Status::Playing,
                             _ => Status::Ready,
                         }
                     };
+                    let connection = match (status, client.route) {
+                        (Status::Offline, _) => "—".to_owned(),
+                        (Status::NeedsTap, _) => "Paused by the browser".to_owned(),
+                        (Status::Paused, _) => "Paused on the device".to_owned(),
+                        (_, Some("tcp")) => "Connected (backup route, TCP)".to_owned(),
+                        _ => "Connected".to_owned(),
+                    };
                     DeviceRow {
-                        kind: "phone",
-                        key: String::new(),
-                        os_name: String::new(),
+                        key: device.id.to_string(),
+                        anchor: anchor("browser", &device.id.to_string()),
+                        icon: browser_icon(client.browser.as_deref()),
+                        server: false,
                         status,
                         tags: device.tags,
+                        hardware: String::new(),
                         enabled: true,
                         hidden: false,
-                        connected: status != Status::Offline,
-                        output: report
-                            .and_then(|report| report.output)
-                            .unwrap_or_else(|| "System default".into()),
+                        browser: client.browser.unwrap_or_else(|| "—".into()),
+                        output: if connected {
+                            report
+                                .and_then(|report| report.output)
+                                .unwrap_or_else(|| "Chosen on the device".into())
+                        } else {
+                            "—".into()
+                        },
+                        connection,
+                        seen: if connected {
+                            "Now".into()
+                        } else {
+                            device.last_seen_at.map_or_else(|| "Never".into(), ago)
+                        },
                         name: device.name,
+                        suggestions: Vec::new(),
+                        open: false,
                     }
                 }),
         );
         rows
     }
 
-    fn anything_playing(&self) -> bool {
-        !self.setup.server.activity().live(None).is_empty()
+    fn items(&self, items: &[ActivityItem], tokens: &HashMap<i64, String>) -> Vec<ItemRow> {
+        items.iter().map(|item| item_row(item, tokens)).collect()
+    }
+
+    fn earlier(&self, tokens: &HashMap<i64, String>) -> EarlierFragment {
+        let ended: Vec<ActivityItem> = self
+            .setup
+            .server
+            .activity()
+            .recent(None, 50)
+            .into_iter()
+            .filter(|item| item.state.is_terminal())
+            .take(3)
+            .collect();
+        EarlierFragment {
+            items: self.items(&ended, tokens),
+        }
+    }
+
+    fn now(&self, tokens: &HashMap<i64, String>) -> NowFragment {
+        NowFragment::from(self.items(&self.setup.server.activity().live(None), tokens))
     }
 }
 
-// ---- Layout pieces --------------------------------------------------------
+// ---- Header and live fragments --------------------------------------------
 
 #[derive(Template)]
 #[template(path = "fragments/stop.html")]
@@ -387,10 +725,24 @@ struct StopButton {
     playing: bool,
 }
 
+/// Home's "Now playing": each playing item a card; waiting ones folded
+/// under the first.
 #[derive(Template)]
 #[template(path = "fragments/now.html")]
 struct NowFragment {
-    items: Vec<ItemRow>,
+    playing: Vec<ItemRow>,
+    waiting: Vec<ItemRow>,
+}
+
+impl NowFragment {
+    fn from(items: Vec<ItemRow>) -> Self {
+        let (mut playing, mut waiting): (Vec<_>, Vec<_>) =
+            items.into_iter().partition(|item| item.playing);
+        if playing.is_empty() && !waiting.is_empty() {
+            playing.push(waiting.remove(0));
+        }
+        Self { playing, waiting }
+    }
 }
 
 #[derive(Template)]
@@ -399,7 +751,32 @@ struct DeviceLines {
     rows: Vec<DeviceRow>,
 }
 
+#[derive(Template)]
+#[template(path = "fragments/earlier.html")]
+struct EarlierFragment {
+    items: Vec<ItemRow>,
+}
+
 // ---- Home -----------------------------------------------------------------
+
+pub struct Step {
+    pub number: u8,
+    pub title: &'static str,
+    pub text: &'static str,
+    pub action: &'static str,
+    pub href: &'static str,
+    pub done: bool,
+    pub active: bool,
+}
+
+#[derive(Template)]
+#[template(path = "welcome.html")]
+struct WelcomePage {
+    nav: &'static str,
+    can_sign_out: bool,
+    playing: bool,
+    steps: Vec<Step>,
+}
 
 #[derive(Template)]
 #[template(path = "home.html")]
@@ -407,10 +784,9 @@ struct HomePage {
     nav: &'static str,
     can_sign_out: bool,
     playing: bool,
-    first_run: bool,
     now: NowFragment,
     devices: DeviceLines,
-    recent: Vec<ItemRow>,
+    earlier: EarlierFragment,
 }
 
 async fn home(
@@ -422,32 +798,58 @@ async fn home(
     let user = session.user.id;
     let tokens = state.token_names(user).await;
     let rows = state.device_rows(user).await;
-    let activity = state.setup.server.activity();
-    let recent: Vec<ItemRow> = activity
-        .recent(None, 5)
+    let has_browser = rows.iter().any(|row| !row.server);
+    let has_agent = !tokens.is_empty();
+    // Activity from agents (not Home's own test) also ends the first run.
+    let agents_spoke = state
+        .setup
+        .server
+        .activity()
+        .recent(None, 50)
         .iter()
-        .map(|item| item_row(item, &tokens))
-        .collect();
-    let has_browser = rows.iter().any(|row| row.kind == "phone");
-    let first_run = !has_browser && tokens.is_empty() && recent.is_empty();
+        .any(|item| item.agent != AgentRef::Client(Some(Arc::from("Web UI"))));
+    if !(has_browser && has_agent) && !agents_spoke {
+        let steps = vec![
+            Step {
+                number: 1,
+                title: "Hear it on your phone",
+                text: "Sign in on your phone, then tap Listen.",
+                action: "Add phone",
+                href: "/devices",
+                done: has_browser,
+                active: !has_browser,
+            },
+            Step {
+                number: 2,
+                title: "Connect an agent",
+                text: "One command for Claude Code or Codex.",
+                action: "Connect agent",
+                href: "/agents",
+                done: has_agent,
+                active: has_browser && !has_agent,
+            },
+        ];
+        return page(
+            StatusCode::OK,
+            WelcomePage {
+                nav: "home",
+                can_sign_out: state.can_sign_out().await,
+                playing: state.anything_playing(),
+                steps,
+            },
+        );
+    }
     page(
         StatusCode::OK,
         HomePage {
             nav: "home",
-            can_sign_out: state.auth.needs_password().await,
+            can_sign_out: state.can_sign_out().await,
             playing: state.anything_playing(),
-            first_run,
-            now: NowFragment {
-                items: activity
-                    .live(None)
-                    .iter()
-                    .map(|item| item_row(item, &tokens))
-                    .collect(),
-            },
+            now: state.now(&tokens),
             devices: DeviceLines {
                 rows: rows.into_iter().filter(|row| !row.hidden).collect(),
             },
-            recent,
+            earlier: state.earlier(&tokens),
         },
     )
 }
@@ -459,19 +861,17 @@ async fn now_fragment(
 ) -> Response {
     let session = signed_in!(state, client, headers, "/");
     let tokens = state.token_names(session.user.id).await;
-    page(
-        StatusCode::OK,
-        NowFragment {
-            items: state
-                .setup
-                .server
-                .activity()
-                .live(None)
-                .iter()
-                .map(|item| item_row(item, &tokens))
-                .collect(),
-        },
-    )
+    page(StatusCode::OK, state.now(&tokens))
+}
+
+async fn earlier_fragment(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/");
+    let tokens = state.token_names(session.user.id).await;
+    page(StatusCode::OK, state.earlier(&tokens))
 }
 
 async fn devices_fragment(
@@ -529,7 +929,7 @@ async fn skip(
     done(&headers, "/")
 }
 
-/// Home's test sentence, to the `default` tag.
+/// Home's "Play test": a sentence to the `default` tag.
 async fn test_sentence(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
@@ -553,7 +953,7 @@ async fn events(
 ) -> Response {
     let _ = signed_in!(state, client, headers, "/");
     let mut changes = state.setup.server.activity().subscribe();
-    let stream = async_stream(move |sender| async move {
+    let stream = feed(move |sender| async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
@@ -582,7 +982,7 @@ async fn events(
 }
 
 /// A stream fed by a task, without another dependency.
-fn async_stream<F, Fut>(produce: F) -> impl Stream<Item = Result<Event, Infallible>>
+fn feed<F, Fut>(produce: F) -> impl Stream<Item = Result<Event, Infallible>>
 where
     F: FnOnce(tokio::sync::mpsc::Sender<Event>) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -603,9 +1003,8 @@ struct HistoryPage {
     can_sign_out: bool,
     playing: bool,
     items: Vec<ItemRow>,
-    only_failed: bool,
+    only_problems: bool,
     keep_text: bool,
-    retention_hours: i64,
 }
 
 #[derive(Deserialize)]
@@ -618,34 +1017,32 @@ async fn history(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
     Query(query): Query<HistoryQuery>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> Response {
-    let session = signed_in!(state, client, headers, "/history");
+    // Keep the query (an open card, a filter) through the automatic sign-in.
+    let here = uri
+        .path_and_query()
+        .map_or("/history", |path| path.as_str());
+    let session = signed_in!(state, client, headers, here);
     let tokens = state.token_names(session.user.id).await;
-    let only_failed = query.show == "failed";
+    let only_problems = query.show == "not-played";
     let activity = state.setup.server.activity();
     let items = activity
-        .recent(None, 500)
+        .recent(None, 1_000)
         .iter()
-        .filter(|item| {
-            !only_failed
-                || matches!(
-                    item.state,
-                    PlaybackState::Failed | PlaybackState::Interrupted
-                )
-        })
+        .filter(|item| !only_problems || item.state == PlaybackState::Failed)
         .map(|item| item_row(item, &tokens))
         .collect();
     page(
         StatusCode::OK,
         HistoryPage {
-            nav: "history",
-            can_sign_out: state.auth.needs_password().await,
+            nav: "home",
+            can_sign_out: state.can_sign_out().await,
             playing: state.anything_playing(),
             items,
-            only_failed,
+            only_problems,
             keep_text: activity.keep_text(),
-            retention_hours: activity.retention_seconds() / 3_600,
         },
     )
 }
@@ -658,124 +1055,349 @@ struct DevicesPage {
     nav: &'static str,
     can_sign_out: bool,
     playing: bool,
-    outputs: Vec<DeviceRow>,
-    hidden: Vec<DeviceRow>,
-    browsers: Vec<DeviceRow>,
-    tags: Vec<(String, usize)>,
+    filters: Vec<(String, usize)>,
     filter: String,
+    outputs: Vec<DeviceRow>,
+    hidden_count: usize,
+    show_hidden: bool,
+    browsers: Vec<DeviceRow>,
+    error: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct DevicesQuery {
     #[serde(default)]
     tag: String,
+    #[serde(default)]
+    open: String,
+    #[serde(default)]
+    show: String,
+    #[serde(default)]
+    error: String,
+}
+
+impl DevicesPage {
+    /// The page's own URL with the tag filter and hidden view given.
+    /// A tag filter link that keeps the hidden view as it is.
+    pub fn tag_link(&self, tag: &str) -> String {
+        self.link(tag, self.show_hidden)
+    }
+
+    pub fn link(&self, tag: &str, show_hidden: bool) -> String {
+        let mut query = Vec::new();
+        if !tag.is_empty() {
+            query.push(format!("tag={}", encode(tag)));
+        }
+        if show_hidden {
+            query.push("show=hidden".to_owned());
+        }
+        if query.is_empty() {
+            "/devices".into()
+        } else {
+            format!("/devices?{}", query.join("&"))
+        }
+    }
+
+    pub fn show_value(&self) -> &'static str {
+        if self.show_hidden { "hidden" } else { "" }
+    }
 }
 
 async fn devices(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
     Query(query): Query<DevicesQuery>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> Response {
-    let session = signed_in!(state, client, headers, "/devices");
-    let rows = state.device_rows(session.user.id).await;
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    // Keep the query (an open card, a filter) through the automatic sign-in.
+    let here = uri
+        .path_and_query()
+        .map_or("/devices", |path| path.as_str());
+    let session = signed_in!(state, client, headers, here);
+    let mut rows = state.device_rows(session.user.id).await;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for row in &rows {
         for tag in &row.tags {
             *counts.entry(tag.clone()).or_default() += 1;
         }
     }
-    let mut tags: Vec<(String, usize)> = counts.into_iter().collect();
-    tags.sort();
+    for row in &mut rows {
+        row.open = row.anchor == query.open;
+        row.suggestions = counts
+            .iter()
+            .filter(|(tag, _)| !row.tags.contains(tag))
+            .map(|(tag, uses)| TagRow {
+                tag: tag.clone(),
+                uses: if *uses == 1 {
+                    "1 device".into()
+                } else {
+                    format!("{uses} devices")
+                },
+            })
+            .collect();
+    }
+    let show_hidden = query.show == "hidden";
     let shown = |row: &DeviceRow| query.tag.is_empty() || row.tags.contains(&query.tag);
-    let (mut outputs, mut hidden, mut browsers) = (Vec::new(), Vec::new(), Vec::new());
+    let hidden_count = rows
+        .iter()
+        .filter(|row| row.server && row.hidden && shown(row))
+        .count();
+    let (mut outputs, mut browsers) = (Vec::new(), Vec::new());
     for row in rows {
         if !shown(&row) {
             continue;
         }
-        if row.kind == "phone" {
+        if !row.server {
             browsers.push(row);
-        } else if row.hidden {
-            hidden.push(row);
-        } else {
+        } else if !row.hidden || show_hidden {
             outputs.push(row);
         }
     }
+    let error = match query.error.as_str() {
+        "" => None,
+        "name" => Some(
+            "That name can't be used: names are unique and use letters, digits, “.”, “_” or “-”."
+                .to_owned(),
+        ),
+        "tag" => Some("Tags use lowercase letters, digits and hyphens.".to_owned()),
+        _ => Some("That didn't work.".to_owned()),
+    };
     page(
         StatusCode::OK,
         DevicesPage {
             nav: "devices",
-            can_sign_out: state.auth.needs_password().await,
+            can_sign_out: state.can_sign_out().await,
             playing: state.anything_playing(),
-            outputs,
-            hidden,
-            browsers,
-            tags,
+            filters: counts.into_iter().collect(),
             filter: query.tag,
+            outputs,
+            hidden_count,
+            show_hidden,
+            browsers,
+            error,
         },
     )
 }
 
+/// One change to a device, from its card.
 #[derive(Deserialize)]
-struct OutputForm {
-    name: String,
+struct DeviceChange {
+    action: String,
     #[serde(default)]
-    tags: String,
-    /// Checkbox: present when on.
-    enabled: Option<String>,
+    value: String,
+    /// The tag field: a chip's ×, or a suggestion picked.
+    remove: Option<String>,
+    pick: Option<String>,
+    /// Where to come back to: the page's tag filter and hidden view.
     #[serde(default)]
-    hidden: Option<String>,
+    tag: String,
+    #[serde(default)]
+    show: String,
 }
 
-fn split_tags(text: &str) -> Vec<String> {
-    let mut tags: Vec<String> = text
-        .split(|character: char| character == ',' || character.is_whitespace())
-        .filter(|tag| !tag.is_empty())
-        .map(str::to_owned)
-        .collect();
-    tags.sort();
-    tags.dedup();
-    tags
+impl DeviceChange {
+    /// The tag field posts `action=tags` with what was pressed; make that
+    /// one `tag-add` or `tag-remove`.
+    fn normalized(mut self) -> Self {
+        if self.action == "tags" {
+            if let Some(tag) = self.remove.take() {
+                self.action = "tag-remove".into();
+                self.value = tag;
+            } else {
+                self.action = "tag-add".into();
+                if let Some(tag) = self.pick.take() {
+                    self.value = tag;
+                }
+            }
+        }
+        self
+    }
+
+    fn back(&self, open: &str, error: Option<&str>) -> Response {
+        let mut query = Vec::new();
+        if !self.tag.is_empty() {
+            query.push(format!("tag={}", encode(&self.tag)));
+        }
+        if self.show == "hidden" {
+            query.push("show=hidden".into());
+        }
+        if !open.is_empty() {
+            query.push(format!("open={open}"));
+        }
+        if let Some(error) = error {
+            query.push(format!("error={error}"));
+        }
+        let query = if query.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", query.join("&"))
+        };
+        let fragment = if open.is_empty() {
+            String::new()
+        } else {
+            format!("#{open}")
+        };
+        back(&format!("/devices{query}{fragment}"))
+    }
 }
 
-/// Save a server output's settings: name, tags, on/off, hidden.
-async fn save_output(
+/// Tags: lowercase letters, digits and hyphens (Components board).
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 32
+        && tag
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn with_tag(tags: &[String], action: &str, value: &str) -> Option<Vec<String>> {
+    let mut tags = tags.to_vec();
+    match action {
+        "tag-add" => {
+            let tag = value.trim().to_lowercase();
+            if !valid_tag(&tag) {
+                return None;
+            }
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        "tag-remove" => tags.retain(|tag| tag != value),
+        _ => {}
+    }
+    Some(tags)
+}
+
+/// A server output: on/off, hide/unhide, rename, tags.
+async fn change_output(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
     Path(key): Path<String>,
     headers: HeaderMap,
-    Form(form): Form<OutputForm>,
+    Form(change): Form<DeviceChange>,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/devices");
-    let known = state
+    let user = session.user.id;
+    let change = change.normalized();
+    let Some(output) = state
         .setup
         .server
         .devices()
-        .server_outputs(Some(session.user.id))
+        .server_outputs(Some(user))
         .await
         .into_iter()
-        .any(|output| output.key() == key);
-    if !known {
+        .find(|output| output.key() == key)
+    else {
         return (StatusCode::NOT_FOUND, "no such output\n").into_response();
-    }
-    let settings = ServerOutputSettings {
-        hardware_id: if key == SYSTEM_DEFAULT_HARDWARE_ID {
-            SYSTEM_DEFAULT_HARDWARE_ID.to_owned()
-        } else {
-            key
-        },
-        name: form.name.trim().to_owned(),
-        tags: split_tags(&form.tags),
-        enabled: form.enabled.is_some(),
-        hidden: form.hidden.is_some_and(|value| value == "1"),
     };
-    let user = session.user.id;
+    let open = anchor("out", &key);
+    let mut settings = ServerOutputSettings {
+        hardware_id: output
+            .hardware_id
+            .clone()
+            .unwrap_or_else(|| SYSTEM_DEFAULT_HARDWARE_ID.to_owned()),
+        name: output.name.clone(),
+        tags: output.tags.clone(),
+        enabled: output.enabled,
+        hidden: output.hidden,
+    };
+    match change.action.as_str() {
+        "on" => {
+            settings.enabled = true;
+            settings.hidden = false;
+        }
+        "off" => settings.enabled = false,
+        // Hiding also switches it off (Devices board).
+        "hide" => {
+            settings.hidden = true;
+            settings.enabled = false;
+        }
+        "unhide" => settings.hidden = false,
+        "rename" => settings.name = change.value.trim().to_owned(),
+        "tag-add" | "tag-remove" => match with_tag(&settings.tags, &change.action, &change.value) {
+            Some(tags) => settings.tags = tags,
+            None => return change.back(&open, Some("tag")),
+        },
+        _ => return (StatusCode::BAD_REQUEST, "unknown change\n").into_response(),
+    }
+    let open = if change.action == "hide" {
+        String::new()
+    } else {
+        open
+    };
     match blocking(&state.store, move |store| {
         store.user(user).save_server_output(&settings)
     })
     .await
     {
-        Ok(()) => done(&headers, "/devices"),
+        Ok(()) => change.back(&open, None),
+        Err(response) if response.status() == StatusCode::UNPROCESSABLE_ENTITY => {
+            change.back(&open, Some("name"))
+        }
+        Err(response) => response,
+    }
+}
+
+/// A browser device: rename, tags.
+async fn change_browser(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Form(change): Form<DeviceChange>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/devices");
+    let user = session.user.id;
+    let change = change.normalized();
+    let devices = match blocking(&state.store, move |store| store.user(user).devices()).await {
+        Ok(devices) => devices,
+        Err(response) => return response,
+    };
+    let Some(device) = devices
+        .into_iter()
+        .find(|device| device.id == id && device.kind == DeviceKind::Browser)
+    else {
+        return (StatusCode::NOT_FOUND, "no such device\n").into_response();
+    };
+    let open = anchor("browser", &id.to_string());
+    let result = match change.action.as_str() {
+        "rename" => {
+            let new_name = change.value.trim().to_owned();
+            // A server output's name is taken too.
+            let taken = state
+                .setup
+                .server
+                .devices()
+                .server_outputs(None)
+                .await
+                .iter()
+                .any(|output| output.name == new_name);
+            if taken {
+                return change.back(&open, Some("name"));
+            }
+            blocking(&state.store, move |store| {
+                store.user(user).rename_device(&device.name, &new_name)
+            })
+            .await
+        }
+        "tag-add" | "tag-remove" => {
+            let Some(tags) = with_tag(&device.tags, &change.action, &change.value) else {
+                return change.back(&open, Some("tag"));
+            };
+            blocking(&state.store, move |store| {
+                let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+                store.user(user).set_device_tags(&device.name, &tags)
+            })
+            .await
+        }
+        _ => return (StatusCode::BAD_REQUEST, "unknown change\n").into_response(),
+    };
+    match result {
+        Ok(()) => change.back(&open, None),
+        Err(response) if response.status() == StatusCode::UNPROCESSABLE_ENTITY => {
+            change.back(&open, Some("name"))
+        }
         Err(response) => response,
     }
 }
@@ -784,9 +1406,15 @@ async fn save_output(
 
 pub struct AgentRow {
     pub name: String,
-    pub created: String,
-    pub last_used: String,
+    pub last: String,
+    pub created_at: i64,
     pub from: String,
+}
+
+pub struct Command {
+    pub tool: &'static str,
+    pub label: &'static str,
+    pub text: String,
 }
 
 #[derive(Template)]
@@ -798,20 +1426,43 @@ struct AgentsPage {
     agents: Vec<AgentRow>,
     guests: bool,
     /// Shown once, right after connecting.
-    connected: Option<Connected>,
+    connected: Option<String>,
+    commands: Vec<Command>,
     error: Option<String>,
+    /// Show the name form open (after an error).
+    asking: bool,
 }
 
-pub struct Connected {
-    pub name: String,
-    pub tool: String,
-    pub command: String,
+/// The command (or snippet) that connects each kind of agent, with its key.
+/// Codex reads a bearer token only from an environment variable.
+fn connect_commands(url: &str, key: &str) -> Vec<Command> {
+    vec![
+        Command {
+            tool: "claude",
+            label: "Claude Code",
+            text: format!(
+                "claude mcp add --transport http agent-speak {url} \\\n  --header \"Authorization: Bearer {key}\""
+            ),
+        },
+        Command {
+            tool: "codex",
+            label: "Codex",
+            text: format!(
+                "codex mcp add agent-speak --url {url} \\\n  --bearer-token-env-var AGENT_SPEAK_TOKEN\n# where Codex runs, for example in ~/.profile:\nexport AGENT_SPEAK_TOKEN={key}"
+            ),
+        },
+        Command {
+            tool: "other",
+            label: "Other",
+            text: format!("MCP server URL:  {url}\nHeader:          Authorization: Bearer {key}"),
+        },
+    ]
 }
 
 async fn agents_page(
     state: &AppState,
     user: UserId,
-    connected: Option<Connected>,
+    connected: Option<(String, Vec<Command>)>,
     error: Option<String>,
 ) -> Response {
     let listed = blocking(&state.store, move |store| {
@@ -829,23 +1480,33 @@ async fn agents_page(
     } else {
         StatusCode::OK
     };
+    let (connected, commands) = match connected {
+        Some((name, commands)) => (Some(name), commands),
+        None => (None, Vec::new()),
+    };
     page(
         status,
         AgentsPage {
             nav: "agents",
-            can_sign_out: state.auth.needs_password().await,
+            can_sign_out: state.can_sign_out().await,
             playing: state.anything_playing(),
             agents: tokens
                 .into_iter()
                 .map(|token| AgentRow {
                     name: token.name,
-                    created: ago(token.created_at),
-                    last_used: token.last_used_at.map_or_else(|| "Never".into(), ago),
-                    from: token.last_used_from.unwrap_or_default(),
+                    last: match token.last_used_at {
+                        None => "Not used yet".into(),
+                        Some(at) if now() - at < 120 => "Active now".into(),
+                        Some(at) => ago(at),
+                    },
+                    created_at: token.created_at,
+                    from: token.last_used_from.unwrap_or_else(|| "—".into()),
                 })
                 .collect(),
             guests,
             connected,
+            commands,
+            asking: error.is_some(),
             error,
         },
     )
@@ -863,20 +1524,6 @@ async fn agents(
 #[derive(Deserialize)]
 struct ConnectForm {
     name: String,
-    tool: String,
-}
-
-/// The one command (or snippet) that connects an agent, with its key.
-fn connect_command(tool: &str, url: &str, key: &str) -> String {
-    match tool {
-        "claude-code" => format!(
-            "claude mcp add --transport http agent-speak {url} --header \"Authorization: Bearer {key}\""
-        ),
-        "codex" => format!(
-            "# ~/.codex/config.toml\n[mcp_servers.agent-speak]\nurl = \"{url}\"\nhttp_headers = {{ Authorization = \"Bearer {key}\" }}"
-        ),
-        _ => format!("URL: {url}\nHeader: Authorization: Bearer {key}"),
-    }
 }
 
 async fn connect_agent(
@@ -903,11 +1550,9 @@ async fn connect_agent(
         Ok(secret) => secret,
         Err(_) => {
             let message = if crate::config::valid_entry_id(&name) {
-                format!("An agent named `{name}` already exists.")
+                format!("An agent named “{name}” already exists.")
             } else {
-                format!(
-                    "`{name}` isn't a valid name: use letters, digits, `.`, `_` or `-`, starting with a letter or digit."
-                )
+                "Use letters, digits, “.”, “_” or “-”, starting with a letter or digit.".to_owned()
             };
             return agents_page(&state, user, None, Some(message)).await;
         }
@@ -918,17 +1563,8 @@ async fn connect_agent(
         .unwrap_or("localhost");
     let scheme = if client.https { "https" } else { "http" };
     let url = format!("{scheme}://{host}/mcp");
-    let (tool, label) = match form.tool.as_str() {
-        "claude-code" => ("claude-code", "Claude Code"),
-        "codex" => ("codex", "Codex"),
-        _ => ("other", "another agent"),
-    };
-    let connected = Connected {
-        name,
-        tool: label.into(),
-        command: connect_command(tool, &url, secret.expose()),
-    };
-    let mut response = agents_page(&state, user, Some(connected), None).await;
+    let commands = connect_commands(&url, secret.expose());
+    let mut response = agents_page(&state, user, Some((name, commands)), None).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -953,12 +1589,56 @@ async fn remove_agent(
     })
     .await
     {
-        Ok(()) => done(&headers, "/agents"),
+        Ok(()) => back("/agents"),
+        Err(response) => response,
+    }
+}
+
+#[derive(Deserialize)]
+struct SwitchForm {
+    on: String,
+}
+
+async fn set_guests(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<SwitchForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/agents");
+    let user = session.user.id;
+    let actor = session.user.name.clone();
+    let on = form.on == "1";
+    match blocking(&state.store, move |store| {
+        store
+            .user(user)
+            .workspace(DEFAULT_WORKSPACE)?
+            .set_guest_agents(on, &actor)
+    })
+    .await
+    {
+        Ok(()) => back("/agents#guests"),
         Err(response) => response,
     }
 }
 
 // ---- Settings -------------------------------------------------------------
+
+pub struct Address {
+    pub address: String,
+    pub protocol: &'static str,
+}
+
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+    pub current: bool,
+}
+
+pub struct AuditRow {
+    pub at: i64,
+    pub text: String,
+}
 
 #[derive(Template)]
 #[template(path = "settings.html")]
@@ -966,127 +1646,297 @@ struct SettingsPage {
     nav: &'static str,
     can_sign_out: bool,
     playing: bool,
-    http: Vec<String>,
-    udp: String,
-    tcp: String,
+    open: String,
+    addresses: Vec<Address>,
+    audio: String,
     proxies: Vec<String>,
     voice: String,
-    guests: bool,
-    allowed: String,
+    reach_some: bool,
+    reach_names: Vec<Choice>,
+    reach_tags: Vec<Choice>,
     keep_text: bool,
-    retention_hours: i64,
+    retention: String,
+    retention_choices: Vec<Choice>,
     log: Vec<AuditRow>,
+    version: &'static str,
+    running_for: String,
 }
 
-pub struct AuditRow {
-    pub when: String,
-    pub actor: String,
-    pub action: String,
-    pub target: String,
+impl SettingsPage {
+    pub fn is_open(&self, section: &str) -> bool {
+        self.open == section
+    }
+
+    pub fn reach_summary(&self) -> &'static str {
+        if self.reach_some {
+            "Only some"
+        } else {
+            "All devices"
+        }
+    }
+
+    pub fn history_summary(&self) -> String {
+        let what = if self.keep_text {
+            "Activity and text"
+        } else {
+            "Activity only"
+        };
+        format!("{what} · {}", self.retention)
+    }
+
+    pub fn network_summary(&self) -> String {
+        let count = self.addresses.len();
+        let mut protocols: Vec<&str> = self
+            .addresses
+            .iter()
+            .map(|address| address.protocol)
+            .collect();
+        protocols.dedup();
+        format!(
+            "{count} {} · {}",
+            if count == 1 { "address" } else { "addresses" },
+            protocols.join(", ")
+        )
+    }
+}
+
+/// Each address the web UI can be opened at, with its protocol. A
+/// wildcard listener lists this machine's interface addresses.
+fn reachable(bound: &[SocketAddr]) -> Vec<Address> {
+    let mut found: Vec<SocketAddr> = Vec::new();
+    for address in bound {
+        if address.ip().is_unspecified() {
+            let mut ips: Vec<IpAddr> = if_addrs::get_if_addrs()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|interface| interface.ip())
+                .filter(|ip| match ip {
+                    IpAddr::V4(_) => address.is_ipv4(),
+                    // Link-local addresses need a zone; leave them out.
+                    IpAddr::V6(v6) => address.is_ipv6() && (v6.segments()[0] & 0xffc0) != 0xfe80,
+                })
+                .collect();
+            ips.sort_by_key(|ip| (!ip.is_loopback(), *ip));
+            ips.dedup();
+            found.extend(
+                ips.into_iter()
+                    .map(|ip| SocketAddr::new(ip, address.port())),
+            );
+        } else {
+            found.push(*address);
+        }
+    }
+    found.dedup();
+    found
+        .into_iter()
+        .map(|address| Address {
+            address: format!("http://{address}"),
+            protocol: "HTTP",
+        })
+        .collect()
+}
+
+fn audit_text(entry: &AuditEntry) -> String {
+    let detail = entry.detail.as_str();
+    match entry.action.as_str() {
+        "user.create" => "Created the owner".into(),
+        "password.set" => "Set a password".into(),
+        "password.clear" => "Removed the password".into(),
+        "session.start" => "Signed in".into(),
+        "session.end" => "Signed out".into(),
+        "device.add" => format!("Added device {detail}"),
+        "device.remove" => format!("Removed device {detail}"),
+        "device.rename" => match detail.split_once(" -> ") {
+            Some((old, new)) => format!("Renamed device {old} to {new}"),
+            None => format!("Renamed device {detail}"),
+        },
+        "device.tags" => format!("Changed the tags of {detail}"),
+        "output.save" => format!("Changed output {detail}"),
+        "token.create" => format!("Connected agent {detail}"),
+        "token.revoke" => format!("Removed agent {detail}"),
+        "guest.enable" => "Allowed agents without a key".into(),
+        "guest.disable" => "Refused agents without a key".into(),
+        "reach.set" => format!("Agents can reach: {detail}"),
+        other if detail.is_empty() => other.to_owned(),
+        other => format!("{other} {detail}"),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct SettingsQuery {
+    #[serde(default)]
+    open: String,
 }
 
 async fn settings(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    Query(query): Query<SettingsQuery>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> Response {
-    let session = signed_in!(state, client, headers, "/settings");
+    // Keep the query (an open card, a filter) through the automatic sign-in.
+    let here = uri
+        .path_and_query()
+        .map_or("/settings", |path| path.as_str());
+    let session = signed_in!(state, client, headers, here);
     let user = session.user.id;
     let loaded = blocking(&state.store, move |store| {
-        let guests = store.guest_workspace()?.is_some();
         let (names, tags) = store
             .user(user)
             .workspace(DEFAULT_WORKSPACE)?
             .allowed_selectors()?;
-        let log: Vec<AuditEntry> = store.audit_entries(50)?;
-        Ok((guests, names, tags, log))
+        let log: Vec<AuditEntry> = store.audit_entries(30)?;
+        Ok((names, tags, log))
     })
     .await;
-    let (guests, names, tags, log) = match loaded {
+    let (names, tags, log) = match loaded {
         Ok(loaded) => loaded,
         Err(response) => return response,
     };
+    let rows = state.device_rows(user).await;
+    let mut all_names: Vec<String> = rows
+        .iter()
+        .filter(|row| !row.hidden)
+        .map(|row| row.name.clone())
+        .collect();
+    all_names.extend(names.iter().cloned());
+    all_names.sort();
+    all_names.dedup();
+    let mut all_tags: Vec<String> = rows.iter().flat_map(|row| row.tags.clone()).collect();
+    all_tags.extend(tags.iter().cloned());
+    all_tags.sort();
+    all_tags.dedup();
     let network = &state.setup.network;
-    let activity = state.setup.server.activity();
-    let allowed = if names.is_empty() && tags.is_empty() {
-        "Every device".to_owned()
-    } else {
-        names
-            .iter()
-            .map(|name| format!("device {name}"))
-            .chain(tags.iter().map(|tag| format!("tag {tag}")))
-            .collect::<Vec<_>>()
-            .join(", ")
+    let audio = match (network.udp, network.tcp) {
+        (Some(udp), Some(tcp)) if tcp.port() == udp.port().wrapping_add(1) => {
+            format!("udp/tcp {}–{}", udp.port(), tcp.port())
+        }
+        (Some(udp), Some(tcp)) => format!("udp {} · tcp {}", udp.port(), tcp.port()),
+        (Some(udp), None) => format!("udp {}", udp.port()),
+        _ => "—".into(),
     };
+    let activity = state.setup.server.activity();
+    let retention = activity.retention_seconds();
     page(
         StatusCode::OK,
         SettingsPage {
             nav: "settings",
-            can_sign_out: state.auth.needs_password().await,
+            can_sign_out: state.can_sign_out().await,
             playing: state.anything_playing(),
-            http: network
-                .http
-                .iter()
-                .map(|address| format!("http://{address}/ (HTTP)"))
-                .collect(),
-            udp: network
-                .udp
-                .map_or_else(|| "Not listening".into(), |address| address.to_string()),
-            tcp: network
-                .tcp
-                .map_or_else(|| "Not listening".into(), |address| address.to_string()),
+            open: query.open,
+            addresses: reachable(&network.http),
+            audio,
             proxies: network
                 .trusted_proxies
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
             voice: state.setup.server.voice_summary(),
-            guests,
-            allowed,
-            keep_text: activity.keep_text(),
-            retention_hours: activity.retention_seconds() / 3_600,
-            log: log
+            reach_some: !(names.is_empty() && tags.is_empty()),
+            reach_names: all_names
                 .into_iter()
-                .map(|entry| AuditRow {
-                    when: ago(entry.at),
-                    actor: entry.actor,
-                    action: entry.action,
-                    target: entry.detail,
+                .map(|name| Choice {
+                    current: names.contains(&name),
+                    value: format!("device:{name}"),
+                    label: name,
                 })
                 .collect(),
+            reach_tags: all_tags
+                .into_iter()
+                .map(|tag| Choice {
+                    current: tags.contains(&tag),
+                    value: format!("tag:{tag}"),
+                    label: tag,
+                })
+                .collect(),
+            keep_text: activity.keep_text(),
+            retention: retention_label(retention),
+            retention_choices: RETENTION_CHOICES
+                .iter()
+                .map(|&seconds| Choice {
+                    value: seconds.to_string(),
+                    label: retention_label(seconds),
+                    current: seconds == retention,
+                })
+                .collect(),
+            log: log
+                .iter()
+                .map(|entry| AuditRow {
+                    at: entry.at,
+                    text: audit_text(entry),
+                })
+                .collect(),
+            version: env!("CARGO_PKG_VERSION"),
+            running_for: span(now() - state.started.unix_timestamp()),
         },
     )
 }
 
 #[derive(Deserialize)]
-struct SettingsForm {
+struct HistorySettingsForm {
     keep_text: Option<String>,
-    retention_hours: i64,
-    guests: Option<String>,
+    retention: Option<i64>,
 }
 
-async fn save_settings(
+/// "Keep what was said" (a switch: acts at once) and "Keep for".
+async fn save_history_settings(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
     headers: HeaderMap,
-    Form(form): Form<SettingsForm>,
+    Form(form): Form<HistorySettingsForm>,
+) -> Response {
+    let _ = signed_in!(state, client, headers, "/settings");
+    let activity = state.setup.server.activity();
+    if let Some(keep) = form.keep_text {
+        activity.set_keep_text(keep == "1");
+    }
+    if let Some(seconds) = form.retention
+        && RETENTION_CHOICES.contains(&seconds)
+    {
+        activity.set_retention_seconds(seconds);
+    }
+    back("/settings?open=history#history")
+}
+
+#[derive(Deserialize)]
+struct ReachForm {
+    /// "all", or a `device:NAME` / `tag:TAG` to switch on or off.
+    change: String,
+}
+
+async fn save_reach(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<ReachForm>,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/settings");
-    let activity = state.setup.server.activity();
-    activity.set_keep_text(form.keep_text.is_some());
-    activity.set_retention_seconds(form.retention_hours.clamp(1, 24 * 30) * 3_600);
-    let guests = form.guests.is_some();
-    let actor = session.user.name.clone();
     let user = session.user.id;
+    let actor = session.user.name.clone();
     match blocking(&state.store, move |store| {
-        store
-            .user(user)
-            .workspace(DEFAULT_WORKSPACE)?
-            .set_guest_agents(guests, &actor)
+        let workspace = store.user(user).workspace(DEFAULT_WORKSPACE)?;
+        let (mut names, mut tags) = workspace.allowed_selectors()?;
+        let flip = |list: &mut Vec<String>, value: &str| {
+            if let Some(index) = list.iter().position(|item| item == value) {
+                list.remove(index);
+            } else {
+                list.push(value.to_owned());
+            }
+        };
+        if form.change == "all" {
+            names.clear();
+            tags.clear();
+        } else if let Some(name) = form.change.strip_prefix("device:") {
+            flip(&mut names, name);
+        } else if let Some(tag) = form.change.strip_prefix("tag:") {
+            flip(&mut tags, tag);
+        }
+        workspace.set_allowed_selectors(&names, &tags, &actor)
     })
     .await
     {
-        Ok(()) => done(&headers, "/settings"),
+        Ok(()) => back("/settings?open=reach#reach"),
         Err(response) => response,
     }
 }

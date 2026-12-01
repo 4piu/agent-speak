@@ -378,12 +378,16 @@ impl AgentSpeakServer {
             return "Speech is off".into();
         }
         match &self.profile.tts.provider {
-            TtsProvider::System(system) if system.voice_id.is_empty() => {
-                "System voice (default)".into()
-            }
-            TtsProvider::System(system) => format!("System voice `{}`", system.voice_id),
+            TtsProvider::System(system) if system.voice_id.is_empty() => "System voice".into(),
+            TtsProvider::System(system) => format!("System voice · {}", system.voice_id),
             TtsProvider::Utterpipe(provider) => {
-                format!("UtterPipe provider `{}`", provider.provider)
+                let voice = ["voice", "voice_id", "speaker"]
+                    .iter()
+                    .find_map(|key| provider.provider_options.get(*key)?.as_str());
+                match voice {
+                    Some(voice) => format!("{} · {voice}", provider.provider),
+                    None => provider.provider.clone(),
+                }
             }
         }
     }
@@ -471,28 +475,69 @@ impl AgentSpeakServer {
 
     /// The devices a call goes to, by the agent's `device` or `tag`
     /// (design.md §5): each one's name, for history, and its route.
+    ///
+    /// Also returns the tag asked for, if any, for the activity view. A
+    /// call that finds nothing listening is shown there as not played.
     async fn resolve_devices(
         &self,
         caller: &Caller,
         device: Option<String>,
         tag: Option<String>,
-    ) -> Result<Vec<(String, OutputTarget)>, ToolFailure> {
+        kind: ActivityKind,
+        live_text: Option<&str>,
+    ) -> Result<(Vec<(String, OutputTarget)>, Option<String>), ToolFailure> {
         let selector = Selector::from_arguments(device, tag)
             .map_err(|error| ToolFailure::new("invalid_selector", error.to_string(), false))?;
+        let tag = match &selector {
+            Selector::Tag(tag) => Some(tag.chars().filter(|c| !c.is_control()).take(64).collect()),
+            Selector::Device(_) => None,
+        };
         let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
-        let found = devices::resolve(&devices, &allowed, &selector).map_err(|error| {
-            // Nothing listening may change any moment; an unknown name won't.
-            let retryable = matches!(error, devices::ResolveError::NothingListening(_));
-            ToolFailure::new(error.code(), error.to_string(), retryable)
-        })?;
-        found
+        let found = match devices::resolve(&devices, &allowed, &selector) {
+            Ok(found) => found,
+            Err(error) => {
+                // Nothing listening may change any moment; an unknown name won't.
+                let retryable = matches!(error, devices::ResolveError::NothingListening(_));
+                if retryable {
+                    let now = OffsetDateTime::now_utc().unix_timestamp();
+                    self.activity.record(ActivityItem {
+                        id: Uuid::new_v4(),
+                        namespace: caller.namespace,
+                        agent: caller.agent.clone(),
+                        kind,
+                        text: live_text
+                            .filter(|_| kind != ActivityKind::Speech || self.activity.keep_text())
+                            .map(str::to_owned),
+                        devices: Vec::new(),
+                        tag: tag.clone(),
+                        state: PlaybackState::Failed,
+                        error: Some("nothing listening".into()),
+                        created_at: now,
+                        ended_at: Some(now),
+                    });
+                }
+                return Err(ToolFailure::new(error.code(), error.to_string(), retryable));
+            }
+        };
+        let targets = found
             .into_iter()
             .map(|device| match &device.route {
                 Route::Server(target) => (device.name.clone(), target.clone()),
                 Route::Browser(id) => (device.name.clone(), OutputTarget::Browser(*id)),
             })
-            .map(Ok)
-            .collect()
+            .collect();
+        Ok((targets, tag))
+    }
+
+    #[cfg(test)]
+    async fn resolve_targets(
+        &self,
+        device: Option<String>,
+        tag: Option<String>,
+    ) -> Result<Vec<(String, OutputTarget)>, ToolFailure> {
+        self.resolve_devices(&Caller::LOCAL, device, tag, ActivityKind::Speech, None)
+            .await
+            .map(|(targets, _)| targets)
     }
 
     /// Queue one item: one job per device, seen by the agent as one item.
@@ -507,6 +552,7 @@ impl AgentSpeakServer {
         mode: ConcurrencyMode,
         history_metadata: HistoryMetadata,
         live_text: Option<String>,
+        tag: Option<String>,
     ) -> Result<AcceptanceOutput, ToolFailure> {
         self.activity.record(ActivityItem {
             id: playback_id,
@@ -519,6 +565,7 @@ impl AgentSpeakServer {
             },
             text: live_text,
             devices: jobs.iter().map(|(lane, _)| lane.clone()).collect(),
+            tag,
             state: PlaybackState::Accepted,
             error: None,
             created_at: OffsetDateTime::now_utc().unix_timestamp(),
@@ -787,8 +834,12 @@ impl AgentSpeakServer {
                 Ok(options) => options,
                 Err(error) => return error.into_result(),
             };
-        let targets = match self.resolve_devices(&caller, input.device, input.tag).await {
-            Ok(targets) => targets,
+        let (kind, text) = (ActivityKind::Cue, Some(cue.id.as_str()));
+        let (targets, tag) = match self
+            .resolve_devices(&caller, input.device, input.tag, kind, text)
+            .await
+        {
+            Ok(found) => found,
             Err(error) => return error.into_result(),
         };
         let device_names = targets
@@ -825,6 +876,7 @@ impl AgentSpeakServer {
                 concurrency,
                 history_metadata,
                 Some(cue.id.clone()),
+                tag,
             )
             .await
         {
@@ -868,8 +920,12 @@ impl AgentSpeakServer {
             Ok(options) => options,
             Err(error) => return error.into_result(),
         };
-        let targets = match self.resolve_devices(&caller, input.device, input.tag).await {
-            Ok(targets) => targets,
+        let (kind, text) = (ActivityKind::Speech, Some(input.text.as_str()));
+        let (targets, tag) = match self
+            .resolve_devices(&caller, input.device, input.tag, kind, text)
+            .await
+        {
+            Ok(found) => found,
             Err(error) => return error.into_result(),
         };
         let device_names = targets
@@ -925,6 +981,7 @@ impl AgentSpeakServer {
                 concurrency,
                 history_metadata,
                 Some(input.text.clone()),
+                tag,
             )
             .await
         {
@@ -954,8 +1011,12 @@ impl AgentSpeakServer {
             Ok(options) => options,
             Err(error) => return error.into_result(),
         };
-        let targets = match self.resolve_devices(&caller, input.device, input.tag).await {
-            Ok(targets) => targets,
+        let (kind, text) = (ActivityKind::Audio, None);
+        let (targets, tag) = match self
+            .resolve_devices(&caller, input.device, input.tag, kind, text)
+            .await
+        {
+            Ok(found) => found,
             Err(error) => return error.into_result(),
         };
         let device_names = targets
@@ -999,6 +1060,7 @@ impl AgentSpeakServer {
                 concurrency,
                 history_metadata,
                 None,
+                tag,
             )
             .await
         {
@@ -1726,10 +1788,7 @@ tags = ["office"]
         let server = profile_server(&source, directory.path());
 
         assert_eq!(
-            server
-                .resolve_devices(&Caller::LOCAL, None, None)
-                .await
-                .unwrap(),
+            server.resolve_targets(None, None).await.unwrap(),
             [("speakers".to_owned(), OutputTarget::SystemDefault)]
         );
         let code =
@@ -1737,33 +1796,21 @@ tags = ["office"]
         // Configured, but that hardware isn't on this host: known, not
         // listening (outputs are discovered; the profile only overrides).
         assert_eq!(
-            code(
-                server
-                    .resolve_devices(&Caller::LOCAL, Some("desk".into()), None)
-                    .await
-            ),
+            code(server.resolve_targets(Some("desk".into()), None).await),
             "nothing_listening"
         );
         assert_eq!(
-            code(
-                server
-                    .resolve_devices(&Caller::LOCAL, Some("garage".into()), None)
-                    .await
-            ),
+            code(server.resolve_targets(Some("garage".into()), None).await),
             "unknown_device"
         );
         assert_eq!(
-            code(
-                server
-                    .resolve_devices(&Caller::LOCAL, None, Some("kitchen".into()))
-                    .await
-            ),
+            code(server.resolve_targets(None, Some("kitchen".into())).await),
             "nothing_listening"
         );
         assert_eq!(
             code(
                 server
-                    .resolve_devices(&Caller::LOCAL, Some("desk".into()), Some("office".into()))
+                    .resolve_targets(Some("desk".into()), Some("office".into()))
                     .await
             ),
             "invalid_selector"
@@ -1771,7 +1818,7 @@ tags = ["office"]
         // A tag reaches every listening device carrying it.
         assert_eq!(
             server
-                .resolve_devices(&Caller::LOCAL, None, Some("office".into()))
+                .resolve_targets(None, Some("office".into()))
                 .await
                 .unwrap(),
             [("speakers".to_owned(), OutputTarget::SystemDefault)]

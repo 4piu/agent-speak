@@ -1,0 +1,22 @@
+{% extends "app.html" %}
+{% block title %}Agent Speak{% endblock %}
+{% block main %}
+<main class="page welcome">
+<h1>Let's get your agents talking</h1>
+<ol class="steps">
+{% for step in steps %}
+<li class="step{% if step.active %} active{% endif %}{% if step.done %} done{% endif %}">
+<span class="step-number" aria-hidden="true">{% if step.done %}{{ crate::web::pages::icon("check", 18)|safe }}{% else %}{{ step.number }}{% endif %}</span>
+<div class="step-body">
+<h2>{{ step.title }}{% if step.done %} <span class="visually-hidden">(done)</span>{% endif %}</h2>
+<p>{{ step.text }}</p>
+<div><a class="btn tall{% if step.active %} primary{% endif %}" href="{{ step.href }}">{{ step.action }}</a></div>
+</div>
+</li>
+{% endfor %}
+</ol>
+<div class="welcome-test">
+<form method="post" action="/test" hx-post="/test" hx-swap="none"><button class="btn tall" type="submit">Play test</button></form>
+</div>
+</main>
+{% endblock %}

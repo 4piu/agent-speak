@@ -1334,6 +1334,59 @@ impl WorkspaceScope<'_> {
         Ok((names, tags))
     }
 
+    /// Set the device names and tags this workspace's agents may use; both
+    /// empty means all of the user's devices.
+    pub fn set_allowed_selectors(
+        &self,
+        names: &[String],
+        tags: &[String],
+        actor: &str,
+    ) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let owned: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = ?1 AND user_id = ?2)",
+            params![self.workspace.0, self.user.0],
+            |row| row.get(0),
+        )?;
+        if !owned {
+            return Err(StoreError::NotFound("workspace".into()));
+        }
+        transaction.execute(
+            "DELETE FROM workspace_selectors WHERE workspace_id = ?1",
+            params![self.workspace.0],
+        )?;
+        for (kind, values) in [("device", names), ("tag", tags)] {
+            for value in values {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO workspace_selectors (workspace_id, kind, value)
+                     VALUES (?1, ?2, ?3)",
+                    params![self.workspace.0, kind, value],
+                )?;
+            }
+        }
+        let detail = if names.is_empty() && tags.is_empty() {
+            "all devices".to_owned()
+        } else {
+            names
+                .iter()
+                .cloned()
+                .chain(tags.iter().map(|tag| format!("tag {tag}")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            "reach.set",
+            &detail,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Whether agents without a token act as this workspace's guest.
     pub fn guest_agents(&self) -> Result<bool> {
         Ok(self.store.lock().query_row(

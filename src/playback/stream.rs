@@ -112,6 +112,39 @@ impl DeviceStreams {
         }
     }
 
+    pub fn set_browser(&self, device: i64, browser: Option<String>) {
+        if let Some(stream) = self.lock().get(&device) {
+            stream
+                .client
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .browser = browser;
+        }
+    }
+
+    pub fn set_route(&self, device: i64, route: Option<&'static str>) {
+        if let Some(stream) = self.lock().get(&device) {
+            stream
+                .client
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .route = route;
+        }
+    }
+
+    pub fn client_info(&self, device: i64) -> ClientInfo {
+        self.lock()
+            .get(&device)
+            .map(|stream| {
+                stream
+                    .client
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn page_report(&self, device: i64) -> Option<PageReport> {
         self.lock().get(&device).map(|stream| stream.page_report())
     }
@@ -154,9 +187,19 @@ pub struct PageReport {
     pub output: Option<String>,
 }
 
+/// What the server knows about a device's browser connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClientInfo {
+    /// "Safari on iOS", from the last offer's User-Agent (display only).
+    pub browser: Option<String>,
+    /// The route the audio takes now: "udp", or "tcp" (the backup route).
+    pub route: Option<&'static str>,
+}
+
 struct DeviceStream {
     mixer: Mixer,
     page: Mutex<PageReport>,
+    client: Mutex<ClientInfo>,
     packets: broadcast::Sender<Packet>,
     encoded: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -184,6 +227,7 @@ impl DeviceStream {
         Ok(Self {
             mixer,
             page: Mutex::default(),
+            client: Mutex::default(),
             packets,
             encoded,
             stop,

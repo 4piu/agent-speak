@@ -51,6 +51,8 @@ pub struct ActivityItem {
     /// Speech text, or a cue's ID. See the module docs for when it's kept.
     pub text: Option<String>,
     pub devices: Vec<String>,
+    /// The tag the agent asked for, if it asked by tag.
+    pub tag: Option<String>,
     pub state: PlaybackState,
     pub error: Option<String>,
     /// Unix seconds.
@@ -223,6 +225,7 @@ mod tests {
             kind: ActivityKind::Speech,
             text: Some(text.into()),
             devices: vec!["phone".into()],
+            tag: None,
             state: PlaybackState::Accepted,
             error: None,
             created_at: now(),

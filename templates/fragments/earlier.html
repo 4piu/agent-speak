@@ -1,0 +1,7 @@
+{% if items.is_empty() %}<p class="empty">Nothing yet.</p>{% else %}
+<ul class="timeline">
+{% for item in items %}
+<li><span class="time">{{ crate::web::pages::time_tag(item.at, "clock")|safe }}</span><span>{{ item.summary() }}{% if item.problem %} · <span class="amber"><strong>{{ item.result }}</strong></span>{% else if item.result == "Skipped" %} · {{ item.result }}{% endif %}</span></li>
+{% endfor %}
+</ul>
+{% endif %}

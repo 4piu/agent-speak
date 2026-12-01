@@ -115,6 +115,8 @@ impl HttpMcpServer {
             ));
         }
 
+        // An ephemeral web port (0) makes the audio ports ephemeral too.
+        let ephemeral = addresses[0].port() == 0;
         let mut listeners = Vec::with_capacity(addresses.len());
         for address in addresses {
             let listener = TcpListener::bind(address).await.map_err(|error| {
@@ -167,7 +169,10 @@ impl HttpMcpServer {
                 MCP_PATH,
             ),
             Some(setup) => {
-                let webrtc = setup.webrtc.config(bound[0]);
+                let web_port = if ephemeral { 0 } else { bound[0].port() };
+                let webrtc = setup
+                    .webrtc
+                    .config(SocketAddr::new(bound[0].ip(), web_port));
                 let hub = crate::web::webrtc::WebRtcHub::start(webrtc.clone(), streams.clone())
                     .map_err(|error| {
                         io::Error::new(

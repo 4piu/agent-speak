@@ -1,38 +1,63 @@
 {% extends "app.html" %}
 {% block title %}Agents · Agent Speak{% endblock %}
 {% block main %}
-{% if let Some(new) = connected %}
-<section class="card highlight">
-<h2>{{ new.name }} is ready</h2>
-<p class="note">Run this for {{ new.tool }}. The key is shown only now.</p>
-<div class="copy-block"><pre id="command">{{ new.command }}</pre><button class="icon-button" type="button" data-copy="command" title="Copy" aria-label="Copy">{% include "icons/copy.html" %}</button></div>
+<main class="page">
+<div class="page-head">
+<h1>Agents</h1>
+<button class="btn primary tall" type="button" data-expand="connect-form" aria-controls="connect-form" aria-expanded="{% if asking %}true{% else %}false{% endif %}">{{ crate::web::pages::icon("plus", 16)|safe }}Connect agent</button>
+</div>
+
+<form class="connect-card" id="connect-form" method="post" action="/agents"{% if !asking %} hidden{% endif %}>
+<h2>Connect an agent</h2>
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<label class="panel-field"><span class="label">Name</span>
+<input class="text-field mono" name="name" required maxlength="64" placeholder="e.g. ci-runner" autocapitalize="none" spellcheck="false"></label>
+<div class="actions"><button class="btn primary tall" type="submit">Connect</button></div>
+</form>
+
+{% if let Some(name) = connected %}
+<section class="connect-card" aria-labelledby="connect-heading">
+<h2 id="connect-heading">Connect “{{ name }}”</h2>
+<div class="pills" role="group" aria-label="Agent tool">
+{% for command in commands %}<button class="pill" type="button" data-tool="{{ command.tool }}" aria-pressed="{% if loop.first %}true{% else %}false{% endif %}">{{ command.label }}</button>{% endfor %}
+</div>
+<p>Run on the agent's machine:</p>
+<div class="command">
+{% for command in commands %}<pre id="command-{{ command.tool }}" data-command="{{ command.tool }}"{% if !loop.first %} hidden{% endif %}>{{ command.text }}</pre>{% endfor %}
+<div class="copy">
+<button class="icon-btn" type="button" data-copy-command aria-label="Copy command" title="Copy command"><span data-copy-icon>{{ crate::web::pages::icon("copy", 20)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 20)|safe }}</span></button>
+<span role="status" data-copy-status></span>
+</div>
+</div>
+<p class="muted">Includes a secret key, shown once.</p>
 </section>
 {% endif %}
-<section class="card">
-<h1>Connect an agent</h1>
-{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<form class="stack" method="post" action="/agents">
-<div class="field"><label for="agent-name">Name</label><input class="input" id="agent-name" name="name" required maxlength="64" placeholder="claude-laptop" autocapitalize="none" spellcheck="false"></div>
-<div class="radio-cards" role="radiogroup" aria-label="Agent">
-<label class="radio-card"><input type="radio" name="tool" value="claude-code" checked><span>Claude Code</span></label>
-<label class="radio-card"><input type="radio" name="tool" value="codex"><span>Codex</span></label>
-<label class="radio-card"><input type="radio" name="tool" value="other"><span>Other</span></label>
-</div>
-<div class="actions"><button class="button primary" type="submit">Connect agent</button></div>
-</form>
-</section>
-<section class="card">
-<h2>Connected agents</h2>
-{% if agents.is_empty() %}<p class="empty">None yet.</p>{% else %}
-<ul class="rows">
+
+{% if agents.is_empty() %}
+{% if connected.is_none() %}<p class="empty">No agents yet.</p>{% endif %}
+{% else %}
+<ul class="cards">
 {% for agent in agents %}
-<li><details class="item"><summary class="row"><span class="grow">{{ agent.name }}</span><span class="muted">Last used {{ agent.last_used }}</span></summary>
-<dl class="facts"><dt>Added</dt><dd>{{ agent.created }}</dd>{% if !agent.from.is_empty() %}<dt>Address</dt><dd>{{ agent.from }}</dd>{% endif %}</dl>
-<form method="post" action="/agents/{{ agent.name|urlencode }}/remove"><button class="button danger" type="submit">Remove</button></form>
+<li><details class="fold-card">
+<summary><span class="title">{{ agent.name }}</span><span class="aside">{{ agent.last }}</span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<div class="fold-body">
+<dl class="facts plain">
+<dt>Connected</dt><dd>{{ crate::web::pages::time_tag(agent.created_at, "date")|safe }}</dd>
+<dt>Last seen from</dt><dd class="mono">{{ agent.from }}</dd>
+</dl>
+<p class="note">Unknown address? Remove the agent.</p>
+<form method="post" action="/agents/{{ agent.name|urlencode }}/remove"><button class="btn danger" type="submit">{{ crate::web::pages::icon("trash", 16)|safe }}Remove</button></form>
+</div>
 </details></li>
 {% endfor %}
 </ul>
 {% endif %}
-<p class="note">Agents without a key: {% if guests %}accepted{% else %}refused{% endif %}. Change it in <a href="/settings">Settings</a>.</p>
-</section>
+
+<div class="fold-card" id="guests">
+<div class="setting-row">
+<span class="text"><strong id="guests-label">Accept agents without a key</strong></span>
+<form method="post" action="/agents/guests"><input type="hidden" name="on" value="{% if guests %}0{% else %}1{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if guests %}true{% else %}false{% endif %}" aria-labelledby="guests-label"></button></form>
+</div>
+</div>
+</main>
 {% endblock %}

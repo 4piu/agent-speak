@@ -1,1 +1,1 @@
-<form method="post" action="/stop" hx-post="/stop" hx-swap="none"><button class="button stop{% if playing %} active{% endif %}" type="submit">{% include "icons/stop.html" %}Stop speaking</button></form>
+<form method="post" action="/stop" hx-post="/stop" hx-swap="none"><button class="stop-button{% if playing %} playing{% endif %}" type="submit">{{ crate::web::pages::icon("stop", 14)|safe }}Stop speaking</button></form>

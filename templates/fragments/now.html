@@ -1,23 +1,17 @@
-{% if items.is_empty() %}
-<p class="empty">Nothing is speaking.</p>
-{% else %}
-{% for item in items %}
-{% if loop.first %}
-<div class="now-item">
-<div class="now-head"><span class="pill {{ item.state_class }}"><span class="dot"></span>{{ item.state }}</span><span class="muted">{{ item.agent }} · {{ item.devices }}</span>
-<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="icon-button" type="submit" title="Skip" aria-label="Skip">{% include "icons/skip.html" %}</button></form></div>
-{% if let Some(text) = item.text %}<p class="utterance clamp-3">{{ text }}</p>{% else %}<p class="utterance muted">{{ item.what }}</p>{% endif %}
-</div>
-{% endif %}
-{% endfor %}
-{% if items.len() > 1 %}
-<details class="details queue"><summary>{{ items.len() - 1 }} waiting</summary>
-<ul class="rows">
-{% for item in items %}{% if !loop.first %}
-<li class="row"><span class="grow clamp-2">{% if let Some(text) = item.text %}{{ text }}{% else %}{{ item.what }}{% endif %}</span><span class="muted">{{ item.devices }}</span>
-<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="icon-button" type="submit" title="Skip" aria-label="Skip">{% include "icons/skip.html" %}</button></form></li>
-{% endif %}{% endfor %}
-</ul>
+{% for item in playing %}
+<section class="now-card" aria-label="Now playing">
+<p class="now-where"><span class="dot{% if item.playing %} playing{% else %} offline{% endif %}"></span>{% if item.playing %}Playing on{% else %}Starting on{% endif %} {{ item.devices }}</p>
+<p class="quote clamped" data-clamp>{{ item.quote }}</p>
+<button class="show-all" type="button" data-show-all hidden>Show all</button>
+<p class="now-from">from {{ item.agent }}</p>
+<div class="now-actions">
+<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="btn skip" type="submit">{{ crate::web::pages::icon("skip", 16)|safe }}Skip</button></form>
+{% if loop.first && !waiting.is_empty() %}
+<details class="waiting">
+<summary>{{ waiting.len() }} more waiting{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+{% for next in waiting %}<p>{{ next.quote }} · {{ next.agent }}</p>{% endfor %}
 </details>
 {% endif %}
-{% endif %}
+</div>
+</section>
+{% endfor %}

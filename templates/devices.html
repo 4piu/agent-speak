@@ -1,45 +1,96 @@
 {% extends "app.html" %}
 {% block title %}Devices · Agent Speak{% endblock %}
-{% macro output_row(row) %}
-<li><details class="item"><summary class="row">{% if row.kind == "default" %}{% include "icons/monitor.html" %}{% else %}{% include "icons/speaker.html" %}{% endif %}<span class="grow">{{ row.name }}{% if !row.os_name.is_empty() %} <span class="muted">· {{ row.os_name }}</span>{% endif %}</span><span class="pill {{ row.status.class() }}"><span class="dot"></span>{% if row.enabled && !row.connected %}Not connected{% else %}{{ row.status.word() }}{% endif %}</span></summary>
-<form class="stack" method="post" action="/outputs/{{ row.key|urlencode }}">
-<div class="field"><label>Name</label><input class="input" name="name" value="{{ row.name }}" required maxlength="64" autocapitalize="none" spellcheck="false"></div>
-<div class="field"><label>Tags</label><input class="input" name="tags" value="{{ row.tags.join(" ") }}" placeholder="default kitchen" autocapitalize="none" spellcheck="false"></div>
-<label class="switch"><input type="checkbox" name="enabled" value="1"{% if row.enabled %} checked{% endif %}><span class="track"></span>On (agents can use it)</label>
-<input type="hidden" name="hidden" value="{% if row.hidden %}1{% endif %}">
-<div class="actions"><button class="button primary" type="submit">Save</button></div>
+{% macro keep_view() %}<input type="hidden" name="tag" value="{{ filter }}"><input type="hidden" name="show" value="{{ show_value() }}">{% endmacro %}
+{% macro card(row) %}
+<li class="device-card{% if row.hidden %} hidden-output{% endif %}" id="{{ row.anchor }}">
+<div class="device-row">
+<button class="device-toggle" type="button" data-expand="{{ row.anchor }}-panel" aria-controls="{{ row.anchor }}-panel" aria-expanded="{% if row.open %}true{% else %}false{% endif %}">
+<span class="tile large">{{ crate::web::pages::icon(row.icon, 20)|safe }}</span>
+<span class="device-text">
+<span class="device-title"><span class="name">{{ row.name }}</span>{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
+<span class="device-sub"><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}</span>
+</span>
+<span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span>
+</button>
+{% if row.server %}
+<form method="post" action="{{ row.action() }}">{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="{% if row.enabled && !row.hidden %}off{% else %}on{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if row.enabled && !row.hidden %}true{% else %}false{% endif %}" aria-label="Use {{ row.name }} for speech"></button></form>
+{% endif %}
+<span class="row-end"></span>
+</div>
+<div class="device-panel" id="{{ row.anchor }}-panel"{% if !row.open %} hidden{% endif %}>
+<div class="panel-field">
+<span class="label" id="{{ row.anchor }}-tags">Tags</span>
+<form class="tag-field" method="post" action="{{ row.action() }}" autocomplete="off">
+{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="tags">
+<button class="visually-hidden" type="submit" tabindex="-1">Add tag</button>
+<div class="tag-box">
+{% for tag in row.tags %}<span class="tag-chip">{{ tag }}<button type="submit" name="remove" value="{{ tag }}" aria-label="Remove tag {{ tag }}" title="Remove tag">{{ crate::web::pages::icon("x", 14)|safe }}</button></span>{% endfor %}
+<input class="tag-input" name="value" placeholder="Add tag" aria-labelledby="{{ row.anchor }}-tags" maxlength="32" autocapitalize="none" spellcheck="false" data-tag-input>
+</div>
+<div class="popup{% if !row.suggestions.is_empty() %} has-options{% endif %}" role="listbox" aria-label="Tags">
+{% if !row.suggestions.is_empty() %}<span class="heading">Existing tags</span>{% endif %}
+{% for suggestion in row.suggestions %}<button class="option" type="submit" name="pick" value="{{ suggestion.tag }}" role="option" data-tag="{{ suggestion.tag }}"><span class="mono">{{ suggestion.tag }}</span><span class="uses">{{ suggestion.uses }}</span></button>{% endfor %}
+<button class="option create" type="submit" role="option" data-create hidden>Create tag “<span class="mono" data-create-name></span>”</button>
+</div>
 </form>
-<form method="post" action="/outputs/{{ row.key|urlencode }}"><input type="hidden" name="name" value="{{ row.name }}"><input type="hidden" name="tags" value="{{ row.tags.join(" ") }}">{% if row.hidden %}<button class="button" type="submit">Unhide</button>{% else %}<input type="hidden" name="hidden" value="1"><button class="button" type="submit">Hide</button>{% endif %}</form>
-</details></li>
+</div>
+{% if !row.server %}
+<dl class="facts plain">
+<dt>Browser</dt><dd>{{ row.browser }}</dd>
+<dt>Sound goes to</dt><dd>{{ row.output }}</dd>
+<dt>Connection</dt><dd>{{ row.connection }}</dd>
+<dt>Last seen</dt><dd>{{ row.seen }}</dd>
+</dl>
+{% endif %}
+<form class="panel-field" id="{{ row.anchor }}-rename" method="post" action="{{ row.action() }}" hidden>
+{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="rename">
+<label class="label" for="{{ row.anchor }}-name">Name</label>
+<div class="inline-edit"><input class="text-field mono" id="{{ row.anchor }}-name" name="value" value="{{ row.name }}" required maxlength="64" autocapitalize="none" spellcheck="false"><button class="btn primary" type="submit">Save</button><button class="btn quiet" type="button" data-expand="{{ row.anchor }}-rename">Cancel</button></div>
+<p class="note">Renaming breaks agents that use the old name. Tags keep working.</p>
+</form>
+<div class="actions">
+<button class="btn" type="button" data-expand="{{ row.anchor }}-rename" aria-controls="{{ row.anchor }}-rename" aria-expanded="false">{{ crate::web::pages::icon("pencil", 16)|safe }}Rename</button>
+{% if row.server %}
+<form method="post" action="{{ row.action() }}">{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="{% if row.hidden %}unhide{% else %}hide{% endif %}"><button class="btn" type="submit">{% if row.hidden %}{{ crate::web::pages::icon("eye", 16)|safe }}Unhide{% else %}{{ crate::web::pages::icon("eye-off", 16)|safe }}Hide{% endif %}</button></form>
+{% else %}
+<form method="post" action="/devices/{{ row.name|urlencode }}/remove"><button class="btn danger" type="submit">{{ crate::web::pages::icon("trash", 16)|safe }}Remove</button></form>
+{% endif %}
+</div>
+</div>
+</li>
 {% endmacro %}
 {% block main %}
-<section class="card">
-<div class="card-head"><h1>Devices</h1>
-<details class="menu"><summary class="button primary">{% include "icons/plus.html" %}Add device</summary>
-<div class="menu-list"><a href="/listen">This browser</a><form method="post" action="/devices/add"><button type="submit">Another device</button></form></div></details></div>
-{% if !tags.is_empty() %}
-<div class="chips" aria-label="Filter by tag"><a class="chip{% if filter.is_empty() %} on{% endif %}" href="/devices">All</a>{% for (tag, count) in tags %}<a class="chip{% if filter.as_str() == tag.as_str() %} on{% endif %}" href="/devices?tag={{ tag|urlencode }}">{{ tag }} <span class="muted">{{ count }}</span></a>{% endfor %}</div>
+<main class="page">
+<h1>Devices</h1>
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if !filters.is_empty() %}
+<div class="pills" role="group" aria-label="Filter by tag">
+<span class="label">Tags</span>
+<a class="pill tag" href="{{ tag_link("") }}" aria-current="{% if filter.is_empty() %}true{% else %}false{% endif %}">All</a>
+{% for (tag, count) in filters %}<a class="pill tag" href="{{ tag_link(tag) }}" aria-current="{% if filter.as_str() == tag.as_str() %}true{% else %}false{% endif %}">{{ tag }} <span class="count">{{ count }}</span></a>{% endfor %}
+</div>
 {% endif %}
-<h2>On this computer</h2>
-<ul class="rows">
-{% for row in outputs %}{% call output_row(row) %}{% endcall %}{% endfor %}
-</ul>
-{% if !hidden.is_empty() %}
-<details class="details"><summary>Show hidden ({{ hidden.len() }})</summary><ul class="rows">{% for row in hidden %}{% call output_row(row) %}{% endcall %}{% endfor %}</ul></details>
+<section class="section" aria-labelledby="computer-heading">
+<div class="section-head tall"><h2 id="computer-heading">This computer</h2></div>
+{% if outputs.is_empty() %}<p class="empty">No outputs{% if !filter.is_empty() %} with this tag{% endif %}.</p>{% else %}
+<ul class="device-cards">{% for row in outputs %}{% call card(row) %}{% endcall %}{% endfor %}</ul>
 {% endif %}
-<h2>Browsers</h2>
-{% if browsers.is_empty() %}<p class="empty">No browsers yet. Open <a href="/listen">/listen</a> on a phone, or add one with a code.</p>{% else %}
-<ul class="rows">
-{% for row in browsers %}
-<li><details class="item"><summary class="row">{% include "icons/phone.html" %}<span class="grow">{{ row.name }}</span><span class="pill {{ row.status.class() }}"><span class="dot"></span>{{ row.status.word() }}</span></summary>
-<dl class="facts"><dt>Audio output</dt><dd>{{ row.output }}</dd></dl>
-<form class="inline" method="post" action="/devices/{{ row.name|urlencode }}/rename"><div class="field"><label>Name</label><input class="input" name="name" value="{{ row.name }}" required maxlength="64" autocapitalize="none" spellcheck="false"></div><button class="button" type="submit">Rename</button></form>
-<p class="note">Agents using the old name stop reaching it.</p>
-<form class="inline" method="post" action="/devices/{{ row.name|urlencode }}/tags"><div class="field"><label>Tags</label><input class="input" name="tags" value="{{ row.tags.join(" ") }}" placeholder="default phones" autocapitalize="none" spellcheck="false"></div><button class="button" type="submit">Save tags</button></form>
-<form method="post" action="/devices/{{ row.name|urlencode }}/remove"><button class="button danger" type="submit">Remove</button></form>
-</details></li>
-{% endfor %}
-</ul>
+{% if hidden_count > 0 %}
+{% if show_hidden %}<a class="hidden-toggle" href="{{ link(filter, false) }}">{{ crate::web::pages::icon("eye-off", 16)|safe }}Hide hidden outputs</a>
+{% else %}<a class="hidden-toggle" href="{{ link(filter, true) }}">{{ crate::web::pages::icon("eye", 16)|safe }}{{ hidden_count }} hidden</a>{% endif %}
 {% endif %}
 </section>
+<section class="section" aria-labelledby="browsers-heading">
+<div class="section-head tall"><h2 id="browsers-heading">Browsers</h2>
+<details class="menu"><summary class="btn primary">{{ crate::web::pages::icon("plus", 16)|safe }}Add device</summary>
+<div class="menu-list" role="menu">
+<a class="menu-item" role="menuitem" href="/listen">{{ crate::web::pages::icon("laptop", 20)|safe }}<span class="two"><strong>This browser</strong><span>Listen here</span></span></a>
+<form method="post" action="/devices/add"><button class="menu-item" role="menuitem" type="submit">{{ crate::web::pages::icon("qr", 20)|safe }}<span class="two"><strong>Another device</strong><span>Scan a code</span></span></button></form>
+</div>
+</details></div>
+{% if browsers.is_empty() %}<p class="empty">No browsers{% if !filter.is_empty() %} with this tag{% else %} yet{% endif %}.</p>{% else %}
+<ul class="device-cards">{% for row in browsers %}{% call card(row) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+</section>
+</main>
 {% endblock %}

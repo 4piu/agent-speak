@@ -1,32 +1,82 @@
 {% extends "app.html" %}
 {% block title %}Settings · Agent Speak{% endblock %}
+{% macro head(icon, title, summary) %}
+<summary><span class="tile large">{{ crate::web::pages::icon(icon, 20)|safe }}</span><span class="two"><strong>{{ title }}</strong><span>{{ summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+{% endmacro %}
 {% block main %}
-<section class="card">
+<main class="page settings">
 <h1>Settings</h1>
-<form class="stack" method="post" action="/settings">
-<details class="details" open><summary>Agents</summary>
-<label class="switch"><input type="checkbox" name="guests" value="1"{% if guests %} checked{% endif %}><span class="track"></span>Accept agents without a key</label>
-<dl class="facts"><dt>Agents can reach</dt><dd>{{ allowed }}</dd></dl>
-</details>
-<details class="details" open><summary>History</summary>
-<label class="switch"><input type="checkbox" name="keep_text" value="1"{% if keep_text %} checked{% endif %}><span class="track"></span>Keep what was said</label>
-<div class="field"><label for="retention">Keep activity for (hours)</label><input class="input narrow" id="retention" name="retention_hours" type="number" min="1" max="720" value="{{ retention_hours }}"></div>
-</details>
-<div class="actions"><button class="button primary" type="submit">Save</button></div>
-</form>
-<details class="details"><summary>Network</summary>
-<dl class="facts">
-{% for address in http %}<dt>{% if loop.first %}Web{% endif %}</dt><dd>{{ address }}</dd>{% endfor %}
-<dt>Audio (UDP)</dt><dd>{{ udp }}</dd>
-<dt>Audio (TCP)</dt><dd>{{ tcp }}</dd>
-{% for proxy in proxies %}<dt>{% if loop.first %}Trusted proxy{% endif %}</dt><dd>{{ proxy }}</dd>{% endfor %}
+
+<details class="fold-card" id="network"{% if is_open("network") %} open{% endif %}>
+{% call head("security", "Network", network_summary()) %}{% endcall %}
+<div class="fold-body">
+<dl class="addresses">
+{% for address in addresses %}<dt>{{ address.address }}</dt><dd>{{ address.protocol }}</dd>{% endfor %}
+<dt>{{ audio }}</dt><dd>Audio, always encrypted</dd>
+<dt class="word">Trusted proxy</dt><dd>{% if proxies.is_empty() %}None{% else %}{{ proxies.join(", ") }}{% endif %}</dd>
 </dl>
+</div>
 </details>
-<details class="details"><summary>Voice</summary><dl class="facts"><dt>Speech</dt><dd>{{ voice }}</dd></dl></details>
-<details class="details"><summary>Activity log</summary>
-{% if log.is_empty() %}<p class="empty">Nothing yet.</p>{% else %}
-<ul class="rows">{% for entry in log %}<li class="row"><span class="grow">{{ entry.action }} <span class="muted">{{ entry.target }}</span></span><span class="muted">{{ entry.actor }} · {{ entry.when }}</span></li>{% endfor %}</ul>
-{% endif %}
+
+<details class="fold-card" id="voice"{% if is_open("voice") %} open{% endif %}>
+{% call head("voice", "Voice", voice) %}{% endcall %}
+<div class="fold-body"><p class="muted">Set in your profile file.</p></div>
 </details>
-</section>
+
+<details class="fold-card" id="reach"{% if is_open("reach") %} open{% endif %}>
+{% call head("devices", "What agents can reach", reach_summary()) %}{% endcall %}
+<div class="fold-body">
+<div class="radio-cards" role="radiogroup" aria-label="What agents can reach">
+<form method="post" action="/settings/reach"><button class="radio-card" type="submit" name="change" value="all" role="radio" aria-checked="{% if reach_some %}false{% else %}true{% endif %}"><span class="ring"></span><span class="two"><strong>All devices</strong></span></button></form>
+<button class="radio-card" type="button" role="radio" aria-checked="{% if reach_some %}true{% else %}false{% endif %}" data-reveal="reach-picker"><span class="ring"></span><span class="two"><strong>Only some</strong><span>Pick names and tags</span></span></button>
+</div>
+<form class="panel-field" id="reach-picker" method="post" action="/settings/reach"{% if !reach_some %} hidden{% endif %}>
+{% if !reach_names.is_empty() %}<span class="label">Devices</span>
+<div class="pills">{% for choice in reach_names %}<button class="pill tag" type="submit" name="change" value="{{ choice.value }}" aria-pressed="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}</div>{% endif %}
+{% if !reach_tags.is_empty() %}<span class="label">Tags</span>
+<div class="pills">{% for choice in reach_tags %}<button class="pill tag" type="submit" name="change" value="{{ choice.value }}" aria-pressed="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}</div>{% endif %}
+</form>
+</div>
+</details>
+
+<details class="fold-card" id="history"{% if is_open("history") %} open{% endif %}>
+{% call head("clock", "History", history_summary()) %}{% endcall %}
+<div class="fold-body">
+<div class="setting-row">
+<span class="text"><strong id="keep-text">Keep what was said</strong><span>Off keeps only who, when and where.</span></span>
+<form method="post" action="/settings/history"><input type="hidden" name="keep_text" value="{% if keep_text %}0{% else %}1{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if keep_text %}true{% else %}false{% endif %}" aria-labelledby="keep-text"></button></form>
+</div>
+<div class="setting-row">
+<span class="text"><strong id="keep-for">Keep for</strong></span>
+<details class="select"><summary aria-labelledby="keep-for">{{ retention }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+<form class="popup" method="post" action="/settings/history" role="listbox" aria-labelledby="keep-for">
+{% for choice in retention_choices %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="retention" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
+</form>
+</details>
+</div>
+</div>
+</details>
+
+<details class="fold-card" id="log"{% if is_open("log") %} open{% endif %}>
+<summary><span class="tile large">{{ crate::web::pages::icon("activity", 20)|safe }}</span><span class="two"><strong>Activity log</strong><span>{% if let Some(last) = log.first() %}Last change {{ crate::web::pages::time_tag(last.at, "clock")|safe }}{% else %}Nothing yet{% endif %}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<div class="fold-body">
+<ol class="timeline wide">
+{% for entry in log %}<li><span class="time">{{ crate::web::pages::time_tag(entry.at, "day")|safe }}</span><span>{{ entry.text }}</span></li>{% endfor %}
+</ol>
+</div>
+</details>
+
+<details class="fold-card" id="appearance"{% if is_open("appearance") %} open{% endif %}>
+{% call head("sun", "Appearance", "Auto, Light or Dark, for this browser") %}{% endcall %}
+<div class="fold-body">
+<div class="pills" role="group" aria-label="Theme">
+<button class="pill" type="button" data-theme-choice="auto" aria-pressed="true">Auto</button>
+<button class="pill" type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+<button class="pill" type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+</div>
+</div>
+</details>
+
+<p class="footnote">Agent Speak {{ version }} · running for {{ running_for }}</p>
+</main>
 {% endblock %}

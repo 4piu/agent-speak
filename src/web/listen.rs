@@ -408,7 +408,15 @@ async fn offer(
         );
     }
     let peer: IpAddr = client.address;
-    match state.setup.hub.offer(device.device, body, peer).await {
+    let browser = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(browser_label);
+    let result = state.setup.hub.offer(device.device, body, peer).await;
+    if result.is_ok() {
+        state.setup.streams.set_browser(device.device, browser);
+    }
+    match result {
         Ok(answer) => {
             let mut response = (StatusCode::CREATED, answer).into_response();
             let headers = response.headers_mut();
@@ -592,4 +600,82 @@ async fn remove(
         Ok(())
     })
     .await
+}
+
+/// "Safari on iOS" from a User-Agent, for the Devices page only (playback
+/// never depends on it).
+pub(crate) fn browser_label(agent: &str) -> Option<String> {
+    let has = |needle: &str| agent.contains(needle);
+    let os = if has("iPad") {
+        "iPadOS"
+    } else if has("iPhone") || has("iPod") {
+        "iOS"
+    } else if has("Android") {
+        "Android"
+    } else if has("Windows") {
+        "Windows"
+    } else if has("Mac OS X") || has("Macintosh") {
+        "macOS"
+    } else if has("CrOS") {
+        "ChromeOS"
+    } else if has("Linux") {
+        "Linux"
+    } else {
+        return None;
+    };
+    let browser = if has("Edg") || has("EdgA/") || has("EdgiOS/") {
+        "Edge"
+    } else if has("Firefox/") || has("FxiOS/") {
+        "Firefox"
+    } else if has("OPR/") {
+        "Opera"
+    } else if has("SamsungBrowser/") {
+        "Samsung Internet"
+    } else if has("Chrome/") || has("CriOS/") {
+        "Chrome"
+    } else if has("Safari/") {
+        "Safari"
+    } else {
+        return Some(os.to_owned());
+    };
+    Some(format!("{browser} on {os}"))
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::browser_label;
+
+    #[test]
+    fn browsers_are_named_for_people() {
+        let label = |agent: &str| browser_label(agent).unwrap();
+        assert_eq!(
+            label(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+            ),
+            "Safari on iOS"
+        );
+        assert_eq!(
+            label(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1"
+            ),
+            "Chrome on iOS"
+        );
+        assert_eq!(
+            label(
+                "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36 EdgA/131.0"
+            ),
+            "Edge on Android"
+        );
+        assert_eq!(
+            label(
+                "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
+            ),
+            "Chrome on Android"
+        );
+        assert_eq!(
+            label("Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"),
+            "Firefox on Linux"
+        );
+        assert_eq!(browser_label("curl/8.0"), None);
+    }
 }

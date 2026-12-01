@@ -1,32 +1,15 @@
 {% extends "app.html" %}
 {% block title %}Home · Agent Speak{% endblock %}
 {% block main %}
-{% if first_run %}
-<section class="card">
-<h1>Get started</h1>
-<ol class="steps">
-<li><strong>Hear it on your phone</strong><div class="actions"><a class="button" href="/listen">Listen on this device</a><form method="post" action="/devices/add"><button class="button" type="submit">Add another device</button></form></div></li>
-<li><strong>Connect an agent</strong><div class="actions"><a class="button" href="/agents">Connect agent</a></div></li>
-</ol>
-<form method="post" action="/test" hx-post="/test" hx-swap="none"><button class="button primary" type="submit">Say a test sentence</button></form>
-</section>
-{% endif %}
-<section class="card">
-<h2>Now playing</h2>
-<div id="now" hx-get="/fragments/now" hx-trigger="sse:activity" hx-swap="innerHTML">{% let items = now.items %}{% include "fragments/now.html" %}</div>
-</section>
-<section class="card">
-<div class="card-head"><h2>Devices</h2><a href="/devices">Manage</a></div>
+<main class="page home">
+<div id="now" class="section" hx-get="/fragments/now" hx-trigger="sse:activity" hx-swap="innerHTML">{% let playing = now.playing %}{% let waiting = now.waiting %}{% include "fragments/now.html" %}</div>
+<section class="section" aria-labelledby="devices-heading">
+<div class="section-head"><h2 id="devices-heading">Your devices</h2><a class="link-more" href="/devices">Manage{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
 <div id="device-lines" hx-get="/fragments/devices" hx-trigger="sse:activity, sse:tick" hx-swap="innerHTML">{% let rows = devices.rows %}{% include "fragments/device_lines.html" %}</div>
 </section>
-<section class="card">
-<div class="card-head"><h2>Recent</h2><a href="/history">History</a></div>
-{% if recent.is_empty() %}<p class="empty">Nothing yet.</p>{% else %}
-<ul class="rows">
-{% for item in recent %}
-<li class="row"><span class="pill {{ item.state_class }}"><span class="dot"></span>{{ item.state }}</span><span class="grow clamp-2">{% if let Some(text) = item.text %}{{ text }}{% else %}{{ item.what }}{% endif %}</span><span class="muted">{{ item.when }}</span></li>
-{% endfor %}
-</ul>
-{% endif %}
+<section class="section" aria-labelledby="earlier-heading">
+<div class="section-head"><h2 id="earlier-heading">Earlier</h2><a class="link-more" href="/history">All history{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
+<div id="earlier" hx-get="/fragments/earlier" hx-trigger="sse:activity" hx-swap="innerHTML">{% let items = earlier.items %}{% include "fragments/earlier.html" %}</div>
 </section>
+</main>
 {% endblock %}

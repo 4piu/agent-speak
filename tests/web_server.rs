@@ -58,16 +58,21 @@ fn start(data: &std::path::Path, config: &std::path::Path) -> Server {
     let stderr = child.stderr.take().unwrap();
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
+        let mut seen = Vec::new();
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if let Some(rest) = line.strip_prefix("listening on http://127.0.0.1:") {
                 let port: u16 = rest.split('/').next().unwrap().parse().unwrap();
-                let _ = sender.send(port);
+                let _ = sender.send(Ok(port));
             }
+            seen.push(line);
         }
+        let _ = sender.send(Err(seen.join("\n")));
     });
-    let port = receiver
-        .recv_timeout(Duration::from_secs(10))
-        .expect("server did not report its address");
+    let port = match receiver.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(port)) => port,
+        Ok(Err(output)) => panic!("server exited before listening:\n{output}"),
+        Err(error) => panic!("server did not report its address: {error}"),
+    };
     Server { child, port }
 }
 
@@ -721,16 +726,24 @@ fn the_web_ui_pages_and_their_actions() {
             body,
         )
     };
+    let location = |head: &str| {
+        head.lines()
+            .find_map(|line| line.strip_prefix("location: "))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
 
-    // Every page renders, with no inline script (the CSP forbids it).
+    // Every page renders, with no inline script or style (the CSP forbids
+    // them). Home starts with the first-run steps.
     for (path, expected) in [
-        ("/", "Get started"),
-        ("/history", "Kept for 24 h"),
-        ("/devices", "On this computer"),
-        ("/agents", "Connect an agent"),
-        ("/settings", "Accept agents without a key"),
-        ("/fragments/now", "Nothing is speaking"),
+        ("/", "Let's get your agents talking"),
+        ("/history", "What was said isn't kept"),
+        ("/devices", "This computer"),
+        ("/agents", "Accept agents without a key"),
+        ("/settings", "What agents can reach"),
         ("/fragments/devices", "this-computer"),
+        ("/fragments/earlier", "Nothing yet"),
         ("/fragments/stop", "Stop speaking"),
     ] {
         let (status, _, page) = get(path);
@@ -739,8 +752,14 @@ fn the_web_ui_pages_and_their_actions() {
         assert!(!page.contains("<script>"), "{path} has inline script");
         assert!(!page.contains(" style="), "{path} has inline style");
     }
-    // Signed out, pages send you to sign in (after a password exists).
-    assert_eq!(exchange(port, "GET", "/history", &[], "").0, 303);
+    // The pages' fonts are served from the binary.
+    let (status, head, _) = get("/static/fonts/inter.woff2");
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: font/woff2"));
+    // A first visit keeps its query through the automatic sign-in.
+    let (status, head, _) = exchange(port, "GET", "/devices?open=out-x", &[], "");
+    assert_eq!(status, 303);
+    assert_eq!(location(&head), "/devices?open=out-x");
 
     // Stop and skip work from a form or from htmx.
     assert_eq!(post("/stop", "").0, 303);
@@ -761,57 +780,84 @@ fn the_web_ui_pages_and_their_actions() {
         303
     );
 
-    // Connecting an agent shows its command once, with the key.
-    let (status, head, page) = post("/agents", "name=claude-laptop&tool=claude-code");
+    // Connecting an agent shows each tool's command once, with the key.
+    let (status, head, page) = post("/agents", "name=laptop-claude");
     assert_eq!(status, 200);
     assert!(head.contains("cache-control: no-store"));
-    assert!(
-        page.contains("claude mcp add --transport http agent-speak"),
-        "{page}"
-    );
+    assert!(page.contains("Connect “laptop-claude”"), "{page}");
+    assert!(page.contains("claude mcp add --transport http agent-speak"));
+    assert!(page.contains("--bearer-token-env-var AGENT_SPEAK_TOKEN"));
     assert!(page.contains("Bearer ask_agent_"));
     let (_, _, page) = get("/agents");
-    assert!(page.contains("claude-laptop") && !page.contains("Bearer ask_agent_"));
-    assert_eq!(post("/agents", "name=claude-laptop&tool=codex").0, 422);
-    let (_, _, page) = post("/agents", "name=codex-box&tool=codex");
-    assert!(page.contains("[mcp_servers.agent-speak]"), "{page}");
-    assert_eq!(post("/agents/codex-box/remove", "").0, 303);
-    let (_, _, page) = get("/agents");
-    assert!(!page.contains("codex-box"));
+    assert!(page.contains("laptop-claude") && !page.contains("ask_agent_"));
+    assert!(page.contains("Not used yet"));
+    assert_eq!(post("/agents", "name=laptop-claude").0, 422);
+    assert_eq!(post("/agents", "name=ci-runner").0, 200);
+    assert_eq!(post("/agents/ci-runner/remove", "").0, 303);
+    assert!(!get("/agents").2.contains(">ci-runner<"));
+    // Agents without a key: a switch.
+    assert_eq!(post("/agents/guests", "on=0").0, 303);
+    assert!(get("/agents").2.contains("aria-checked=\"false\""));
 
-    // Server outputs: rename System default, tag it, switch it off.
+    // Server outputs: tag, rename, switch off, hide.
+    let (status, head, _) = post("/outputs/system-default", "action=tags&value=desk");
+    assert_eq!(status, 303);
+    assert_eq!(
+        location(&head),
+        "/devices?open=out-system-default#out-system-default"
+    );
+    assert_eq!(
+        post("/outputs/system-default", "action=tags&pick=office").0,
+        303
+    );
     assert_eq!(
         post(
             "/outputs/system-default",
-            "name=desk&tags=default+office&enabled=1&hidden="
+            "action=rename&value=desk-speakers"
         )
         .0,
         303
     );
-    let (_, _, page) = get("/devices");
-    assert!(page.contains("desk") && page.contains("office"), "{page}");
+    let (_, _, page) = get("/devices?open=out-system-default");
+    assert!(
+        page.contains("desk-speakers") && page.contains(">office<"),
+        "{page}"
+    );
+    assert!(page.contains("Tags</span>") && page.contains(">desk <span class=\"count\">1"));
     assert_eq!(
-        post("/outputs/system-default", "name=desk&tags=&hidden=").0,
+        post("/outputs/system-default", "action=tags&remove=office").0,
         303
     );
-    let (_, _, page) = get("/fragments/devices");
-    assert!(page.contains("Off"), "{page}");
-    assert_eq!(post("/outputs/nope", "name=x&tags=").0, 404);
-    assert_eq!(
-        post("/outputs/system-default", "name=bad+name&tags=").0,
-        422
-    );
+    assert!(!get("/devices").2.contains(">office<"));
+    let (_, head, _) = post("/outputs/system-default", "action=tags&value=Bad_Tag");
+    assert!(location(&head).contains("error=tag"));
+    let (_, head, _) = post("/outputs/system-default", "action=rename&value=bad name");
+    assert!(location(&head).contains("error=name"));
+    assert_eq!(post("/outputs/system-default", "action=off").0, 303);
+    assert!(get("/fragments/devices").2.contains("Off"));
+    assert_eq!(post("/outputs/system-default", "action=hide").0, 303);
+    let (_, _, page) = get("/devices");
+    assert!(page.contains("1 hidden") && !page.contains("desk-speakers"));
+    assert!(get("/devices?show=hidden").2.contains("desk-speakers"));
+    assert_eq!(post("/outputs/system-default", "action=on").0, 303);
+    assert!(!get("/devices").2.contains("1 hidden"), "on also unhides");
+    assert_eq!(post("/outputs/nope", "action=on").0, 404);
 
-    // Settings: keep text, retention, guest agents.
-    assert_eq!(post("/settings", "keep_text=1&retention_hours=48").0, 303);
+    // Settings: history (a switch and a choice), what agents can reach.
+    assert_eq!(post("/settings/history", "keep_text=1").0, 303);
+    assert_eq!(post("/settings/history", "retention=604800").0, 303);
+    let (_, _, page) = get("/settings?open=history");
+    assert!(page.contains("Activity and text · 7 days"), "{page}");
+    assert!(!get("/history").2.contains("isn't kept"));
+    assert_eq!(post("/settings/reach", "change=tag:default").0, 303);
     let (_, _, page) = get("/settings");
-    assert!(page.contains("value=\"48\""), "{page}");
+    assert!(page.contains("Only some"));
     assert!(
-        !page.contains("name=\"guests\" value=\"1\" checked"),
-        "guests refused now"
+        page.contains("Agents can reach: tag default"),
+        "the activity log"
     );
-    let (_, _, page) = get("/history");
-    assert!(page.contains("Kept for 48 h") && !page.contains("isn't kept"));
+    assert_eq!(post("/settings/reach", "change=all").0, 303);
+    assert!(get("/settings").2.contains("All devices</strong>"));
 
     // The live feed is a Server-Sent Events stream.
     let (status, head, _) = exchange_briefly(port, "/events", &session);

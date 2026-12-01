@@ -1,0 +1,8 @@
+Fonts served with the web UI (Latin subsets, variable weight, WOFF2), from
+Fontsource (https://fontsource.org), 2026-11-30:
+
+  inter.woff2           Inter           SIL Open Font License 1.1  Inter.OFL.txt
+  space-grotesk.woff2   Space Grotesk   SIL Open Font License 1.1  Space-Grotesk.OFL.txt
+  jetbrains-mono.woff2  JetBrains Mono  SIL Open Font License 1.1  JetBrains-Mono.OFL.txt
+
+They are the mockup's fonts. Other scripts fall back to the system's fonts.

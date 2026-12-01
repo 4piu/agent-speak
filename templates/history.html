@@ -1,18 +1,27 @@
 {% extends "app.html" %}
 {% block title %}History · Agent Speak{% endblock %}
 {% block main %}
-<section class="card">
-<div class="card-head"><h1>History</h1>
-<div class="segmented" role="group" aria-label="Show"><a class="seg{% if !only_failed %} on{% endif %}" href="/history">All</a><a class="seg{% if only_failed %} on{% endif %}" href="/history?show=failed">Didn't play</a></div></div>
-<p class="note">Kept for {{ retention_hours }} h.{% if !keep_text %} What was said isn't kept; turn it on in <a href="/settings">Settings</a>.{% endif %}</p>
+<main class="page">
+<a class="link-back" href="/">{{ crate::web::pages::icon("chevron-left", 16)|safe }}Home</a>
+<h1>History</h1>
+{% if !keep_text %}<p class="empty">What was said isn't kept. <a href="/settings?open=history#history">Change</a></p>{% endif %}
+<div class="pills" role="group" aria-label="Show">
+<a class="pill" href="/history" aria-current="{% if only_problems %}false{% else %}true{% endif %}">Everything</a>
+<a class="pill" href="/history?show=not-played" aria-current="{% if only_problems %}true{% else %}false{% endif %}">Didn't play</a>
+</div>
 {% if items.is_empty() %}<p class="empty">Nothing here.</p>{% else %}
-<ul class="rows">
+<ol class="list-box history-list">
 {% for item in items %}
-<li><details class="item"><summary class="row"><span class="pill {{ item.state_class }}"><span class="dot"></span>{{ item.state }}</span><span class="grow clamp-2">{% if let Some(text) = item.text %}{{ text }}{% else %}{{ item.what }}{% endif %}</span><span class="muted">{{ item.when }}</span></summary>
-<dl class="facts"><dt>Agent</dt><dd>{{ item.agent }}</dd><dt>Devices</dt><dd>{{ item.devices }}</dd><dt>Kind</dt><dd>{{ item.what }}</dd>{% if let Some(text) = item.text %}<dt>Text</dt><dd class="wrap">{{ text }}</dd>{% endif %}{% if let Some(error) = item.error %}<dt>Error</dt><dd class="wrap">{{ error }}</dd>{% endif %}</dl>
+<li><details>
+<summary><span class="time">{{ crate::web::pages::time_tag(item.at, "clock")|safe }}</span><span class="line">{{ item.line() }}</span><span class="result{% if item.problem %} problem{% endif %}">{{ item.result }}</span></summary>
+<dl class="facts">
+{% if item.speech %}{% if let Some(text) = item.text %}<dt>Said</dt><dd>{{ text }}</dd>{% endif %}{% endif %}
+<dt>From</dt><dd>{{ item.agent }}</dd>
+<dt>Sent to</dt><dd>{{ item.sent_to }}</dd>
+</dl>
 </details></li>
 {% endfor %}
-</ul>
+</ol>
 {% endif %}
-</section>
+</main>
 {% endblock %}

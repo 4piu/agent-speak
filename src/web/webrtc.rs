@@ -325,6 +325,8 @@ struct Session {
     packets: broadcast::Receiver<Packet>,
     mid: Option<Mid>,
     liveness: Liveness,
+    /// The protocol the browser was last heard on.
+    heard_on: Option<Protocol>,
 }
 
 impl Session {
@@ -636,6 +638,13 @@ impl Worker {
             );
             if session.rtc.accepts(&input) {
                 session.liveness.heard(now);
+                if session.heard_on != Some(proto) {
+                    session.heard_on = Some(proto);
+                    self.streams.set_route(
+                        session.device,
+                        Some(if proto == Protocol::Tcp { "tcp" } else { "udp" }),
+                    );
+                }
                 let _ = session.rtc.handle_input(input);
                 return true;
             }
@@ -711,6 +720,7 @@ impl Worker {
             packets,
             mid: None,
             liveness: Liveness::new(self.liveness, Instant::now()),
+            heard_on: None,
         });
         self.publish_counts();
         Ok(answer)

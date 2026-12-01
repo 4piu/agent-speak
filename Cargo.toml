@@ -43,6 +43,7 @@ opusic-sys = { version = "0.7.9", default-features = false, features = ["bundled
 str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
+if-addrs = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
