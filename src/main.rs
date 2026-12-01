@@ -187,9 +187,19 @@ async fn run_transports(
                 Some(path) => std::path::absolute(path)?,
                 None => agent_speak::store::default_data_dir()?,
             };
+            let store_dir = data_dir.clone();
             let store =
-                tokio::task::spawn_blocking(move || agent_speak::store::Store::open(&data_dir))
+                tokio::task::spawn_blocking(move || agent_speak::store::Store::open(&store_dir))
                     .await??;
+            // Settings changed in the web UI (design.md §9).
+            let settings = agent_speak::web::settings::SettingsFile::new(&data_dir);
+            match settings.load() {
+                Ok(saved) => saved.apply(server.activity()),
+                Err(error) => eprintln!(
+                    "web settings {}: {error}; using the defaults until Settings is changed",
+                    settings.path().display()
+                ),
+            }
             // Facts only, as with the listening lines (design.md §13.1).
             store.ensure_owner()?;
             let signed_in = store.automatic_sign_in()?.is_some();
@@ -210,6 +220,7 @@ async fn run_transports(
             server.devices().attach_store(store.clone());
             Some(agent_speak::http::WebSetup {
                 store,
+                settings: std::sync::Arc::new(settings),
                 policy: agent_speak::web::WebPolicy {
                     public_names: web.public_names.clone(),
                     trusted_proxies: web.trusted_proxies.clone(),

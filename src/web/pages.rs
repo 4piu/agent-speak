@@ -62,6 +62,8 @@ pub struct AppSetup {
     pub server: AgentSpeakServer,
     pub streams: DeviceStreams,
     pub network: NetworkFacts,
+    /// Where Settings changes are saved (design.md §9).
+    pub settings: Arc<crate::web::settings::SettingsFile>,
 }
 
 #[derive(Clone)]
@@ -1760,6 +1762,8 @@ struct SettingsPage {
     keep_text: bool,
     retention: String,
     retention_choices: Vec<Choice>,
+    /// The History change applies now but wasn't saved for a restart.
+    not_saved: bool,
     log: Vec<AuditRow>,
     version: &'static str,
     running_for: String,
@@ -1869,6 +1873,8 @@ fn audit_text(entry: &AuditEntry) -> String {
 struct SettingsQuery {
     #[serde(default)]
     open: String,
+    #[serde(default)]
+    error: String,
 }
 
 async fn settings(
@@ -1924,6 +1930,7 @@ async fn settings(
     page(
         StatusCode::OK,
         SettingsPage {
+            not_saved: query.error == "save",
             nav: "settings",
             can_sign_out: state.can_sign_out().await,
             playing: state.anything_playing(),
@@ -1998,6 +2005,17 @@ async fn save_history_settings(
         && RETENTION_CHOICES.contains(&seconds)
     {
         activity.set_retention_seconds(seconds);
+    }
+    let settings = state.setup.settings.clone();
+    let wanted = crate::web::settings::WebSettings::from_activity(activity);
+    let saved = tokio::task::spawn_blocking(move || settings.save(&wanted)).await;
+    if !matches!(saved, Ok(Ok(()))) {
+        // In effect now, but not kept over a restart.
+        tracing::warn!(
+            path = %state.setup.settings.path().display(),
+            "history settings weren't saved"
+        );
+        return back("/settings?open=history&error=save#history");
     }
     back("/settings?open=history#history")
 }

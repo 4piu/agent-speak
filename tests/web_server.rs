@@ -900,6 +900,19 @@ fn the_web_ui_pages_and_their_actions() {
     let (status, head, _) = exchange_briefly(port, "/events", &session);
     assert_eq!(status, 200);
     assert!(head.contains("content-type: text/event-stream"), "{head}");
+
+    // History settings are saved in the data directory and survive a
+    // restart; the user's profile is never written.
+    let saved = std::fs::read_to_string(data.join("settings.toml")).unwrap();
+    assert!(saved.contains("keep_text = true") && saved.contains("retention_seconds = 604800"), "{saved}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), INERT_PROFILE);
+    drop(server);
+    let server = start(&data, &config);
+    let port = server.port;
+    let (_, head, _) = exchange(port, "GET", "/", &[], "");
+    let session = cookie_from(&head).unwrap();
+    let (_, _, page) = exchange(port, "GET", "/settings", &[("Cookie", session.as_str())], "");
+    assert!(page.contains("Activity and text · 7 days"), "{page}");
 }
 
 /// Open a streaming response and read only its head.

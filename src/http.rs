@@ -66,6 +66,7 @@ struct BearerToken(Arc<str>);
 /// What web mode adds: the store for agent tokens, and the request guards.
 pub struct WebSetup {
     pub store: Arc<crate::store::Store>,
+    pub settings: Arc<crate::web::settings::SettingsFile>,
     pub policy: crate::web::WebPolicy,
     pub webrtc: crate::web::webrtc::WebRtcOptions,
 }
@@ -206,6 +207,7 @@ impl HttpMcpServer {
                         tcp: Some(listen.hub.tcp_local_addr()),
                         trusted_proxies: setup.policy.trusted_proxies.clone(),
                     },
+                    settings: setup.settings.clone(),
                 };
                 let auth = crate::web::McpAuth { store: setup.store };
                 (

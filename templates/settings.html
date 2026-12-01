@@ -42,6 +42,7 @@
 <details class="fold-card" id="history"{% if is_open("history") %} open{% endif %}>
 {% call head("clock", "History", history_summary()) %}{% endcall %}
 <div class="fold-body">
+{% if not_saved %}<p class="alert" role="alert">Changed, but not saved: it goes back after a restart. The server log says why.</p>{% endif %}
 <div class="setting-row">
 <span class="text"><strong id="keep-text">Keep what was said</strong><span>Off keeps only who, when and where.</span></span>
 <form method="post" action="/settings/history"><input type="hidden" name="keep_text" value="{% if keep_text %}0{% else %}1{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if keep_text %}true{% else %}false{% endif %}" aria-labelledby="keep-text"></button></form>
