@@ -508,3 +508,6 @@ summary::-webkit-details-marker { display: none; }
 .alert { margin: 0; }
 .note { margin: 0; }
 .panel-field .note { font-size: 13px; color: var(--muted); }
+.header-link { padding: 10px 12px; border-radius: 8px; font-size: 14px; font-weight: 500; text-decoration: none; color: var(--text-2); }
+.header-link:hover { color: var(--text); background: var(--tile); }
+.manage-link { font-size: 14px; font-weight: 500; }

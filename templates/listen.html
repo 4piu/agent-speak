@@ -3,6 +3,7 @@
 {% block body %}
 <div class="center">
 {% include "brand.html" %}
+{% if can_manage %}<a class="manage-link" href="/">Manage</a>{% endif %}
 {% if let Some(device) = device %}
 <section class="card listen" id="listen" data-device="{{ device }}">
 <h1>{{ device }}</h1>

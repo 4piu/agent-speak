@@ -206,6 +206,8 @@ struct ListenPage<'a> {
     tags: String,
     /// Signed in, so "Listen on this device" works without a code.
     signed_in: bool,
+    /// Signed in, so the admin pages are a link away ("Manage").
+    can_manage: bool,
     name: &'a str,
     error: Option<String>,
 }
@@ -225,6 +227,7 @@ async fn listen_page(
     headers: HeaderMap,
 ) -> Response {
     if let Some((_, name, tags)) = state.device_with_tags(&headers).await {
+        let can_manage = state.auth.session(&headers).await.is_some();
         return page(
             StatusCode::OK,
             ListenPage {
@@ -235,6 +238,7 @@ async fn listen_page(
                     tags.join(", ")
                 },
                 signed_in: false,
+                can_manage,
                 name: "",
                 error: None,
             },
@@ -262,6 +266,7 @@ async fn listen_page(
             device: None,
             tags: String::new(),
             signed_in,
+            can_manage: signed_in,
             name: &suggested,
             error: None,
         },
@@ -285,6 +290,7 @@ async fn listen_here(
                 device: None,
                 tags: String::new(),
                 signed_in: true,
+                can_manage: true,
                 name: &form.name,
                 error: Some(message),
             },
@@ -305,6 +311,7 @@ async fn use_code(
                 device: None,
                 tags: String::new(),
                 signed_in: false,
+                can_manage: false,
                 name: &form.name,
                 error: Some(message),
             },

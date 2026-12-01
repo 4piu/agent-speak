@@ -16,6 +16,7 @@
 <a href="/agents"{% if nav == "agents" %} aria-current="page"{% endif %}>Agents</a>
 <a href="/settings"{% if nav == "settings" %} aria-current="page"{% endif %}>Settings</a>
 </nav>
+<a class="header-link" href="/listen">Listen</a>
 <div id="stop" hx-get="/fragments/stop" hx-trigger="sse:activity" hx-swap="innerHTML">{% include "fragments/stop.html" %}</div>
 {% if can_sign_out %}<form method="post" action="/logout"><button class="sign-out" type="submit">Sign out</button></form>{% endif %}
 </div>

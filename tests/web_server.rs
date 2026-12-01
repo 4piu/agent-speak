@@ -644,6 +644,11 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
             .success()
     );
     assert_eq!(get("/", &session).0, 303, "signed out");
+    let (_, _, page) = get("/listen", &tablet);
+    assert!(
+        page.contains("data-device=\"tablet\"") && !page.contains("manage-link"),
+        "a device added with a code has no way into the admin pages: {page}"
+    );
     assert_eq!(post("/listen/offer", &sdp(&phone), BROWSER_OFFER).0, 201);
 
     // Sign in again; rename, retag and remove.
@@ -752,6 +757,9 @@ fn the_web_ui_pages_and_their_actions() {
         assert!(!page.contains("<script>"), "{path} has inline script");
         assert!(!page.contains(" style="), "{path} has inline style");
     }
+    // The admin pages and the listening page link to each other.
+    assert!(get("/").2.contains(r#"href="/listen">Listen</a>"#));
+    assert!(get("/listen").2.contains(r#"class="manage-link" href="/""#));
     // The pages' fonts are served from the binary.
     let (status, head, _) = get("/static/fonts/inter.woff2");
     assert_eq!(status, 200);
