@@ -512,6 +512,13 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         exchange(port, "POST", path, &headers, body)
     };
     let get = |path: &str, cookie: &str| exchange(port, "GET", path, &[("Cookie", cookie)], "");
+    let location = |head: &str| {
+        head.lines()
+            .find_map(|line| line.strip_prefix("location: "))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
 
     // "Listen on this device": a new browser is signed in automatically
     // (no password set), asked for a name, and gets a device cookie.
@@ -528,7 +535,10 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert_eq!(status, 422, "so is its display name, in any case");
     let (status, _, _) = post("/listen/device", &form(&session), "name=%01");
     assert_eq!(status, 422, "names are checked");
-    let (status, head, _) = post("/listen/device", &form(&session), "name=phone");
+    // Tags on the user's devices are offered while pairing.
+    let (_, _, page) = get("/listen", &session);
+    assert!(!page.contains("Add tags"), "no tags yet: {page}");
+    let (status, head, _) = post("/listen/device", &form(&session), "name=phone&tags=pocket&tags=pocket");
     assert_eq!(status, 303, "{head}");
     assert!(
         head.contains("path=/listen; httponly; samesite=strict"),
@@ -538,6 +548,15 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert!(phone.starts_with("ask_device="));
     let (_, _, page) = get("/listen", &phone);
     assert!(page.contains("data-device=\"phone\""), "{page}");
+    assert!(page.contains(">tag: pocket<") && page.contains("Start listening"), "{page}");
+
+    // Its feed says what it's playing now: nothing yet. Only the device's
+    // own credential opens it.
+    let (status, head, body) = exchange_briefly(port, "/listen/events?text=1", &phone);
+    assert_eq!(status, 200, "{head}");
+    assert!(head.contains("content-type: text/event-stream"), "{head}");
+    assert!(body.contains("event: now") && body.contains("\"id\":null"), "{body}");
+    assert_eq!(get("/listen/events", &session).0, 401);
 
     // Its offers are answered; nothing else's are.
     let sdp = |cookie: &str| {
@@ -651,6 +670,20 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
             .success()
     );
     assert_eq!(get("/", &session).0, 303, "signed out");
+    // A browser that isn't a device signs in on the phone page, or uses a
+    // code (ListenSignIn board); sign-in comes back here.
+    let (_, _, page) = get("/listen", "");
+    assert!(page.contains("name=\"next\" value=\"/listen\"") && page.contains("Use a code"), "{page}");
+    assert!(get("/listen?with=code", "").2.contains("action=\"/listen/code\""));
+    let login = [
+        ("Origin", origin.to_owned()),
+        ("Content-Type", "application/x-www-form-urlencoded".to_owned()),
+    ];
+    let (status, head, _) = post("/login", &login, "name=admin&password=wrong&next=/listen");
+    assert_eq!((status, location(&head)), (303, "/listen?error=signin".into()));
+    assert!(get("/listen?error=signin", "").2.contains("Wrong username or password."));
+    let (status, head, _) = post("/login", &login, "name=admin&password=eight888&next=/listen");
+    assert_eq!((status, location(&head)), (303, "/listen".into()), "{head}");
     let (_, _, page) = get("/listen", &tablet);
     assert!(
         page.contains("data-device=\"tablet\"") && !page.contains("manage-link"),
@@ -711,6 +744,12 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         201,
         "renamed, still listening"
     );
+
+    // "Remove this device", from the device itself.
+    let (status, head, _) = post("/listen/forget", &form(&tablet), "");
+    assert_eq!((status, location(&head)), (303, "/listen".into()), "{head}");
+    assert!(head.contains("max-age=0"), "{head}");
+    assert_eq!(post("/listen/offer", &sdp(&tablet), BROWSER_OFFER).0, 401);
 }
 
 #[test]
@@ -926,9 +965,16 @@ fn exchange_briefly(port: u16, path: &str, cookie: &str) -> (u16, String, String
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\n\r\n"
     )
     .unwrap();
-    let mut buffer = vec![0_u8; 4096];
-    let read = stream.read(&mut buffer).unwrap_or(0);
-    let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+    // Whatever arrives before the stream goes quiet.
+    let mut received = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    while received.len() < 16_384 {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => received.extend_from_slice(&buffer[..read]),
+        }
+    }
+    let text = String::from_utf8_lossy(&received).to_string();
     let status = text
         .split_whitespace()
         .nth(1)

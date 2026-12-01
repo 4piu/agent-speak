@@ -438,6 +438,7 @@ pub struct Device {
     pub hidden: bool,
     pub tags: Vec<String>,
     pub last_seen_at: Option<i64>,
+    pub created_at: i64,
 }
 
 /// A secret as handed to its holder exactly once. Never logged: `Debug` hides it.
@@ -1187,7 +1188,7 @@ impl<'a> UserScope<'a> {
             "SELECT d.id, d.kind, d.name, d.hardware_id, d.enabled, d.hidden, d.last_seen_at,
                     COALESCE((SELECT group_concat(tag, char(31)) FROM
                               (SELECT tag FROM device_tags t WHERE t.device_id = d.id ORDER BY tag)), ''),
-                    d.label
+                    d.label, d.created_at
              FROM devices d WHERE d.user_id = ?1 ORDER BY d.kind DESC, d.name",
         )?;
         let devices = statement
@@ -1207,6 +1208,7 @@ impl<'a> UserScope<'a> {
                     enabled: row.get(4)?,
                     hidden: row.get(5)?,
                     last_seen_at: row.get(6)?,
+                    created_at: row.get(9)?,
                     tags: if tags.is_empty() {
                         Vec::new()
                     } else {

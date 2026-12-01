@@ -1,54 +1,169 @@
 {% extends "base.html" %}
 {% block title %}Listen · Agent Speak{% endblock %}
 {% block body %}
-<div class="center">
-{% include "brand.html" %}
-{% if can_manage %}<a class="manage-link" href="/">Manage</a>{% endif %}
+<div class="phone">
 {% if let Some(device) = device %}
-<section class="card listen" id="listen" data-device="{{ device }}">
-<h1>{{ device }}</h1>
-<p class="status"><span class="dot" id="dot"></span><span id="state">Not listening</span></p>
-<button class="button primary" type="button" id="start">Listen</button>
-<button class="button" type="button" id="resume" hidden>Tap to resume</button>
-<audio id="speech" playsinline></audio>
-<audio id="keepalive" playsinline loop></audio>
-<details class="details">
-<summary>Details</summary>
-<dl>
-<dt>Tags</dt><dd>{{ tags }}</dd>
-<dt>Connection</dt><dd id="connection">None</dd>
-<dt>Data used</dt><dd id="data">0 KB</dd>
-<dt>Audio output</dt><dd id="output">System default</dd>
+<div class="phone-views" id="listen" data-device="{{ device.label }}">
+
+<section class="phone-view" data-view="main">
+<header class="phone-head">
+{% include "brand.html" %}
+<span class="head-actions">{% if can_manage %}<a class="manage-link" href="/">Manage</a>{% endif %}<button class="icon-button" type="button" data-show-view="settings" aria-label="Settings">{{ crate::web::pages::icon("settings", 22)|safe }}</button></span>
+</header>
+
+<div class="phone-step" id="start-step">
+<div class="stage"><button class="big-circle" type="button" id="start">{{ crate::web::pages::icon("volume", 44)|safe }}<span>Start listening</span></button></div>
+<div class="phone-card note-card"><p>Keep this tab open. Locking is fine.</p></div>
+</div>
+
+<div class="phone-step" id="listening-step" hidden>
+<div class="now-card" role="status">
+<div class="now-head"><span class="now-dot" aria-hidden="true"></span><span id="state">Listening</span></div>
+<div class="bars" id="bars" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+<p class="now-line" id="now-line">Nothing yet. What agents say here shows up as it plays.</p>
+<p class="now-meta" id="now-meta"></p>
+</div>
+<details class="phone-card fold">
+<summary><span>Details</span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<div class="fold-body">
+<div class="reach">
+<p class="fold-title">Agents reach this device as</p>
+<div class="chips"><span class="chip">{{ device.id }}</span>{% if device.label != device.id %}<span class="chip">{{ device.label }}</span>{% endif %}{% for tag in device.tags %}<span class="chip">tag: {{ tag }}</span>{% endfor %}</div>
+</div>
+<dl class="facts">
+<div><dt>Connection</dt><dd><span class="fact-icon" id="connection-icon">{{ crate::web::pages::icon("signal", 16)|safe }}</span><span id="connection">Connecting</span></dd></div>
+<div><dt>Data today</dt><dd id="data">0 KB</dd></div>
+<div><dt>Background play</dt><dd id="background">On</dd></div>
+<div><dt>Sound goes to</dt><dd>Chosen on the device</dd></div>
 </dl>
+</div>
+</details>
+<div class="phone-bottom"><button class="wide-button" type="button" id="stop">Stop listening</button></div>
+</div>
+
+<div class="phone-step" id="paused-step" hidden>
+<div class="pause-card" role="alert">
+<div class="pause-head">{{ crate::web::pages::icon("pause", 22)|safe }}<span id="pause-title">Paused by your phone</span></div>
+<p id="pause-why">Another app took over the sound.</p>
+</div>
+<div class="stage"><button class="big-circle smaller" type="button" id="resume">{{ crate::web::pages::icon("play", 40)|safe }}<span>Resume</span></button></div>
+<p class="phone-note">Missed messages are listed in History.</p>
+</div>
+</section>
+
+<section class="phone-view" data-view="settings" hidden>
+<header class="phone-head start">
+<button class="icon-button back" type="button" data-show-view="main" aria-label="Back">{{ crate::web::pages::icon("chevron-left", 22)|safe }}</button>
+<h1 class="phone-title small">Settings</h1>
+</header>
+<section class="phone-card rows">
+<div class="setting"><span class="text"><strong id="set-text">Show what's said</strong><span>Live only, never on the lock screen.</span></span><button class="switch" type="button" role="switch" aria-checked="true" aria-labelledby="set-text" id="show-text"></button></div>
+<details class="setting fold">
+<summary><span class="text"><strong>Keep playing in the background</strong><span id="background-summary">On</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<div class="fold-body tight">
+<label class="field-label" for="keep-level">Keep-alive level (Android)</label>
+<select class="phone-input" id="keep-level">
+<option value="-66">−66 dBFS (recommended)</option>
+<option value="-60">−60 dBFS</option>
+<option value="-46">−46 dBFS (may be faintly audible)</option>
+<option value="off">Off</option>
+</select>
+<span class="hint">An inaudible tone keeps the page awake.</span>
+</div>
 </details>
 </section>
+<section class="phone-card rows">
+<details class="setting fold" id="diagnostics">
+<summary><strong>Diagnostics</strong><span class="aside">Connection log<span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></span></summary>
+<pre class="log" id="log">Nothing yet.</pre>
+</details>
+<div class="setting stacked">
+<span class="small">This device</span>
+<span>{{ device.label }} · {{ device.browser }}</span>
+<span class="small">Added <time datetime="{{ device.added }}" data-epoch="{{ device.added }}"></time>{% if !device.server.is_empty() %} · server {{ device.server }}{% endif %}</span>
+</div>
+<div class="setting"><span class="text"><strong>Appearance</strong></span>{% include "theme_switch.html" %}</div>
+</section>
+<form class="phone-bottom" method="post" action="/listen/forget">
+<button class="wide-button danger" type="button" id="forget">{{ crate::web::pages::icon("trash", 18)|safe }}Remove this device</button>
+<div class="confirm" id="forget-confirm" hidden>
+<p>Agents can't reach this device after this. Adding it again needs a sign-in or a new code.</p>
+<button class="wide-button danger" type="submit">Remove</button>
+<button class="wide-button" type="button" id="forget-cancel">Keep it</button>
+</div>
+</form>
+</section>
+
+<audio id="speech" playsinline></audio>
+<audio id="keepalive" playsinline loop></audio>
+</div>
+
 {% else if signed_in %}
-<form class="card" method="post" action="/listen/device">
-<h1>Listen on this device</h1>
+<header class="phone-head">{% include "brand.html" %}{% if can_manage %}<a class="manage-link" href="/">Manage</a>{% endif %}</header>
+<h1 class="phone-title">Listen on this device</h1>
+<form class="phone-form" method="post" action="/listen/device">
+<div class="phone-card fields">
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <div class="field">
-<label for="name">Device name</label>
-<input class="input" id="name" name="name" autocapitalize="none" spellcheck="false" required maxlength="64" placeholder="Kitchen iPad" value="{{ name }}">
+<label class="field-label" for="name">Name</label>
+<input class="phone-input mono" id="name" name="name" autocapitalize="none" spellcheck="false" required maxlength="64" placeholder="kitchen-ipad" value="{{ name }}">
+<p class="hint">Agents see this name.</p>
 </div>
-<button class="button primary" type="submit">Listen on this device</button>
-</form>
-{% else %}
-<form class="card" method="post" action="/listen/code">
-<h1>Use a code</h1>
-{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<div class="field">
-<label for="code">Code</label>
-<input class="input" id="code" name="code" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" required placeholder="XXXXX-XXXXX">
-</div>
-<div class="field">
-<label for="name">Device name</label>
-<input class="input" id="name" name="name" autocapitalize="none" spellcheck="false" required maxlength="64" placeholder="Kitchen iPad" value="{{ name }}">
-</div>
-<button class="button primary" type="submit">Listen on this device</button>
-<p class="note">Get a code from "Add a device" on a signed-in screen, or <a href="/login">sign in</a>.</p>
-</form>
+{% if !known_tags.is_empty() %}
+<details class="add-tags">
+<summary>Add tags{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+<div class="chips">{% for tag in known_tags %}<label class="tag-pick"><input class="visually-hidden" type="checkbox" name="tags" value="{{ tag }}"><span>{{ crate::web::pages::icon("plus", 14)|safe }}{{ tag }}{{ crate::web::pages::icon("x", 14)|safe }}</span></label>{% endfor %}</div>
+</details>
 {% endif %}
-{% include "theme_switch.html" %}
+</div>
+<button class="wide-button primary" type="submit">Listen</button>
+</form>
+<div class="phone-foot">{% include "theme_switch.html" %}</div>
+
+{% else if with_code %}
+<header class="phone-head">{% include "brand.html" %}</header>
+<h1 class="phone-title">Use a code</h1>
+<form class="phone-form" method="post" action="/listen/code">
+<div class="phone-card fields">
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<div class="field">
+<label class="field-label" for="code">Code</label>
+<input class="phone-input mono" id="code" name="code" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" required placeholder="XXXXX-XXXXX">
+<p class="hint">From "Add device" on a signed-in screen.</p>
+</div>
+<div class="field">
+<label class="field-label" for="name">Name</label>
+<input class="phone-input mono" id="name" name="name" autocapitalize="none" spellcheck="false" required maxlength="64" placeholder="kitchen-ipad" value="{{ name }}">
+<p class="hint">Agents see this name.</p>
+</div>
+</div>
+<button class="wide-button primary" type="submit">Listen</button>
+</form>
+<a class="text-link" href="/listen">Sign in instead</a>
+<div class="phone-foot">{% include "theme_switch.html" %}</div>
+
+{% else %}
+<header class="phone-head">{% include "brand.html" %}</header>
+<h1 class="phone-title">Sign in</h1>
+<form class="phone-form" method="post" action="/login">
+<input type="hidden" name="next" value="/listen">
+<div class="phone-card fields">
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<div class="field">
+<label class="field-label" for="username">Username</label>
+<input class="phone-input" id="username" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+</div>
+<div class="field">
+<label class="field-label" for="password">Password</label>
+<input class="phone-input" id="password" name="password" type="password" autocomplete="current-password" required>
+</div>
+</div>
+<button class="wide-button primary" type="submit">Sign in</button>
+</form>
+<div class="or" aria-hidden="true"><span></span>or<span></span></div>
+<a class="wide-button" href="/listen?with=code">{{ crate::web::pages::icon("qr", 20)|safe }}Use a code</a>
+<div class="phone-foot">{% include "theme_switch.html" %}</div>
+{% endif %}
 </div>
 <script src="/static/listen.js"></script>
 {% endblock %}

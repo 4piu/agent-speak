@@ -46,6 +46,10 @@ pub struct ListenSetup {
     pub streams: DeviceStreams,
     /// The host's outputs, whose names browser devices can't take.
     pub directory: crate::devices::DeviceDirectory,
+    /// What's playing, for the device's own feed.
+    pub activity: crate::activity::Activity,
+    /// Ends the feeds, so a graceful shutdown doesn't wait on them.
+    pub shutdown: tokio_util::sync::CancellationToken,
 }
 
 impl ListenSetup {
@@ -81,6 +85,8 @@ pub fn routes(auth: AuthState, setup: ListenSetup) -> Router {
         .route("/listen", get(listen_page))
         .route("/listen/device", post(listen_here))
         .route("/listen/code", post(use_code))
+        .route("/listen/events", get(events))
+        .route("/listen/forget", post(forget))
         .route(
             "/listen/report",
             post(report).layer(DefaultBodyLimit::max(MAXIMUM_REPORT_BYTES)),
@@ -133,13 +139,13 @@ impl ListenState {
     async fn device(&self, headers: &HeaderMap) -> Option<(DeviceIdentity, String)> {
         self.device_with_tags(headers)
             .await
-            .map(|(identity, name, _, _)| (identity, name))
+            .map(|(identity, device)| (identity, device.name))
     }
 
     async fn device_with_tags(
         &self,
         headers: &HeaderMap,
-    ) -> Option<(DeviceIdentity, String, String, Vec<String>)> {
+    ) -> Option<(DeviceIdentity, crate::store::Device)> {
         let secret = device_cookie(headers)?;
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
@@ -150,8 +156,7 @@ impl ListenState {
                 .ok()?
                 .into_iter()
                 .find(|device| device.id == identity.device)?;
-            let label = device.label.unwrap_or_else(|| device.name.clone());
-            Some((identity, device.name, label, device.tags))
+            Some((identity, device))
         })
         .await
         .ok()?
@@ -176,11 +181,13 @@ impl ListenState {
         let mut used: std::collections::HashSet<String> = ids.into_iter().collect();
         let name = crate::devices::unique_device_alias(&label, used.len() + 1, &mut used);
         let label = (label != name).then_some(label);
+        let tags = form.tags.clone();
         let store = self.store.clone();
         let created = tokio::task::spawn_blocking(move || {
+            let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
             store
                 .user(user)
-                .add_named_browser_device(&name, label.as_deref(), &[])
+                .add_named_browser_device(&name, label.as_deref(), &tags)
         })
         .await
         .map_err(|_| "the device wasn't saved".to_owned())?;
@@ -207,43 +214,117 @@ impl ListenState {
 #[derive(Template)]
 #[template(path = "listen.html")]
 struct ListenPage<'a> {
-    /// This browser's device name, once it is one.
-    device: Option<&'a str>,
-    tags: String,
+    /// This browser, once it is a device.
+    device: Option<DeviceView>,
     /// Signed in, so "Listen on this device" works without a code.
     signed_in: bool,
     /// Signed in, so the admin pages are a link away ("Manage").
     can_manage: bool,
+    /// The name field's value.
     name: &'a str,
+    /// The user's tags, offered on the pairing form.
+    known_tags: Vec<String>,
+    /// Show the code form rather than sign-in.
+    with_code: bool,
     error: Option<String>,
 }
 
-#[derive(Deserialize)]
+impl ListenPage<'_> {
+    fn form(signed_in: bool, name: &str, error: Option<String>) -> ListenPage<'_> {
+        ListenPage {
+            device: None,
+            signed_in,
+            can_manage: signed_in,
+            name,
+            known_tags: Vec::new(),
+            with_code: !signed_in,
+            error,
+        }
+    }
+}
+
+/// What the listening page shows about its own device.
+pub struct DeviceView {
+    pub id: String,
+    pub label: String,
+    pub tags: Vec<String>,
+    pub added: i64,
+    /// The address this page was loaded from ("server 192.168.1.20").
+    pub server: String,
+    /// "Safari on iOS", from this request.
+    pub browser: String,
+}
+
 struct DeviceForm {
     name: String,
-    #[serde(default)]
     code: String,
+    tags: Vec<String>,
+}
+
+impl DeviceForm {
+    /// From `name=…&code=…&tags=a&tags=b` (tags repeat).
+    fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+        let mut form = Self {
+            name: String::new(),
+            code: String::new(),
+            tags: Vec::new(),
+        };
+        for (key, value) in pairs {
+            match key.as_str() {
+                "name" => form.name = value,
+                "code" => form.code = value,
+                "tags" if !form.tags.contains(&value) => form.tags.push(value),
+                _ => {}
+            }
+        }
+        form
+    }
+}
+
+#[derive(Deserialize)]
+struct ListenQuery {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    seconds: u64,
+    /// `code`: open on the code form.
+    #[serde(default)]
+    with: String,
 }
 
 async fn listen_page(
     State(state): State<ListenState>,
     Extension(client): Extension<Client>,
+    axum::extract::Query(query): axum::extract::Query<ListenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some((_, _, name, tags)) = state.device_with_tags(&headers).await {
+    if let Some((_, device)) = state.device_with_tags(&headers).await {
         let can_manage = state.auth.session(&headers).await.is_some();
+        let server = headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
         return page(
             StatusCode::OK,
             ListenPage {
-                device: Some(&name),
-                tags: if tags.is_empty() {
-                    "None".into()
-                } else {
-                    tags.join(", ")
-                },
-                signed_in: false,
+                device: Some(DeviceView {
+                    label: device.label.clone().unwrap_or_else(|| device.name.clone()),
+                    id: device.name,
+                    tags: device.tags,
+                    added: device.created_at,
+                    server,
+                    browser: headers
+                        .get(header::USER_AGENT)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(browser_label)
+                        .unwrap_or_else(|| "This browser".into()),
+                }),
+                signed_in: can_manage,
                 can_manage,
                 name: "",
+                known_tags: Vec::new(),
+                with_code: false,
                 error: None,
             },
         );
@@ -260,65 +341,59 @@ async fn listen_page(
             return response;
         }
     }
-    let suggested = match &session {
-        Some(session) => state.suggested_name(&headers, session.user.id).await,
-        None => String::new(),
+    let Some(session) = session else {
+        // Sign in, or use a code (ListenSignIn board).
+        let error = match query.error.as_str() {
+            "signin" => Some("Wrong username or password.".to_owned()),
+            "wait" => Some(format!(
+                "Too many attempts. Try again in {} s.",
+                query.seconds.max(1)
+            )),
+            _ => None,
+        };
+        let mut view = ListenPage::form(false, "", error);
+        view.with_code = query.with == "code";
+        return page(StatusCode::OK, view);
     };
-    page(
-        StatusCode::OK,
-        ListenPage {
-            device: None,
-            tags: String::new(),
-            signed_in,
-            can_manage: signed_in,
-            name: &suggested,
-            error: None,
-        },
-    )
+    let user = session.user.id;
+    let suggested = state.suggested_name(&headers, user).await;
+    let mut view = ListenPage::form(true, &suggested, None);
+    view.known_tags = state.known_tags(user).await;
+    page(StatusCode::OK, view)
 }
 
 async fn listen_here(
     State(state): State<ListenState>,
     Extension(client): Extension<Client>,
     headers: HeaderMap,
-    Form(form): Form<DeviceForm>,
+    Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
+    let form = DeviceForm::from_pairs(pairs);
     let Some(session) = state.auth.session(&headers).await else {
         return Redirect::to("/listen").into_response();
     };
-    match state.register(session.user.id, &form, client.https).await {
+    let user = session.user.id;
+    match state.register(user, &form, client.https).await {
         Ok(response) => response,
-        Err(message) => page(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            ListenPage {
-                device: None,
-                tags: String::new(),
-                signed_in: true,
-                can_manage: true,
-                name: &form.name,
-                error: Some(message),
-            },
-        ),
+        Err(message) => {
+            let mut view = ListenPage::form(true, &form.name, Some(message));
+            view.known_tags = state.known_tags(user).await;
+            page(StatusCode::UNPROCESSABLE_ENTITY, view)
+        }
     }
 }
 
 async fn use_code(
     State(state): State<ListenState>,
     Extension(client): Extension<Client>,
-    Form(form): Form<DeviceForm>,
+    Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
+    let form = DeviceForm::from_pairs(pairs);
     let keys = [format!("code:{}", client.address)];
     let failed = |message: String| {
         page(
             StatusCode::UNPROCESSABLE_ENTITY,
-            ListenPage {
-                device: None,
-                tags: String::new(),
-                signed_in: false,
-                can_manage: false,
-                name: &form.name,
-                error: Some(message),
-            },
+            ListenPage::form(false, &form.name, Some(message)),
         )
     };
     if let Some(wait) = state.codes.wait(&keys) {
@@ -345,10 +420,163 @@ async fn use_code(
             SETUP_CODE_LIFETIME / 60
         ));
     };
-    match state.register(user, &form, client.https).await {
+    // A code doesn't choose tags; that's done on Devices.
+    let untagged = DeviceForm {
+        name: form.name.clone(),
+        code: String::new(),
+        tags: Vec::new(),
+    };
+    match state.register(user, &untagged, client.https).await {
         Ok(response) => response,
         Err(message) => failed(format!("{message}. Ask for a new code.")),
     }
+}
+
+/// `GET /listen/events`: what this device is playing now, for "Show what's
+/// said" (ListenPlaying board). Text is sent only while the item plays and
+/// only with `?text=1`; nothing is kept here.
+async fn events(
+    State(state): State<ListenState>,
+    axum::extract::Query(query): axum::extract::Query<EventsQuery>,
+    headers: HeaderMap,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let Some((identity, device)) = state.device_with_tags(&headers).await else {
+        return plain(StatusCode::UNAUTHORIZED, "this browser isn't a device\n");
+    };
+    let with_text = query.text == "1";
+    let activity = state.setup.activity.clone();
+    let mut changes = activity.subscribe();
+    let shutdown = state.setup.shutdown.clone();
+    let store = state.store.clone();
+    let stream = super::pages::feed(move |sender| async move {
+        let mut shown: Option<String> = None;
+        let mut first = true;
+        loop {
+            let playing = activity.live(None).into_iter().find(|item| {
+                item.state == crate::playback::PlaybackState::Playing
+                    && item.devices.contains(&device.name)
+            });
+            let now = match playing {
+                None => serde_json::json!({ "id": null }),
+                Some(item) => {
+                    let agent = agent_name(&store, identity.user, &item.agent).await;
+                    serde_json::json!({
+                        "id": item.id.to_string(),
+                        "agent": agent,
+                        "line": now_line(&item, with_text),
+                    })
+                }
+            };
+            let text = now.to_string();
+            if first || shown.as_deref() != Some(text.as_str()) {
+                first = false;
+                if sender.send(Event::default().event("now").data(&text)).await.is_err() {
+                    break;
+                }
+                shown = Some(text);
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                change = changes.recv() => {
+                    if matches!(change, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    while changes.try_recv().is_ok() {}
+                }
+            }
+        }
+    });
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    #[serde(default)]
+    text: String,
+}
+
+/// The line the phone shows for what it's playing.
+fn now_line(item: &crate::activity::ActivityItem, with_text: bool) -> String {
+    use crate::activity::ActivityKind;
+    match item.kind {
+        ActivityKind::Speech => match item.text.as_deref().filter(|_| with_text) {
+            Some(text) => format!("“{text}”"),
+            None => "Speech".into(),
+        },
+        ActivityKind::Cue => format!("Sound “{}”", item.text.as_deref().unwrap_or("cue")),
+        ActivityKind::Audio => "Audio file".into(),
+    }
+}
+
+async fn agent_name(store: &Arc<Store>, user: UserId, agent: &crate::activity::AgentRef) -> String {
+    use crate::activity::AgentRef;
+    match agent {
+        AgentRef::Token(id) => {
+            let (store, id) = (store.clone(), *id);
+            tokio::task::spawn_blocking(move || {
+                // As the admin pages name them.
+                store
+                    .user(user)
+                    .workspace(crate::store::DEFAULT_WORKSPACE)
+                    .and_then(|workspace| workspace.tokens())
+                    .ok()?
+                    .into_iter()
+                    .find(|token| token.id == id)
+                    .map(|token| token.name)
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "removed agent".into())
+        }
+        AgentRef::Client(Some(name)) => format!("{name} (no key)"),
+        AgentRef::Client(None) => "agent without a key".into(),
+    }
+}
+
+/// `POST /listen/forget`: "Remove this device", from the device itself.
+async fn forget(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((identity, device)) = state.device_with_tags(&headers).await else {
+        return Redirect::to("/listen").into_response();
+    };
+    let store = state.store.clone();
+    let removed = tokio::task::spawn_blocking(move || {
+        store.user(identity.user).remove_device(&device.name)
+    })
+    .await;
+    if !matches!(removed, Ok(Ok(()))) {
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "the device wasn't removed\n");
+    }
+    state.setup.streams.remove(identity.device);
+    let mut response = Redirect::to("/listen").into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, clear_device_cookie(client.https));
+    response
+}
+
+fn clear_device_cookie(https: bool) -> HeaderValue {
+    let (name, secure) = if https {
+        (SECURE_DEVICE_COOKIE, "; Secure")
+    } else {
+        (DEVICE_COOKIE, "")
+    };
+    HeaderValue::from_str(&format!(
+        "{name}=; Path=/listen; HttpOnly; SameSite=Strict{secure}; Max-Age=0"
+    ))
+    .expect("ASCII")
 }
 
 #[derive(Deserialize)]
@@ -641,6 +869,22 @@ impl ListenState {
             ids.push(output.name);
         }
         (ids, labels)
+    }
+
+    /// The tags on the user's devices, for the pairing form.
+    async fn known_tags(&self, user: UserId) -> Vec<String> {
+        let store = self.auth.store.clone();
+        let mut tags: Vec<String> = tokio::task::spawn_blocking(move || store.user(user).devices())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|device| device.tags)
+            .collect();
+        tags.sort();
+        tags.dedup();
+        tags
     }
 
     /// The name the Listen form starts with: `<os>-<browser>` from the

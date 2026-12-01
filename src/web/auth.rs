@@ -290,6 +290,9 @@ pub async fn login_page(
 pub struct LoginForm {
     name: String,
     password: String,
+    /// `/listen` when signing in from the phone page; back there after.
+    #[serde(default)]
+    next: String,
 }
 
 pub async fn login(
@@ -298,8 +301,12 @@ pub async fn login(
     Form(form): Form<LoginForm>,
 ) -> Response {
     let keys = throttle_keys(&form.name, client.address);
+    let from_listen = form.next == "/listen";
     if let Some(wait) = auth.throttle.wait(&keys) {
         let seconds = wait.as_secs().max(1);
+        if from_listen {
+            return Redirect::to(&format!("/listen?error=wait&seconds={seconds}")).into_response();
+        }
         let mut response = page(
             StatusCode::TOO_MANY_REQUESTS,
             LoginPage {
@@ -350,11 +357,16 @@ pub async fn login(
     match checked {
         Some(secret) => {
             auth.throttle.succeed(&keys);
-            let mut response = Redirect::to("/").into_response();
+            let mut response =
+                Redirect::to(if from_listen { "/listen" } else { "/" }).into_response();
             response
                 .headers_mut()
                 .insert(header::SET_COOKIE, set_cookie(&secret, client.https));
             response
+        }
+        None if from_listen => {
+            auth.throttle.fail(&keys);
+            Redirect::to("/listen?error=signin").into_response()
         }
         None => {
             auth.throttle.fail(&keys);

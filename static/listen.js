@@ -7,9 +7,20 @@
 (function takeCode() {
   const match = location.hash.match(/^#code=([0-9A-Za-z-]+)$/);
   const field = document.getElementById("code");
+  // Arrived on the sign-in form: the code form is one step over.
+  if (match && !field && !document.getElementById("listen") && document.getElementById("username")) {
+    location.replace("/listen?with=code" + location.hash);
+    return;
+  }
   if (match && field) field.value = match[1];
-  if (location.hash) history.replaceState(null, "", location.pathname);
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
 })();
+
+// Saved on this phone only.
+const stored = {
+  get(key, fallback) { try { return localStorage.getItem("agent-speak-" + key) ?? fallback; } catch (_) { return fallback; } },
+  set(key, value) { try { localStorage.setItem("agent-speak-" + key, value); } catch (_) {} },
+};
 
 const root = document.getElementById("listen");
 if (root) listen(root);
@@ -21,6 +32,103 @@ function listen(root) {
   const startButton = $("start");
   const resumeButton = $("resume");
   const device = root.dataset.device;
+  const nowCard = root.querySelector(".now-card");
+
+  // Main and Settings are views of one page, so listening never stops.
+  for (const button of root.querySelectorAll("[data-show-view]")) {
+    button.addEventListener("click", () => {
+      for (const view of root.querySelectorAll("[data-view]")) view.hidden = view.dataset.view !== button.dataset.showView;
+      scrollTo(0, 0);
+      showLog();
+    });
+  }
+
+  // Settings: show what's said; the keep-alive level.
+  let showText = stored.get("show-text", "1") === "1";
+  let level = stored.get("keepalive", "-66");
+  const textSwitch = $("show-text");
+  const levelField = $("keep-level");
+  textSwitch.setAttribute("aria-checked", String(showText));
+  levelField.value = level;
+  textSwitch.addEventListener("click", () => {
+    showText = !showText;
+    stored.set("show-text", showText ? "1" : "0");
+    textSwitch.setAttribute("aria-checked", String(showText));
+    if (!showText) { lastLine = null; $("now-line").textContent = "What's said isn't shown on this device."; }
+    follow();
+  });
+  levelField.addEventListener("change", () => {
+    level = levelField.value;
+    stored.set("keepalive", level);
+    note("keep-alive level: " + level);
+    keepalive.pause();
+    keepalive.removeAttribute("src");
+    if (wanted && level !== "off") { keepalive.src = keepAliveWav(); play("keep-alive level"); }
+    show();
+  });
+
+  // "Added 12 Nov": the device's own date, in this browser's language.
+  for (const time of root.querySelectorAll("time[data-epoch]")) {
+    const date = new Date(Number(time.dataset.epoch) * 1000);
+    time.textContent = date.toLocaleDateString([], { day: "numeric", month: "short" });
+    time.setAttribute("datetime", date.toISOString());
+  }
+
+  // Remove this device: asks once, on the page (no browser dialog).
+  $("forget").addEventListener("click", () => { $("forget").hidden = true; $("forget-confirm").hidden = false; });
+  $("forget-cancel").addEventListener("click", () => { $("forget").hidden = false; $("forget-confirm").hidden = true; });
+
+  // What this device is playing, from the server, while listening.
+  let feed = null;
+  let lastLine = null;
+  let lastAt = null;
+  let lastAgent = "";
+  function follow() {
+    if (feed) { feed.close(); feed = null; }
+    if (!wanted || !window.EventSource) return;
+    feed = new EventSource("/listen/events?text=" + (showText ? "1" : "0"));
+    feed.addEventListener("now", (event) => {
+      let now;
+      try { now = JSON.parse(event.data); } catch (_) { return; }
+      nowCard.classList.toggle("speaking", Boolean(now.id));
+      if (now.id) {
+        lastLine = now.line;
+        lastAgent = now.agent || "";
+        lastAt = Date.now();
+        $("now-line").textContent = lastLine;
+      }
+      meta();
+    });
+  }
+  function meta() {
+    if (lastAt === null) { $("now-meta").textContent = ""; return; }
+    const minutes = Math.floor((Date.now() - lastAt) / 60000);
+    const when = nowCard.classList.contains("speaking") || minutes < 1 ? "just now"
+      : minutes < 60 ? minutes + " min ago" : "over an hour ago";
+    $("now-meta").textContent = lastAgent + " · " + when;
+  }
+
+  // Data today, kept on this phone.
+  let counted = 0;
+  function countData(total) {
+    const day = new Date().toDateString();
+    let today = { day, bytes: 0 };
+    try { const saved = JSON.parse(stored.get("data", "null")); if (saved && saved.day === day) today = saved; } catch (_) {}
+    if (total > counted) today.bytes += total - counted;
+    counted = total;
+    stored.set("data", JSON.stringify(today));
+    const kb = today.bytes / 1000;
+    $("data").textContent = kb >= 1000 ? (kb / 1000).toFixed(1) + " MB" : Math.round(kb) + " KB";
+  }
+
+  // The connection log, on this phone; the server gets it in batches.
+  const log = [];
+  function showLog() {
+    const element = $("log");
+    if (element && !element.closest("details").open) return;
+    element.textContent = log.length ? log.join("\n") : "Nothing yet.";
+  }
+  $("diagnostics").addEventListener("toggle", showLog);
 
   let pc = null;
   let wanted = false;
@@ -36,8 +144,12 @@ function listen(root) {
   const events = [];
   let reported = null;
   function note(text) {
-    events.push(new Date().toISOString().slice(11, 19) + " " + text);
+    const line = new Date().toISOString().slice(11, 19) + " " + text;
+    events.push(line);
     if (events.length > 50) events.shift();
+    log.push(line);
+    if (log.length > 200) log.shift();
+    showLog();
   }
   function pageState() {
     if (pausedByUser) return "paused";
@@ -69,7 +181,8 @@ function listen(root) {
   // A sine of amplitude A has mean power A²/2 (of full scale²).
   function keepAliveWav() {
     const rate = 8000, samples = rate * 10, hz = 15;
-    const amplitude = Math.sqrt(2 * Math.pow(10, -66 / 10)) * 32767;
+    const dbfs = Number(level) || -66;
+    const amplitude = Math.sqrt(2 * Math.pow(10, dbfs / 10)) * 32767;
     const buffer = new ArrayBuffer(44 + samples * 2), view = new DataView(buffer);
     const text = (offset, value) => [...value].forEach((ch, i) => view.setUint8(offset + i, ch.charCodeAt(0)));
     text(0, "RIFF"); view.setUint32(4, 36 + samples * 2, true); text(8, "WAVEfmt ");
@@ -114,24 +227,34 @@ function listen(root) {
     const paused = wanted && !pausedByUser && speech.paused;
     if (paused && pausedSince === null) pausedSince = Date.now();
     if (!paused) pausedSince = null;
-    let state, kind;
-    if (!wanted) [state, kind] = ["Not listening", ""];
-    else if (pausedByUser) [state, kind] = ["Paused", ""];
-    else if (needsTap()) [state, kind] = ["Needs a tap", "attention"];
-    else if (connected) [state, kind] = ["Listening", "ready"];
-    else [state, kind] = ["Connecting", ""];
+    const stuck = wanted && (pausedByUser || needsTap());
+    $("start-step").hidden = wanted;
+    $("listening-step").hidden = !wanted || stuck;
+    $("paused-step").hidden = !stuck;
+    if (stuck) {
+      const [title, why] = pausedByUser ? ["Paused", "Paused from the lock screen or headphones."]
+        : lostToOtherApp ? ["Paused by your phone", "Another app took over the sound."]
+        : playRefused ? ["Needs a tap", "The browser stopped the sound until you tap."]
+        : ["Paused by your phone", "The sound stopped."];
+      $("pause-title").textContent = title;
+      $("pause-why").textContent = why;
+    }
+    const state = !pc ? "Connecting" : connected ? "Listening"
+      : pc.connectionState === "disconnected" ? "Reconnecting" : "Connecting";
     $("state").textContent = state;
-    $("dot").className = "dot " + kind;
-    startButton.hidden = wanted;
-    resumeButton.hidden = !(wanted && (needsTap() || pausedByUser));
+    $("connection").textContent = !pc ? "Not connected" : connected ? "Good"
+      : pc.connectionState === "failed" ? "Lost" : pc.connectionState === "disconnected" ? "Reconnecting" : "Connecting";
+    const background = level === "off" ? "Off" : "On";
+    $("background").textContent = background;
+    $("background-summary").textContent = background;
     if (wanted && pageState() !== reported) report(false);
-    $("connection").textContent = pc ? pc.connectionState : "None";
-    $("data").textContent = Math.round(bytes / 1000) + " KB";
+    meta();
   }
 
   function play(why) {
     if (pausedByUser) return;
     for (const [element, name] of [[speech, "speech"], [keepalive, "keep-alive"]]) {
+      if (element === keepalive && level === "off") continue;
       if (!wanted || !element.paused) continue;
       if (!(element.srcObject || element.getAttribute("src"))) continue;
       element.play().then(() => { playRefused = false; show(); }).catch((error) => {
@@ -172,7 +295,7 @@ function listen(root) {
       });
       if (response.status === 401) {
         // The device was removed: back to the setup forms.
-        location.reload();
+        location.replace("/listen");
         return;
       }
       if (!response.ok) throw new Error(response.status + " " + (await response.text()).trim());
@@ -218,12 +341,30 @@ function listen(root) {
     wanted = true;
     note("listen tapped");
     sentinel();
-    keepalive.src = keepAliveWav();
+    if (level !== "off") keepalive.src = keepAliveWav();
     // Start both elements on the tap itself, so they're unlocked.
     speech.srcObject = new MediaStream();
     play("tap");
     mediaSession();
     connect();
+    follow();
+    show();
+  });
+
+  // Stop listening: agents see this device as not listening.
+  $("stop").addEventListener("click", () => {
+    note("stop tapped");
+    wanted = false;
+    clearTimeout(disconnectTimer);
+    if (pc) { pc.close(); pc = null; }
+    follow();
+    speech.pause();
+    speech.srcObject = null;
+    keepalive.pause();
+    keepalive.removeAttribute("src");
+    nowCard.classList.remove("speaking");
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "none";
+    show();
   });
 
   resumeButton.addEventListener("click", () => {
@@ -263,6 +404,7 @@ function listen(root) {
           if (report.type === "transport") bytes = (report.bytesReceived || 0) + (report.bytesSent || 0);
         });
       } catch (_) {}
+      countData(bytes);
     }
     show();
   }, 1000);

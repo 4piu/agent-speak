@@ -196,6 +196,8 @@ impl HttpMcpServer {
                     hub: Arc::new(hub),
                     streams,
                     directory,
+                    activity: app_server.activity().clone(),
+                    shutdown: cancellation.child_token(),
                 };
                 let app = crate::web::pages::AppSetup {
                     shutdown: cancellation.child_token(),
