@@ -67,7 +67,10 @@ document.addEventListener("click", (event) => {
       for (const control of document.querySelectorAll(`[aria-controls="${panel.id}"]`)) {
         control.setAttribute("aria-expanded", String(opening));
       }
-      if (opening) panel.querySelector("input:not([type=hidden])")?.focus();
+      // Focus a field only for an explicit edit (Rename), not for a card.
+      if (opening && !toggle.classList.contains("device-toggle")) {
+        panel.querySelector("input:not([type=hidden])")?.focus();
+      }
     }
     return;
   }

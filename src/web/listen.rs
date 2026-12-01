@@ -240,7 +240,8 @@ async fn listen_page(
             },
         );
     }
-    let signed_in = state.auth.session(&headers).await.is_some();
+    let session = state.auth.session(&headers).await;
+    let signed_in = session.is_some();
     if !signed_in && !state.auth.needs_password().await {
         // One user, no password: sign this browser in, as every page does.
         if let Err(response) = state
@@ -251,13 +252,17 @@ async fn listen_page(
             return response;
         }
     }
+    let suggested = match &session {
+        Some(session) => state.suggested_name(&headers, session.user.id).await,
+        None => String::new(),
+    };
     page(
         StatusCode::OK,
         ListenPage {
             device: None,
             tags: String::new(),
             signed_in,
-            name: "",
+            name: &suggested,
             error: None,
         },
     )
@@ -602,6 +607,61 @@ async fn remove(
     .await
 }
 
+impl ListenState {
+    /// The name the Listen form starts with: `<os>-<browser>` from the
+    /// User-Agent ("ios-safari"), made unique among the user's devices.
+    async fn suggested_name(&self, headers: &HeaderMap, user: crate::store::UserId) -> String {
+        let Some(base) = headers
+            .get(header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .and_then(browser_label)
+            .map(|label| name_from_label(&label))
+        else {
+            return String::new();
+        };
+        let store = self.auth.store.clone();
+        let mut taken: Vec<String> =
+            tokio::task::spawn_blocking(move || store.user(user).devices())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|device| device.name)
+                .collect();
+        taken.extend(
+            self.setup
+                .directory
+                .server_outputs(None)
+                .await
+                .into_iter()
+                .map(|output| output.name),
+        );
+        unique_name(&base, &taken)
+    }
+}
+
+/// "Safari on iOS" → "ios-safari".
+fn name_from_label(label: &str) -> String {
+    let (browser, os) = label.split_once(" on ").unwrap_or((label, ""));
+    [os, browser]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| part.to_lowercase().replace(' ', "-"))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn unique_name(base: &str, taken: &[String]) -> String {
+    if !taken.iter().any(|name| name == base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|number| format!("{base}-{number}"))
+        .find(|name| !taken.contains(name))
+        .expect("a free name")
+}
+
 /// "Safari on iOS" from a User-Agent, for the Devices page only (playback
 /// never depends on it).
 pub(crate) fn browser_label(agent: &str) -> Option<String> {
@@ -677,5 +737,20 @@ mod label_tests {
             "Firefox on Linux"
         );
         assert_eq!(browser_label("curl/8.0"), None);
+    }
+
+    #[test]
+    fn a_new_device_is_named_after_its_system_and_browser() {
+        use super::{name_from_label, unique_name};
+        assert_eq!(name_from_label("Safari on iOS"), "ios-safari");
+        assert_eq!(
+            name_from_label("Samsung Internet on Android"),
+            "android-samsung-internet"
+        );
+        assert_eq!(name_from_label("Linux"), "linux");
+        let taken = ["ios-safari".to_owned(), "ios-safari-2".to_owned()];
+        assert_eq!(unique_name("ios-safari", &taken), "ios-safari-3");
+        assert_eq!(unique_name("macos-safari", &taken), "macos-safari");
+        assert!(crate::config::valid_entry_id("android-samsung-internet"));
     }
 }
