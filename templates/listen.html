@@ -8,7 +8,7 @@
 <section class="phone-view" data-view="main">
 <header class="phone-head">
 {% include "brand.html" %}
-<span class="head-actions">{% if can_manage %}<a class="manage-link" href="/">Manage</a>{% endif %}<button class="icon-button" type="button" data-show-view="settings" aria-label="Settings">{{ crate::web::pages::icon("settings", 22)|safe }}</button></span>
+<span class="head-actions">{% if can_manage %}<a class="manage-link" href="/" target="_blank" rel="noopener" title="Opens in a new tab, so listening goes on">Manage</a>{% endif %}<button class="icon-button" type="button" data-show-view="settings" aria-label="Settings">{{ crate::web::pages::icon("settings", 22)|safe }}</button></span>
 </header>
 
 <div class="phone-step" id="start-step">
@@ -99,7 +99,7 @@
 </div>
 
 {% else if signed_in %}
-<header class="phone-head">{% include "brand.html" %}{% if can_manage %}<a class="manage-link" href="/">Manage</a>{% endif %}</header>
+<header class="phone-head">{% include "brand.html" %}{% if can_manage %}<a class="manage-link" href="/" target="_blank" rel="noopener" title="Opens in a new tab, so listening goes on">Manage</a>{% endif %}</header>
 <h1 class="phone-title">Listen on this device</h1>
 <form class="phone-form" method="post" action="/listen/device">
 <div class="phone-card fields">

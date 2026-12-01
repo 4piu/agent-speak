@@ -7,8 +7,10 @@
 //! 20 ms frame at a time, and encodes it with Opus (16 kHz mono, 20 kbps VBR,
 //! DTX, voice). Each packet goes to every subscriber through one broadcast
 //! channel, so a device's cost doesn't grow with its connections (iOS opens
-//! two). Silence costs almost nothing: DTX frames aren't sent, and nothing is
-//! encoded while nobody is subscribed.
+//! two). Silence costs nothing: after a short tail of true silence (nothing
+//! playing) no packets are sent at all, not even DTX comfort-noise updates,
+//! so the browser has nothing to acknowledge either; and nothing is encoded
+//! while nobody is subscribed.
 
 use std::{
     collections::HashMap,
@@ -38,6 +40,9 @@ const FRAME_SAMPLES: usize = (STREAM_SAMPLE_RATE / 50) as usize;
 pub const RTP_TICKS_PER_FRAME: u32 = 960;
 /// Frames this short carry no audio (DTX); they aren't sent.
 const DTX_FRAME_BYTES: usize = 2;
+/// After this many all-zero frames (nothing playing), nothing is sent: the
+/// tail lets the decoder settle after speech.
+const QUIET_FRAMES_BEFORE_IDLE: u32 = 25;
 /// Packets a slow subscriber may fall behind before it skips ahead.
 const SUBSCRIBER_BACKLOG: usize = 64;
 /// If the pacing thread falls this far behind, it resynchronises rather
@@ -263,6 +268,7 @@ impl Pacer {
         let mut frame = [0.0f32; FRAME_SAMPLES];
         let mut output = [0u8; 1_276];
         let mut timestamp = 0u64;
+        let mut quiet_frames = QUIET_FRAMES_BEFORE_IDLE;
         let mut next = Instant::now();
         while !self.stop.load(Ordering::Relaxed) {
             // Always pull, so players advance in real time and complete
@@ -270,11 +276,19 @@ impl Pacer {
             for sample in &mut frame {
                 *sample = self.source.next().unwrap_or(0.0).clamp(-1.0, 1.0);
             }
+            if frame.iter().all(|sample| *sample == 0.0) {
+                quiet_frames = quiet_frames.saturating_add(1);
+            } else {
+                quiet_frames = 0;
+            }
+            let idle = quiet_frames > QUIET_FRAMES_BEFORE_IDLE;
             if self.packets.receiver_count() > 0 {
                 match self.encoder.encode(&frame, &mut output) {
                     Ok(length) => {
                         self.encoded.fetch_add(1, Ordering::Relaxed);
-                        if length > DTX_FRAME_BYTES {
+                        // Still encoded while idle, so the encoder's state
+                        // follows the stream; just not sent.
+                        if length > DTX_FRAME_BYTES && !idle {
                             let _ = self.packets.send(Packet {
                                 timestamp,
                                 payload: Arc::from(&output[..length]),
@@ -503,7 +517,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_idle_stream_sends_almost_nothing_and_encodes_nothing_unheard() {
+    async fn an_idle_stream_sends_nothing_and_encodes_nothing_unheard() {
         let streams = DeviceStreams::default();
         // Nobody listening: the stream runs, but nothing is encoded.
         let _ = streams.mixer(3).unwrap();
@@ -511,18 +525,11 @@ mod tests {
         assert_eq!(streams.encoded_frames(3), 0);
         assert!(!streams.is_listening(3));
 
-        // Listening to silence: once libopus enters DTX (after ~200 ms),
-        // only an occasional comfort-noise update goes out.
+        // Listening with nothing playing: not even DTX comfort-noise
+        // updates go out, so the browser has nothing to acknowledge.
         let mut receiver = streams.subscribe(3).unwrap();
-        let _warm_up = collect(&mut receiver, Duration::from_millis(400)).await;
-        let packets = collect(&mut receiver, Duration::from_millis(1_000)).await;
-        let bytes: usize = packets.iter().map(|packet| packet.payload.len()).sum();
-        assert!(
-            packets.len() <= 5,
-            "{} packets in a silent second",
-            packets.len()
-        );
-        assert!(bytes < 200, "{bytes} bytes in a silent second");
+        let packets = collect(&mut receiver, Duration::from_millis(1_500)).await;
+        assert!(packets.is_empty(), "{} packets while idle", packets.len());
 
         drop(receiver);
         assert!(!streams.is_listening(3));
