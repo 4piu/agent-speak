@@ -1,7 +1,8 @@
-//! How agents address devices (design.md §5): by the name or tag the user
-//! chose, never by a hardware identity or an address.
+//! How agents address devices (design.md §5): by the ID, display name or
+//! tag the user chose, never by a hardware identity or an address.
 //!
-//! - `device: "kitchen-tablet"` is one device; `tag: "kitchen"` is every
+//! - `device: "kitchen-tablet"` is one device, by its ID or, failing that,
+//!   its display name (any case); `tag: "kitchen"` is every
 //!   device carrying that tag that is listening now. A call must give one
 //!   of the two: there is no implicit target (a failover system may come
 //!   later).
@@ -89,7 +90,10 @@ pub enum Route {
 /// One addressable device, as known right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
+    /// The ID: restricted characters, stable.
     pub name: String,
+    /// The display name: free-form, may change.
+    pub label: String,
     pub tags: Vec<String>,
     pub listening: bool,
     pub route: Route,
@@ -138,6 +142,8 @@ pub enum ResolveError {
     Unknown(Selector),
     #[error("no {0} is listening")]
     NothingListening(Selector),
+    #[error("{0} is the display name of more than one device; use its ID")]
+    Ambiguous(Selector),
 }
 
 impl ResolveError {
@@ -145,6 +151,7 @@ impl ResolveError {
         match self {
             Self::Unknown(_) => "unknown_device",
             Self::NothingListening(_) => "nothing_listening",
+            Self::Ambiguous(_) => "ambiguous_device",
         }
     }
 }
@@ -155,14 +162,28 @@ pub fn resolve<'a>(
     allowed: &Allowed,
     selector: &Selector,
 ) -> Result<Vec<&'a Device>, ResolveError> {
-    let mut visible = devices.iter().filter(|device| allowed.permits(device));
+    let visible = devices.iter().filter(|device| allowed.permits(device));
     match selector {
         Selector::Device(name) => {
-            // Names are unique; the first wins should a server output and a
-            // browser device ever share one.
-            let device = visible
-                .find(|device| &device.name == name)
-                .ok_or_else(|| ResolveError::Unknown(selector.clone()))?;
+            // IDs are unique; the first wins should a server output and a
+            // browser device ever share one. Then display names, any case.
+            let visible: Vec<&Device> = visible.collect();
+            let device = match visible.iter().find(|device| &device.name == name) {
+                Some(device) => *device,
+                None => {
+                    let wanted = name.trim().to_lowercase();
+                    let mut labelled = visible
+                        .iter()
+                        .filter(|device| device.label.to_lowercase() == wanted);
+                    match (labelled.next(), labelled.next()) {
+                        (Some(device), None) => *device,
+                        (Some(_), Some(_)) => {
+                            return Err(ResolveError::Ambiguous(selector.clone()));
+                        }
+                        _ => return Err(ResolveError::Unknown(selector.clone())),
+                    }
+                }
+            };
             if device.listening {
                 Ok(vec![device])
             } else {
@@ -189,6 +210,7 @@ pub fn resolve<'a>(
 pub struct OutputOverride {
     pub hardware_id: String,
     pub name: String,
+    pub label: Option<String>,
     pub tags: Vec<String>,
     pub enabled: bool,
     pub hidden: bool,
@@ -199,6 +221,8 @@ pub struct OutputOverride {
 pub struct ServerOutput {
     pub hardware_id: String,
     pub name: String,
+    /// The display name given, if any.
+    pub label: Option<String>,
     /// The OS's own name for it, while connected.
     pub os_name: Option<String>,
     pub tags: Vec<String>,
@@ -217,9 +241,19 @@ impl ServerOutput {
         &self.hardware_id
     }
 
+    /// What people see: the display name given, else the OS's name, else
+    /// the ID.
+    pub fn display_name(&self) -> &str {
+        self.label
+            .as_deref()
+            .or(self.os_name.as_deref())
+            .unwrap_or(&self.name)
+    }
+
     fn device(&self) -> Device {
         Device {
             name: self.name.clone(),
+            label: self.display_name().to_owned(),
             tags: self.tags.clone(),
             listening: self.connected,
             route: Route::Server(OutputTarget::DeviceId(self.hardware_id.clone())),
@@ -242,6 +276,7 @@ pub fn merge_outputs(
         .map(|saved| ServerOutput {
             hardware_id: saved.hardware_id.clone(),
             name: saved.name.clone(),
+            label: saved.label.clone(),
             os_name: found(&saved.hardware_id).map(|output| output.name.clone()),
             tags: saved.tags.clone(),
             enabled: saved.enabled,
@@ -264,6 +299,7 @@ pub fn merge_outputs(
         outputs.push(ServerOutput {
             hardware_id: found.device_id.clone(),
             name,
+            label: None,
             os_name: Some(found.name.clone()),
             tags: Vec::new(),
             enabled: overrides.is_empty() && found.is_default,
@@ -340,6 +376,7 @@ impl DeviceDirectory {
                 Some(OutputOverride {
                     hardware_id: output.device_id.clone()?,
                     name: output.name.clone(),
+                    label: output.label.clone(),
                     tags: output.tags.clone(),
                     enabled: output.enabled,
                     hidden: false,
@@ -394,6 +431,7 @@ impl DeviceDirectory {
                 Some(OutputOverride {
                     hardware_id,
                     name: device.name,
+                    label: device.label,
                     tags: device.tags,
                     enabled: device.enabled,
                     hidden: device.hidden,
@@ -480,6 +518,7 @@ impl DeviceDirectory {
                         .into_iter()
                         .filter(|device| device.kind == DeviceKind::Browser)
                         .map(|device| Device {
+                            label: device.label.unwrap_or_else(|| device.name.clone()),
                             name: device.name,
                             tags: device.tags,
                             // Connected, and the page can play.
@@ -502,7 +541,8 @@ pub fn summaries(devices: &[Device], allowed: &Allowed) -> Vec<DeviceSummary> {
         .iter()
         .filter(|device| allowed.permits(device) && device.listening)
         .map(|device| DeviceSummary {
-            name: device.name.clone(),
+            id: device.name.clone(),
+            name: device.label.clone(),
             tags: device.tags.clone(),
         })
         .collect()
@@ -555,6 +595,7 @@ mod tests {
     fn device(name: &str, tags: &[&str], listening: bool) -> Device {
         Device {
             name: name.into(),
+            label: name.into(),
             tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
             listening,
             route: Route::Browser(0),
@@ -640,6 +681,29 @@ mod tests {
     }
 
     #[test]
+    fn a_device_is_found_by_its_id_or_its_display_name() {
+        let mut ipad = device("kitchen-ipad", &[], true);
+        ipad.label = "Kitchen iPad".into();
+        let mut hdmi_1 = device("hdmi-1", &[], true);
+        hdmi_1.label = "HDMI".into();
+        let mut hdmi_2 = device("hdmi-2", &[], true);
+        hdmi_2.label = "HDMI".into();
+        let devices = [ipad, hdmi_1, hdmi_2];
+        let all = Allowed::all();
+        let by = |name: &str| resolve(&devices, &all, &Selector::Device(name.into()));
+        assert_eq!(names(by("kitchen-ipad")), ["kitchen-ipad"]);
+        assert_eq!(names(by("kitchen ipad")), ["kitchen-ipad"], "any case");
+        assert_eq!(names(by("hdmi-2")), ["hdmi-2"], "an ID is never ambiguous");
+        assert_eq!(by("HDMI").unwrap_err().code(), "ambiguous_device");
+        assert_eq!(by("garage").unwrap_err().code(), "unknown_device");
+        let summary = summaries(&devices, &all);
+        assert_eq!(
+            (summary[0].id.as_str(), summary[0].name.as_str()),
+            ("kitchen-ipad", "Kitchen iPad")
+        );
+    }
+
+    #[test]
     fn a_device_outside_the_workspace_looks_unknown() {
         let devices = [
             device("desk", &["office", "default"], true),
@@ -699,7 +763,7 @@ mod tests {
         assert_eq!(
             summaries(&live, &live_allowed)
                 .iter()
-                .map(|device| device.name.as_str())
+                .map(|device| device.id.as_str())
                 .collect::<Vec<_>>(),
             ["phone"]
         );
@@ -737,6 +801,7 @@ mod tests {
         let hdmi = OutputOverride {
             hardware_id: "pulse:hdmi".into(),
             name: "tv".into(),
+            label: None,
             tags: vec!["lounge".into()],
             enabled: true,
             hidden: false,
@@ -803,6 +868,7 @@ mod tests {
             .save_server_output(&crate::store::ServerOutputSettings {
                 hardware_id: "pulse:hdmi".into(),
                 name: "tv".into(),
+                label: None,
                 tags: vec!["lounge".into()],
                 enabled: true,
                 hidden: false,
@@ -812,7 +878,7 @@ mod tests {
         assert_eq!(
             summaries(&devices, &allowed)
                 .iter()
-                .map(|device| device.name.as_str())
+                .map(|device| device.id.as_str())
                 .collect::<Vec<_>>(),
             ["tv"],
             "the switched-off USB headset isn't offered to agents"
@@ -847,7 +913,7 @@ mod tests {
         assert_eq!(
             summaries(&devices, &allowed)
                 .iter()
-                .map(|device| device.name.as_str())
+                .map(|device| device.id.as_str())
                 .collect::<Vec<_>>(),
             ["speakers"]
         );

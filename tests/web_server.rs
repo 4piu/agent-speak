@@ -522,9 +522,11 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert_eq!(status, 200);
     assert!(page.contains("action=\"/listen/device\""), "{page}");
     let (status, _, page) = post("/listen/device", &form(&session), "name=built-in-audio");
-    assert_eq!(status, 422, "a server output's name is taken");
-    assert!(page.contains("output on the server"), "{page}");
-    let (status, _, _) = post("/listen/device", &form(&session), "name=my+phone");
+    assert_eq!(status, 422, "a server output's ID is taken");
+    assert!(page.contains("already the name of a device"), "{page}");
+    let (status, _, _) = post("/listen/device", &form(&session), "name=Built-in+AUDIO");
+    assert_eq!(status, 422, "so is its display name, in any case");
+    let (status, _, _) = post("/listen/device", &form(&session), "name=%01");
     assert_eq!(status, 422, "names are checked");
     let (status, head, _) = post("/listen/device", &form(&session), "name=phone");
     assert_eq!(status, 303, "{head}");
@@ -632,7 +634,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         ];
         post("/listen/code", &headers, body)
     };
-    let (status, _, _) = stranger(&format!("code={code}&name=bad+name"));
+    let (status, _, _) = stranger(&format!("code={code}&name=%01"));
     assert_eq!(status, 422, "a bad name doesn't spend the code");
     let (status, head, _) = stranger(&format!("code={}&name=tablet", code.to_lowercase()));
     assert_eq!(status, 303, "{head}");
@@ -752,7 +754,7 @@ fn the_web_ui_pages_and_their_actions() {
         ("/devices", "This computer"),
         ("/agents", "Accept agents without a key"),
         ("/settings", "What agents can reach"),
-        ("/fragments/devices", "built-in-audio"),
+        ("/fragments/devices", "Built-in Audio"),
         ("/fragments/earlier", "Nothing yet"),
         ("/fragments/stop", "Stop speaking"),
     ] {
@@ -818,7 +820,10 @@ fn the_web_ui_pages_and_their_actions() {
     assert_eq!(page.matches("System default").count(), 1, "{page}");
     assert!(!page.contains("this-computer"));
     let lines = get("/fragments/devices").2;
-    assert!(lines.contains("built-in-audio") && lines.contains("hdmi-output"));
+    // Shown by display name (the OS's name until one is given), with the ID
+    // agents use beside it.
+    assert!(lines.contains("Built-in Audio") && lines.contains("HDMI Output"));
+    assert!(page.contains("<span class=\"device-id\">built-in-audio</span>"), "{page}");
 
     // Server outputs: tag, rename, switch off, hide.
     let (status, head, _) = post("/outputs/builtin", "action=tags&value=desk");
@@ -834,14 +839,16 @@ fn the_web_ui_pages_and_their_actions() {
     assert_eq!(
         post(
             "/outputs/builtin",
-            "action=rename&value=desk-speakers"
+            "action=rename&value=Desk+Speakers&id=desk-speakers"
         )
         .0,
         303
     );
     let (_, _, page) = get("/devices?open=out-builtin");
     assert!(
-        page.contains("desk-speakers") && page.contains(">office<"),
+        page.contains(">Desk Speakers<")
+            && page.contains(">desk-speakers<")
+            && page.contains(">office<"),
         "{page}"
     );
     assert!(page.contains("Tags</span>") && page.contains(">desk <span class=\"count\">1"));
@@ -852,8 +859,17 @@ fn the_web_ui_pages_and_their_actions() {
     assert!(!get("/devices").2.contains(">office<"));
     let (_, head, _) = post("/outputs/builtin", "action=tags&value=Bad_Tag");
     assert!(location(&head).contains("error=tag"));
-    let (_, head, _) = post("/outputs/builtin", "action=rename&value=bad name");
+    let (_, head, _) = post("/outputs/builtin", "action=rename&value=Desk&id=bad+name");
     assert!(location(&head).contains("error=name"));
+    // A display name can't repeat another device's, in any case.
+    let (_, head, _) = post("/outputs/builtin", "action=rename&value=hdmi+output&id=desk-speakers");
+    assert!(location(&head).contains("error=label"));
+    // The display name changes freely; the ID stays.
+    assert_eq!(
+        post("/outputs/builtin", "action=rename&value=Desk&id=desk-speakers").0,
+        303
+    );
+    assert!(get("/devices").2.contains(">Desk<"));
     assert_eq!(post("/outputs/builtin", "action=off").0, 303);
     assert!(get("/fragments/devices").2.contains("Off"));
     assert_eq!(post("/outputs/builtin", "action=hide").0, 303);

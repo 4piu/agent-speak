@@ -185,7 +185,7 @@ async fn blocking<T: Send + 'static>(
         Ok(Err(error @ StoreError::NotFound(_))) => {
             Err((StatusCode::NOT_FOUND, format!("{error}\n")).into_response())
         }
-        Ok(Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_)))) => {
+        Ok(Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_) | StoreError::InvalidLabel))) => {
             Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{error}\n")).into_response())
         }
         Ok(Err(error)) => {
@@ -402,7 +402,10 @@ pub struct DeviceRow {
     /// Server outputs: the hardware key; browsers: the store ID.
     pub key: String,
     pub anchor: String,
+    /// The ID agents use.
     pub name: String,
+    /// The display name (the ID when none was given).
+    pub label: String,
     pub server: bool,
     pub icon: &'static str,
     pub status: Status,
@@ -609,10 +612,18 @@ impl AppState {
                     Status::Ready
                 };
                 let key = output.key().to_owned();
+                let label = output.display_name().to_owned();
+                // The OS's name, unless it is already the title.
+                let hardware = output
+                    .os_name
+                    .clone()
+                    .filter(|os_name| *os_name != label)
+                    .unwrap_or_default();
                 DeviceRow {
                     anchor: anchor("out", &key),
                     icon: server_icon(&output),
-                    hardware: output.os_name.clone().unwrap_or_default(),
+                    label,
+                    hardware,
                     system_default: output.is_default,
                     key,
                     server: true,
@@ -685,6 +696,7 @@ impl AppState {
                         } else {
                             device.last_seen_at.map_or_else(|| "Never".into(), ago)
                         },
+                        label: device.label.unwrap_or_else(|| device.name.clone()),
                         name: device.name,
                         suggestions: Vec::new(),
                         open: false,
@@ -1160,10 +1172,14 @@ async fn devices(
     let error = match query.error.as_str() {
         "" => None,
         "name" => Some(
-            "That name can't be used: names are unique and use letters, digits, “.”, “_” or “-”."
+            "That ID can't be used: IDs are unique and use letters, digits, “.”, “_” or “-”."
                 .to_owned(),
         ),
         "tag" => Some("Tags use lowercase letters, digits and hyphens.".to_owned()),
+        "label" => Some(
+            "That name can't be used: it's another device's name or ID, or longer than 64 characters."
+                .to_owned(),
+        ),
         _ => Some("That didn't work.".to_owned()),
     };
     page(
@@ -1189,6 +1205,8 @@ struct DeviceChange {
     action: String,
     #[serde(default)]
     value: String,
+    /// Rename: the new ID (`value` is the display name).
+    id: Option<String>,
     /// The tag field: a chip's ×, or a suggestion picked.
     remove: Option<String>,
     pick: Option<String>,
@@ -1245,6 +1263,62 @@ impl DeviceChange {
     }
 }
 
+/// One device's names, for clash checks: (key, ID, display name).
+type InUse = Vec<(String, String, String)>;
+
+#[allow(clippy::result_large_err)] // as for `blocking`
+async fn names_in_use(state: &AppState, user: UserId) -> Result<InUse, Response> {
+    let mut in_use: InUse = state
+        .setup
+        .server
+        .devices()
+        .server_outputs(Some(user))
+        .await
+        .iter()
+        .map(|output| {
+            (
+                format!("out:{}", output.key()),
+                output.name.clone(),
+                output.display_name().to_owned(),
+            )
+        })
+        .collect();
+    let stored = blocking(&state.store, move |store| store.user(user).devices()).await?;
+    in_use.extend(
+        stored
+            .into_iter()
+            .filter(|device| device.kind == DeviceKind::Browser)
+            .map(|device| {
+                (
+                    format!("browser:{}", device.id),
+                    device.name.clone(),
+                    device.label.unwrap_or(device.name),
+                )
+            }),
+    );
+    Ok(in_use)
+}
+
+/// Why a rename can't be saved: `name` for the ID, `label` for the display
+/// name. An agent's `device` matches an ID first, then a display name in
+/// any case, so neither may repeat another device's ID or display name.
+fn rename_clash(in_use: &InUse, key: &str, id: &str, label: &str) -> Option<&'static str> {
+    let others = in_use.iter().filter(|(other, _, _)| other != key);
+    let label = label.to_lowercase();
+    for (_, other_id, other_label) in others {
+        if other_id == id || other_label.to_lowercase() == id.to_lowercase() {
+            return Some("name");
+        }
+        if other_id.to_lowercase() == label || other_label.to_lowercase() == label {
+            return Some("label");
+        }
+    }
+    if crate::store::clean_label(label.as_str()).is_err() {
+        return Some("label");
+    }
+    None
+}
+
 /// Tags: lowercase letters, digits and hyphens (Components board).
 fn valid_tag(tag: &str) -> bool {
     !tag.is_empty()
@@ -1298,6 +1372,7 @@ async fn change_output(
     let mut settings = ServerOutputSettings {
         hardware_id: output.hardware_id.clone(),
         name: output.name.clone(),
+        label: output.label.clone(),
         tags: output.tags.clone(),
         enabled: output.enabled,
         hidden: output.hidden,
@@ -1314,7 +1389,29 @@ async fn change_output(
             settings.enabled = false;
         }
         "unhide" => settings.hidden = false,
-        "rename" => settings.name = change.value.trim().to_owned(),
+        "rename" => {
+            let id = change
+                .id
+                .as_deref()
+                .map_or(output.name.as_str(), str::trim)
+                .to_owned();
+            let label = change.value.trim().to_owned();
+            let in_use = match names_in_use(&state, user).await {
+                Ok(in_use) => in_use,
+                Err(response) => return response,
+            };
+            // Blank, or the OS's own name: follow the OS's name.
+            let label = (!label.is_empty() && Some(&label) != output.os_name.as_ref())
+                .then_some(label);
+            let shown = label.clone().unwrap_or_else(|| {
+                output.os_name.clone().unwrap_or_else(|| id.clone())
+            });
+            if let Some(error) = rename_clash(&in_use, &format!("out:{key}"), &id, &shown) {
+                return change.back(&open, Some(error));
+            }
+            settings.name = id;
+            settings.label = label;
+        }
         "tag-add" | "tag-remove" => match with_tag(&settings.tags, &change.action, &change.value) {
             Some(tags) => settings.tags = tags,
             None => return change.back(&open, Some("tag")),
@@ -1363,21 +1460,27 @@ async fn change_browser(
     let open = anchor("browser", &id.to_string());
     let result = match change.action.as_str() {
         "rename" => {
-            let new_name = change.value.trim().to_owned();
-            // A server output's name is taken too.
-            let taken = state
-                .setup
-                .server
-                .devices()
-                .server_outputs(None)
-                .await
-                .iter()
-                .any(|output| output.name == new_name);
-            if taken {
-                return change.back(&open, Some("name"));
+            let new_id = change
+                .id
+                .as_deref()
+                .map_or(device.name.as_str(), str::trim)
+                .to_owned();
+            let label = change.value.trim().to_owned();
+            let label = (!label.is_empty() && label != new_id).then_some(label);
+            let shown = label.clone().unwrap_or_else(|| new_id.clone());
+            let in_use = match names_in_use(&state, user).await {
+                Ok(in_use) => in_use,
+                Err(response) => return response,
+            };
+            if let Some(error) = rename_clash(&in_use, &format!("browser:{id}"), &new_id, &shown) {
+                return change.back(&open, Some(error));
             }
             blocking(&state.store, move |store| {
-                store.user(user).rename_device(&device.name, &new_name)
+                let devices = store.user(user);
+                if new_id != device.name {
+                    devices.rename_device(&device.name, &new_id)?;
+                }
+                devices.set_device_label(&new_id, label.as_deref())
             })
             .await
         }

@@ -1186,6 +1186,7 @@ fn outputs_for_devices(devices: &[OutputDevice]) -> OutputsConfig {
             .enumerate()
             .map(|(index, device)| ServerOutputConfig {
                 name: crate::devices::unique_device_alias(&device.name, index + 1, &mut used_ids),
+                label: None,
                 kind: ServerOutputKind::Device,
                 device_id: Some(device.device_id.clone()),
                 tags: Vec::new(),

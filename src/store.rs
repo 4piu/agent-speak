@@ -54,6 +54,8 @@ pub enum StoreError {
         "`{0}` isn't a valid name: use letters, digits, `.`, `_` or `-`, starting with a letter or digit (at most 64)"
     )]
     InvalidName(String),
+    #[error("a display name is 1 to 64 characters, with no control characters")]
+    InvalidLabel,
 }
 
 /// Setup codes: 10 characters of Crockford base32 (50 bits), shown as
@@ -66,6 +68,17 @@ fn check_name(name: &str) -> Result<()> {
         Ok(())
     } else {
         Err(StoreError::InvalidName(name.to_owned()))
+    }
+}
+
+/// A display name, trimmed: 1 to 64 characters, no control characters.
+pub fn clean_label(label: &str) -> Result<String> {
+    let label = label.trim();
+    let count = label.chars().count();
+    if (1..=64).contains(&count) && !label.chars().any(char::is_control) {
+        Ok(label.to_owned())
+    } else {
+        Err(StoreError::InvalidLabel)
     }
 }
 
@@ -315,6 +328,12 @@ CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+"#,
+// Display names (2026-11-30): agents address a device by its ID (`name`)
+// or this; renaming it never breaks them.
+r#"
+ALTER TABLE devices ADD COLUMN label TEXT
+    CHECK (label IS NULL OR length(label) BETWEEN 1 AND 64);
 "#];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -346,6 +365,8 @@ pub struct ServerOutputSettings {
     /// A platform output ID, or [`SYSTEM_DEFAULT_HARDWARE_ID`].
     pub hardware_id: String,
     pub name: String,
+    /// `None` shows the OS's name for it.
+    pub label: Option<String>,
     pub tags: Vec<String>,
     pub enabled: bool,
     pub hidden: bool,
@@ -408,7 +429,10 @@ impl DeviceKind {
 pub struct Device {
     pub id: i64,
     pub kind: DeviceKind,
+    /// The device ID agents use; restricted characters, stable.
     pub name: String,
+    /// The display name, if one was given.
+    pub label: Option<String>,
     pub hardware_id: Option<String>,
     pub enabled: bool,
     pub hidden: bool,
@@ -1050,6 +1074,17 @@ impl<'a> UserScope<'a> {
 
     /// Register a browser device; returns its listen-only credential, once.
     pub fn add_browser_device(&self, name: &str, tags: &[&str]) -> Result<(Device, Secret)> {
+        self.add_named_browser_device(name, None, tags)
+    }
+
+    /// Register a browser device with a display name.
+    pub fn add_named_browser_device(
+        &self,
+        name: &str,
+        label: Option<&str>,
+        tags: &[&str],
+    ) -> Result<(Device, Secret)> {
+        let label = label.map(clean_label).transpose()?;
         let credential = new_secret(DEVICE_CREDENTIAL_PREFIX)?;
         let device = self.insert_device(
             DeviceKind::Browser,
@@ -1058,7 +1093,36 @@ impl<'a> UserScope<'a> {
             None,
             tags,
         )?;
+        if label.is_some() {
+            self.set_device_label(&device.name, label.as_deref())?;
+            return Ok((self.device(&device.name)?, credential));
+        }
         Ok((device, credential))
+    }
+
+    /// Set or clear a device's display name. Agents using its ID or other
+    /// tags are unaffected.
+    pub fn set_device_label(&self, name: &str, label: Option<&str>) -> Result<()> {
+        let label = label.map(clean_label).transpose()?;
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE devices SET label = ?3 WHERE user_id = ?1 AND name = ?2",
+            params![self.user.0, name, label],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(format!("device `{name}`")));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            "user",
+            "device.label",
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Record a server output, assigned to this user. New outputs start
@@ -1122,7 +1186,8 @@ impl<'a> UserScope<'a> {
         let mut statement = connection.prepare(
             "SELECT d.id, d.kind, d.name, d.hardware_id, d.enabled, d.hidden, d.last_seen_at,
                     COALESCE((SELECT group_concat(tag, char(31)) FROM
-                              (SELECT tag FROM device_tags t WHERE t.device_id = d.id ORDER BY tag)), '')
+                              (SELECT tag FROM device_tags t WHERE t.device_id = d.id ORDER BY tag)), ''),
+                    d.label
              FROM devices d WHERE d.user_id = ?1 ORDER BY d.kind DESC, d.name",
         )?;
         let devices = statement
@@ -1137,6 +1202,7 @@ impl<'a> UserScope<'a> {
                         DeviceKind::Browser
                     },
                     name: row.get(2)?,
+                    label: row.get(8)?,
                     hardware_id: row.get(3)?,
                     enabled: row.get(4)?,
                     hidden: row.get(5)?,
@@ -1157,6 +1223,7 @@ impl<'a> UserScope<'a> {
     /// unplugged. Hiding switches it off.
     pub fn save_server_output(&self, settings: &ServerOutputSettings) -> Result<()> {
         check_name(&settings.name)?;
+        let label = settings.label.as_deref().map(clean_label).transpose()?;
         for tag in &settings.tags {
             check_name(tag)?;
         }
@@ -1173,21 +1240,22 @@ impl<'a> UserScope<'a> {
         let written = match existing {
             Some(id) => transaction
                 .execute(
-                    "UPDATE devices SET name = ?2, enabled = ?3, hidden = ?4 WHERE id = ?1",
-                    params![id, settings.name, enabled, settings.hidden],
+                    "UPDATE devices SET name = ?2, enabled = ?3, hidden = ?4, label = ?5 WHERE id = ?1",
+                    params![id, settings.name, enabled, settings.hidden, label],
                 )
                 .map(|_| id),
             None => transaction
                 .execute(
-                    "INSERT INTO devices (user_id, kind, name, hardware_id, enabled, hidden, created_at)
-                     VALUES (?1, 'server', ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO devices (user_id, kind, name, hardware_id, enabled, hidden, created_at, label)
+                     VALUES (?1, 'server', ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         self.user.0,
                         settings.name,
                         settings.hardware_id,
                         enabled,
                         settings.hidden,
-                        now()
+                        now(),
+                        label
                     ],
                 )
                 .map(|_| transaction.last_insert_rowid()),
@@ -1213,7 +1281,7 @@ impl<'a> UserScope<'a> {
         Ok(())
     }
 
-    /// Rename a device. Agents using the old name stop reaching it.
+    /// Change a device's ID. Agents using the old ID stop reaching it.
     pub fn rename_device(&self, name: &str, new_name: &str) -> Result<()> {
         check_name(new_name)?;
         let mut connection = self.store.lock();
@@ -1751,6 +1819,7 @@ mod tests {
         let mut hdmi = ServerOutputSettings {
             hardware_id: "pulseaudio:hdmi".into(),
             name: "tv".into(),
+            label: None,
             tags: vec!["lounge".into()],
             enabled: true,
             hidden: false,

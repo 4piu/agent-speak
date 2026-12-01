@@ -405,7 +405,9 @@ summary::-webkit-details-marker { display: none; }
 .device-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 14px 0 14px 18px; border: 0; background: none; text-align: left; cursor: pointer; color: var(--text); font: inherit; }
 .device-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .device-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.device-title .name { font: 600 16px "JetBrains Mono", monospace; margin-right: 4px; overflow-wrap: anywhere; }
+.device-title .name { font: 600 16px Inter, sans-serif; margin-right: 2px; overflow-wrap: anywhere; }
+/* The ID agents use, when it differs from the display name. */
+.device-title .device-id { font: 13px "JetBrains Mono", monospace; color: var(--muted); margin-right: 4px; overflow-wrap: anywhere; }
 .device-sub { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); flex-wrap: wrap; }
 .device-sub .sep { color: var(--switch-off); }
 .device-sub .hw { color: var(--muted); }

@@ -1,5 +1,5 @@
 <ul class="list-box">
 {% for row in rows %}
-<li class="device-line"><span class="tile">{{ crate::web::pages::icon(row.icon, 18)|safe }}</span><span class="name">{{ row.name }}{% if row.server %} <span class="where">· this computer</span>{% endif %}</span><span class="state"><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}</span></li>
+<li class="device-line"><span class="tile">{{ crate::web::pages::icon(row.icon, 18)|safe }}</span><span class="name">{{ row.label }}{% if row.server %} <span class="where">· this computer</span>{% endif %}</span><span class="state"><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}</span></li>
 {% endfor %}
 </ul>

@@ -62,6 +62,14 @@ fn validate_outputs(profile: &ProfileConfig, issues: &mut Vec<ValidationIssue>) 
                 "must be unique among outputs.devices",
             ));
         }
+        if let Some(label) = &output.label
+            && crate::store::clean_label(label).ok().as_deref() != Some(label.as_str())
+        {
+            issues.push(ValidationIssue::new(
+                format!("{base}.label"),
+                "must be 1 to 64 characters, with no control characters or surrounding spaces",
+            ));
+        }
         let mut tags = HashSet::new();
         for (tag_index, tag) in output.tags.iter().enumerate() {
             if !valid_entry_id(tag) {
@@ -668,6 +676,7 @@ mod tests {
     ) -> ServerOutputConfig {
         ServerOutputConfig {
             name: name.into(),
+            label: None,
             kind,
             device_id: device_id.map(Into::into),
             tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),

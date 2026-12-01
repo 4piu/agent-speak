@@ -51,7 +51,11 @@ impl Default for OutputsConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerOutputConfig {
+    /// The ID agents use.
     pub name: String,
+    /// A display name; agents may use it too. Defaults to the OS's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub kind: ServerOutputKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
@@ -345,6 +349,9 @@ pub struct EffectiveCapabilities {
 #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceSummary {
+    /// What `device` takes; stable.
+    pub id: String,
+    /// The display name; `device` takes this too.
     pub name: String,
     pub tags: Vec<String>,
 }
@@ -438,7 +445,8 @@ impl ProfileConfig {
                 .iter()
                 .filter(|output| output.enabled && output.kind == ServerOutputKind::Device)
                 .map(|output| DeviceSummary {
-                    name: output.name.clone(),
+                    id: output.name.clone(),
+                    name: output.label.clone().unwrap_or_else(|| output.name.clone()),
                     tags: output.tags.clone(),
                 })
                 .collect(),

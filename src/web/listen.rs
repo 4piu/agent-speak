@@ -133,13 +133,13 @@ impl ListenState {
     async fn device(&self, headers: &HeaderMap) -> Option<(DeviceIdentity, String)> {
         self.device_with_tags(headers)
             .await
-            .map(|(identity, name, _)| (identity, name))
+            .map(|(identity, name, _, _)| (identity, name))
     }
 
     async fn device_with_tags(
         &self,
         headers: &HeaderMap,
-    ) -> Option<(DeviceIdentity, String, Vec<String>)> {
+    ) -> Option<(DeviceIdentity, String, String, Vec<String>)> {
         let secret = device_cookie(headers)?;
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
@@ -150,7 +150,8 @@ impl ListenState {
                 .ok()?
                 .into_iter()
                 .find(|device| device.id == identity.device)?;
-            Some((identity, device.name, device.tags))
+            let label = device.label.unwrap_or_else(|| device.name.clone());
+            Some((identity, device.name, label, device.tags))
         })
         .await
         .ok()?
@@ -164,16 +165,25 @@ impl ListenState {
         form: &DeviceForm,
         https: bool,
     ) -> Result<Response, String> {
-        let name = form.name.trim().to_owned();
-        if self.setup.is_output_name(&name).await {
-            return Err(format!("`{name}` is the name of an output on the server"));
+        // What was typed is the display name; the ID is made from it
+        // ("Kitchen iPad" → `kitchen-ipad`), unique among the user's devices.
+        let label = crate::store::clean_label(&form.name).map_err(|error| error.to_string())?;
+        let (ids, labels) = self.names_in_use(user).await;
+        let wanted = label.to_lowercase();
+        if ids.iter().any(|id| id.to_lowercase() == wanted) || labels.contains(&wanted) {
+            return Err(format!("“{label}” is already the name of a device"));
         }
-        let tags: &[&str] = &[];
+        let mut used: std::collections::HashSet<String> = ids.into_iter().collect();
+        let name = crate::devices::unique_device_alias(&label, used.len() + 1, &mut used);
+        let label = (label != name).then_some(label);
         let store = self.store.clone();
-        let created =
-            tokio::task::spawn_blocking(move || store.user(user).add_browser_device(&name, tags))
-                .await
-                .map_err(|_| "the device wasn't saved".to_owned())?;
+        let created = tokio::task::spawn_blocking(move || {
+            store
+                .user(user)
+                .add_named_browser_device(&name, label.as_deref(), &[])
+        })
+        .await
+        .map_err(|_| "the device wasn't saved".to_owned())?;
         match created {
             Ok((_, credential)) => {
                 let mut response = Redirect::to("/listen").into_response();
@@ -183,7 +193,7 @@ impl ListenState {
                 );
                 Ok(response)
             }
-            Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_))) => {
+            Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_) | StoreError::InvalidLabel)) => {
                 Err(error.to_string())
             }
             Err(error) => {
@@ -220,7 +230,7 @@ async fn listen_page(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some((_, name, tags)) = state.device_with_tags(&headers).await {
+    if let Some((_, _, name, tags)) = state.device_with_tags(&headers).await {
         let can_manage = state.auth.session(&headers).await.is_some();
         return page(
             StatusCode::OK,
@@ -318,8 +328,8 @@ async fn use_code(
         ));
     }
     // Check the name before spending the code on it.
-    if !crate::config::valid_entry_id(form.name.trim()) {
-        return failed(StoreError::InvalidName(form.name.trim().to_owned()).to_string());
+    if let Err(error) = crate::store::clean_label(&form.name) {
+        return failed(error.to_string());
     }
     let store = state.store.clone();
     let code = form.code.clone();
@@ -540,7 +550,7 @@ async fn change_device(
         Ok(Err(error @ StoreError::NotFound(_))) => {
             plain(StatusCode::NOT_FOUND, &format!("{error}\n"))
         }
-        Ok(Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_)))) => {
+        Ok(Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_) | StoreError::InvalidLabel))) => {
             plain(StatusCode::UNPROCESSABLE_ENTITY, &format!("{error}\n"))
         }
         _ => plain(
@@ -609,6 +619,30 @@ async fn remove(
 }
 
 impl ListenState {
+    /// Every device's ID, and every display name in lowercase.
+    async fn names_in_use(&self, user: crate::store::UserId) -> (Vec<String>, Vec<String>) {
+        let store = self.auth.store.clone();
+        let stored = tokio::task::spawn_blocking(move || store.user(user).devices())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let outputs = self.setup.directory.server_outputs(Some(user)).await;
+        let mut ids = Vec::new();
+        let mut labels = Vec::new();
+        for device in stored {
+            if device.kind == crate::store::DeviceKind::Browser {
+                labels.push(device.label.as_ref().unwrap_or(&device.name).to_lowercase());
+                ids.push(device.name);
+            }
+        }
+        for output in outputs {
+            labels.push(output.display_name().to_lowercase());
+            ids.push(output.name);
+        }
+        (ids, labels)
+    }
+
     /// The name the Listen form starts with: `<os>-<browser>` from the
     /// User-Agent ("ios-safari"), made unique among the user's devices.
     async fn suggested_name(&self, headers: &HeaderMap, user: crate::store::UserId) -> String {
@@ -620,24 +654,8 @@ impl ListenState {
         else {
             return String::new();
         };
-        let store = self.auth.store.clone();
-        let mut taken: Vec<String> =
-            tokio::task::spawn_blocking(move || store.user(user).devices())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|device| device.name)
-                .collect();
-        taken.extend(
-            self.setup
-                .directory
-                .server_outputs(None)
-                .await
-                .into_iter()
-                .map(|output| output.name),
-        );
+        let (mut taken, labels) = self.names_in_use(user).await;
+        taken.extend(labels);
         unique_name(&base, &taken)
     }
 }

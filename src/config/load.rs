@@ -760,6 +760,7 @@ tags = ["default"]
         assert_eq!(
             serde_json::to_value(&config.capabilities().devices).unwrap(),
             serde_json::json!([{
+                "id": "private-headset",
                 "name": "private-headset",
                 "tags": ["default"]
             }])

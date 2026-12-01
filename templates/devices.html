@@ -7,13 +7,13 @@
 <button class="device-toggle" type="button" data-expand="{{ row.anchor }}-panel" aria-controls="{{ row.anchor }}-panel" aria-expanded="{% if row.open %}true{% else %}false{% endif %}">
 <span class="tile large">{{ crate::web::pages::icon(row.icon, 20)|safe }}</span>
 <span class="device-text">
-<span class="device-title"><span class="name">{{ row.name }}</span>{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
+<span class="device-title"><span class="name">{{ row.label }}</span>{% if row.label != row.name %}<span class="device-id">{{ row.name }}</span>{% endif %}{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
 <span class="device-sub"><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}{% if row.system_default %}<span class="sep">·</span><span class="hw">System default</span>{% endif %}</span>
 </span>
 <span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span>
 </button>
 {% if row.server %}
-<form method="post" action="{{ row.action() }}">{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="{% if row.enabled && !row.hidden %}off{% else %}on{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if row.enabled && !row.hidden %}true{% else %}false{% endif %}" aria-label="Use {{ row.name }} for speech"></button></form>
+<form method="post" action="{{ row.action() }}">{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="{% if row.enabled && !row.hidden %}off{% else %}on{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if row.enabled && !row.hidden %}true{% else %}false{% endif %}" aria-label="Use {{ row.label }} for speech"></button></form>
 {% endif %}
 <span class="row-end"></span>
 </div>
@@ -45,8 +45,11 @@
 <form class="panel-field" id="{{ row.anchor }}-rename" method="post" action="{{ row.action() }}" hidden>
 {% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="rename">
 <label class="label" for="{{ row.anchor }}-name">Name</label>
-<div class="inline-edit"><input class="text-field mono" id="{{ row.anchor }}-name" name="value" value="{{ row.name }}" required maxlength="64" autocapitalize="none" spellcheck="false"><button class="btn primary" type="submit">Save</button><button class="btn quiet" type="button" data-expand="{{ row.anchor }}-rename">Cancel</button></div>
-<p class="note">Renaming breaks agents that use the old name. Tags keep working.</p>
+<input class="text-field" id="{{ row.anchor }}-name" name="value" value="{{ row.label }}" maxlength="64" spellcheck="false">
+<label class="label" for="{{ row.anchor }}-id">ID</label>
+<input class="text-field mono" id="{{ row.anchor }}-id" name="id" value="{{ row.name }}" required maxlength="64" autocapitalize="none" spellcheck="false">
+<p class="note">Agents can use either. The name can change any time; changing the ID breaks agents that use the old one.</p>
+<div class="inline-edit"><button class="btn primary" type="submit">Save</button><button class="btn quiet" type="button" data-expand="{{ row.anchor }}-rename">Cancel</button></div>
 </form>
 <div class="actions">
 <button class="btn" type="button" data-expand="{{ row.anchor }}-rename" aria-controls="{{ row.anchor }}-rename" aria-expanded="false">{{ crate::web::pages::icon("pencil", 16)|safe }}Rename</button>

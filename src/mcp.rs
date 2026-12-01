@@ -69,7 +69,7 @@ const TOOL_NAMES: [&str; 7] = [
     "play_audio_source",
 ];
 
-const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Every playback call must say where to play: `device` (a name) or `tag`, exactly one, from the devices get_audio_capabilities lists (only devices that can play now are listed). If nothing is listening there, the call fails with nothing_listening and nothing is queued. Each device has its own queue: enqueue waits behind that device's active playback; interrupt stops what that device is playing, starts the replacement, and retains its queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in that device's FIFO. A tag plays one item on every listening device carrying it; it is playing once any device starts it, and terminal once every device is done. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; completed means the audio was played out on at least one device, not that anyone heard it; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
+const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Every playback call must say where to play: `device` or `tag`, exactly one, from the devices get_audio_capabilities lists (only devices that can play now are listed). `device` takes a device's `id` (stable) or its `name` (a display name the user may change; any case). If nothing is listening there, the call fails with nothing_listening and nothing is queued. Each device has its own queue: enqueue waits behind that device's active playback; interrupt stops what that device is playing, starts the replacement, and retains its queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in that device's FIFO. A tag plays one item on every listening device carrying it; it is playing once any device starts it, and terminal once every device is done. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; completed means the audio was played out on at least one device, not that anyone heard it; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
 
 #[derive(Debug, Error)]
 pub enum ServerStartupError {
@@ -691,7 +691,7 @@ impl AgentSpeakServer {
 impl AgentSpeakServer {
     #[tool(
         name = "get_audio_capabilities",
-        description = "Call this once before the first audible action in a session. Returns the startup policy, visible tools, the devices you may address that can play now (names and tags), defaults, and limits without playing audio. Device availability changes; call again rather than relying on an old answer.",
+        description = "Call this once before the first audible action in a session. Returns the startup policy, visible tools, the devices you may address that can play now (ID, display name and tags), defaults, and limits without playing audio. Device availability changes; call again rather than relying on an old answer.",
         annotations(title = "Get Audio Capabilities", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<EffectiveCapabilities>()
     )]
@@ -1184,7 +1184,7 @@ struct PlayAudioCueInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "One device by the name listed in get_audio_capabilities. Give this or `tag` (exactly one)"
+        description = "One device by its `id` or `name` as listed in get_audio_capabilities; prefer the `id`. Give this or `tag` (exactly one)"
     )]
     device: Option<String>,
     #[schemars(
@@ -1213,7 +1213,7 @@ struct SpeakTextInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "One device by the name listed in get_audio_capabilities. Give this or `tag` (exactly one)"
+        description = "One device by its `id` or `name` as listed in get_audio_capabilities; prefer the `id`. Give this or `tag` (exactly one)"
     )]
     device: Option<String>,
     #[schemars(
@@ -1236,7 +1236,7 @@ struct PlaySourceInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "One device by the name listed in get_audio_capabilities. Give this or `tag` (exactly one)"
+        description = "One device by its `id` or `name` as listed in get_audio_capabilities; prefer the `id`. Give this or `tag` (exactly one)"
     )]
     device: Option<String>,
     #[schemars(
@@ -1888,9 +1888,9 @@ tags = ["office"]
 
         let listed = server.get_audio_capabilities_as(Caller::LOCAL).await;
         let json = serde_json::to_string(&listed.structured_content).unwrap();
-        assert!(json.contains("\"name\":\"speakers\""));
+        assert!(json.contains("\"id\":\"speakers\""));
         assert!(
-            !json.contains("\"name\":\"desk\""),
+            !json.contains("\"id\":\"desk\""),
             "only devices that can play now are listed"
         );
         assert!(
