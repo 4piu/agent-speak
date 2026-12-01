@@ -406,7 +406,7 @@ Start from one of these complete examples:
 | --- | --- |
 | `[permissions]` | Allow arbitrary text or arbitrary local audio |
 | `[playback]` | Set gain, queueing, concurrency, and duration limits |
-| `[[outputs.devices]]` | Name this machine's audio outputs and tag them; agents address a device by `device` (name) or `tag`, and calls with neither go to the tag `default` |
+| `[[outputs.devices]]` | Name this machine's audio outputs and tag them; every playback call names a `device` (name) or a `tag`; `get_audio_capabilities` lists only devices that can play now. With no outputs listed, the OS's current default output is switched on |
 | `[tts]` | Select the provider, audio policy, provider permissions, and text limit |
 | `[logging]` | Configure diagnostics and optional history |
 | `[[audio_cues]]` | Define approved speech or audio-file actions |

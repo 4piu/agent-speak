@@ -17,12 +17,17 @@ maximum_queue_items = 16
 maximum_mix_streams = 2
 maximum_audio_seconds = 0
 
-# The audio outputs of this machine. Agents address each by name, or by tag;
-# a call with neither uses the tag "default".
-[[outputs.devices]]
-name = "this-computer"
-kind = "system_default"
-tags = ["default"]
+# The audio outputs of this machine. Every playback call names a device or a
+# tag. With none listed, the OS's current default output is switched on; run
+# `agent-speak device list --format toml` to name and tag outputs here, e.g.:
+#
+# [[outputs.devices]]
+# name = "desk-speakers"
+# kind = "device"
+# device_id = "<from device list>"
+# tags = ["office"]
+[outputs]
+devices = []
 
 # Selects the speech provider and universal host-side synthesis policy.
 [tts]

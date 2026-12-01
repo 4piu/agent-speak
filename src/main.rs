@@ -144,6 +144,14 @@ async fn serve(
         // the web UI's store.
         eprintln!("profile [[outputs.devices]]: not used with --web; set outputs up in the web UI");
     }
+    for output in &config.profile().outputs.devices {
+        if output.kind == agent_speak::config::ServerOutputKind::SystemDefault {
+            eprintln!(
+                "profile output `{}`: kind = \"system_default\" no longer names a device and is ignored; agents name a real output",
+                output.name
+            );
+        }
+    }
     let server = AgentSpeakServer::new(config)?;
     let control = match control_file {
         Some(path) => {

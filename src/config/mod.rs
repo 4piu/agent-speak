@@ -10,7 +10,7 @@ pub use load::{
 };
 pub use model::{
     AudioCapabilities, AudioCueConfig, AudioCueKind, AudioCueSummary, ConcurrencyMode,
-    DEFAULT_MAXIMUM_MIX_STREAMS, DEFAULT_SERVER_OUTPUT, DEFAULT_TAG, DeviceSummary,
+    DEFAULT_MAXIMUM_MIX_STREAMS, DeviceSummary,
     EffectiveCapabilities, EffectivePermissions, LogLevel, LoggingConfig, MAXIMUM_AUDIO_CUES,
     MAXIMUM_MIX_STREAMS, MAXIMUM_QUEUE_ITEMS, MAXIMUM_TEXT_CHARACTERS, OutputsConfig,
     PermissionsConfig, PlaybackCapabilities, PlaybackConfig, ProfileConfig, SCHEMA_VERSION,

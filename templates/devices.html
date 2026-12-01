@@ -8,7 +8,7 @@
 <span class="tile large">{{ crate::web::pages::icon(row.icon, 20)|safe }}</span>
 <span class="device-text">
 <span class="device-title"><span class="name">{{ row.name }}</span>{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
-<span class="device-sub"><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}</span>
+<span class="device-sub"><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}{% if row.system_default %}<span class="sep">·</span><span class="hw">System default</span>{% endif %}</span>
 </span>
 <span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span>
 </button>

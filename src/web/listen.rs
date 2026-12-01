@@ -168,11 +168,7 @@ impl ListenState {
         if self.setup.is_output_name(&name).await {
             return Err(format!("`{name}` is the name of an output on the server"));
         }
-        let tags: &[&str] = if form.default.is_some() {
-            &[crate::config::DEFAULT_TAG]
-        } else {
-            &[]
-        };
+        let tags: &[&str] = &[];
         let store = self.store.clone();
         let created =
             tokio::task::spawn_blocking(move || store.user(user).add_browser_device(&name, tags))
@@ -215,8 +211,6 @@ struct ListenPage<'a> {
 #[derive(Deserialize)]
 struct DeviceForm {
     name: String,
-    /// "Use for agents that don't name a device": the `default` tag.
-    default: Option<String>,
     #[serde(default)]
     code: String,
 }

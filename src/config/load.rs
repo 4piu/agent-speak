@@ -615,9 +615,8 @@ speed = 1.1"#,
         assert_eq!(profile.playback.maximum_queue_items, 16);
         assert_eq!(profile.playback.maximum_mix_streams, 2);
         assert_eq!(profile.playback.maximum_audio_seconds, 0);
-        assert_eq!(profile.outputs.devices.len(), 1);
-        assert_eq!(profile.outputs.devices[0].name, "this-computer");
-        assert_eq!(profile.outputs.devices[0].tags, ["default"]);
+        // No outputs named: the OS default output is used (devices.rs).
+        assert!(profile.outputs.devices.is_empty());
         assert_eq!(profile.tts.maximum_characters, 300);
         #[cfg(target_os = "linux")]
         assert!(matches!(
@@ -656,11 +655,7 @@ speed = 1.1"#,
                 "audio": {
                     "formats": ["wav", "mp3", "flac", "ogg_vorbis"]
                 },
-                "devices": [{
-                    "name": "this-computer",
-                    "tags": ["default"],
-                    "listening": true
-                }],
+                "devices": [],
                 "playback": {
                     "minimum_gain": 0.0,
                     "maximum_gain": 0.7,
@@ -766,8 +761,7 @@ tags = ["default"]
             serde_json::to_value(&config.capabilities().devices).unwrap(),
             serde_json::json!([{
                 "name": "private-headset",
-                "tags": ["default"],
-                "listening": true
+                "tags": ["default"]
             }])
         );
 
@@ -1016,7 +1010,7 @@ arbitrary_local_audio = true
         let profile = config.profile();
         assert_eq!(profile.profile_name, "default");
         assert_eq!(profile.playback.default_gain, 0.4);
-        assert_eq!(profile.outputs.devices[0].name, "this-computer");
+        assert!(profile.outputs.devices.is_empty());
         assert!(!profile.permissions.arbitrary_text);
         assert!(profile.permissions.arbitrary_local_audio);
         let provider = profile.tts.utterpipe().unwrap();

@@ -69,7 +69,7 @@ const TOOL_NAMES: [&str; 7] = [
     "play_audio_source",
 ];
 
-const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Address a device with `device` (a name) or `tag`; with neither, playback goes to the user's `default` tag. If nothing is listening there, the call fails with nothing_listening and nothing is queued. Each device has its own queue: enqueue waits behind that device's active playback; interrupt stops what that device is playing, starts the replacement, and retains its queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in that device's FIFO. A tag plays one item on every listening device carrying it; it is playing once any device starts it, and terminal once every device is done. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; completed means the audio was played out on at least one device, not that anyone heard it; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
+const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Every playback call must say where to play: `device` (a name) or `tag`, exactly one, from the devices get_audio_capabilities lists (only devices that can play now are listed). If nothing is listening there, the call fails with nothing_listening and nothing is queued. Each device has its own queue: enqueue waits behind that device's active playback; interrupt stops what that device is playing, starts the replacement, and retains its queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in that device's FIFO. A tag plays one item on every listening device carrying it; it is playing once any device starts it, and terminal once every device is done. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; completed means the audio was played out on at least one device, not that anyone heard it; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
 
 #[derive(Debug, Error)]
 pub enum ServerStartupError {
@@ -315,6 +315,24 @@ impl AgentSpeakServer {
         Ok(server)
     }
 
+    #[cfg(not(test))]
+    fn directory(config: &ValidatedConfig, streams: &DeviceStreams) -> DeviceDirectory {
+        DeviceDirectory::new(&config.profile().outputs, streams.clone())
+    }
+
+    /// Tests: one stand-in output, `test:speakers`, the OS default.
+    #[cfg(test)]
+    fn directory(config: &ValidatedConfig, streams: &DeviceStreams) -> DeviceDirectory {
+        DeviceDirectory::with_discovery(&config.profile().outputs, streams.clone(), || {
+            vec![crate::playback::OutputDevice {
+                device_id: "test:speakers".into(),
+                // Named so the built-in profile's automatic pick is `system`.
+                name: "System".into(),
+                is_default: true,
+            }]
+        })
+    }
+
     fn from_parts(
         config: ValidatedConfig,
         playback: PlaybackHandle,
@@ -352,24 +370,52 @@ impl AgentSpeakServer {
             history: None,
             activity,
             utterance_options_schema: Arc::new(utterance_options_schema),
-            directory: DeviceDirectory::new(&config.profile().outputs, streams.clone()),
+            directory: Self::directory(&config, &streams),
             streams,
             tool_router,
         }
     }
 
-    /// Home's test sentence: to the `default` tag, credited to the web UI.
-    pub async fn speak_from_web(&self, text: &str) {
+    /// Home's test sentence, credited to the web UI. Returns how many
+    /// devices it went to.
+    pub async fn speak_from_web(&self, text: &str) -> usize {
         let caller = Caller {
             agent: AgentRef::Client(Some(Arc::from("Web UI"))),
             ..Caller::LOCAL
         };
-        let Ok(input) =
-            serde_json::from_value::<SpeakTextInput>(serde_json::json!({ "text": text }))
-        else {
-            return;
-        };
-        let _ = self.speak_text_as(caller, Parameters(input)).await;
+        // Home's test: one sentence on every device that can play now.
+        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
+        let names: Vec<String> = devices
+            .iter()
+            .filter(|device| device.listening && allowed.permits(device))
+            .map(|device| device.name.clone())
+            .collect();
+        for name in &names {
+            let Ok(input) = serde_json::from_value::<SpeakTextInput>(
+                serde_json::json!({ "text": text, "device": name }),
+            ) else {
+                continue;
+            };
+            let _ = self.speak_text_as(caller.clone(), Parameters(input)).await;
+        }
+        if names.is_empty() {
+            // Shown on Home as not played, like an agent's call would be.
+            let now = OffsetDateTime::now_utc().unix_timestamp();
+            self.activity.record(ActivityItem {
+                id: Uuid::new_v4(),
+                namespace: caller.namespace,
+                agent: caller.agent.clone(),
+                kind: ActivityKind::Speech,
+                text: self.activity.keep_text().then(|| text.to_owned()),
+                devices: Vec::new(),
+                tag: None,
+                state: PlaybackState::Failed,
+                error: Some("nothing listening".into()),
+                created_at: now,
+                ended_at: Some(now),
+            });
+        }
+        names.len()
     }
 
     /// Settings › Voice: the configured speech, read-only.
@@ -645,7 +691,7 @@ impl AgentSpeakServer {
 impl AgentSpeakServer {
     #[tool(
         name = "get_audio_capabilities",
-        description = "Call this once before the first audible action in a session. Returns the startup policy, visible tools, the devices you may address (names, tags, and whether each is listening now), defaults, and limits without playing audio. Device availability changes; call again rather than relying on an old answer.",
+        description = "Call this once before the first audible action in a session. Returns the startup policy, visible tools, the devices you may address that can play now (names and tags), defaults, and limits without playing audio. Device availability changes; call again rather than relying on an old answer.",
         annotations(title = "Get Audio Capabilities", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<EffectiveCapabilities>()
     )]
@@ -1138,11 +1184,11 @@ struct PlayAudioCueInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "One device by the name listed in get_audio_capabilities. Give this or `tag`, not both; give neither for the user's `default` tag"
+        description = "One device by the name listed in get_audio_capabilities. Give this or `tag` (exactly one)"
     )]
     device: Option<String>,
     #[schemars(
-        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device`, not both"
+        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
     )]
     tag: Option<String>,
 }
@@ -1167,11 +1213,11 @@ struct SpeakTextInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "One device by the name listed in get_audio_capabilities. Give this or `tag`, not both; give neither for the user's `default` tag"
+        description = "One device by the name listed in get_audio_capabilities. Give this or `tag` (exactly one)"
     )]
     device: Option<String>,
     #[schemars(
-        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device`, not both"
+        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
     )]
     tag: Option<String>,
 }
@@ -1190,11 +1236,11 @@ struct PlaySourceInput {
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "One device by the name listed in get_audio_capabilities. Give this or `tag`, not both; give neither for the user's `default` tag"
+        description = "One device by the name listed in get_audio_capabilities. Give this or `tag` (exactly one)"
     )]
     device: Option<String>,
     #[schemars(
-        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device`, not both"
+        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
     )]
     tag: Option<String>,
 }
@@ -1510,7 +1556,8 @@ mod tests {
 
     const SYSTEM_OUTPUTS: &str = r#"[[outputs.devices]]
 name = "system"
-kind = "system_default"
+kind = "device"
+device_id = "test:speakers"
 tags = ["default"]
 "#;
 
@@ -1775,8 +1822,9 @@ history_include_spoken_text = false
             SYSTEM_OUTPUTS,
             r#"[[outputs.devices]]
 name = "speakers"
-kind = "system_default"
-tags = ["default", "office"]
+kind = "device"
+device_id = "test:speakers"
+tags = ["office"]
 
 [[outputs.devices]]
 name = "desk"
@@ -1787,12 +1835,26 @@ tags = ["office"]
         );
         let server = profile_server(&source, directory.path());
 
-        assert_eq!(
-            server.resolve_targets(None, None).await.unwrap(),
-            [("speakers".to_owned(), OutputTarget::SystemDefault)]
-        );
         let code =
             |result: Result<Vec<(String, OutputTarget)>, ToolFailure>| result.unwrap_err().code;
+        // There is no implicit target.
+        assert_eq!(
+            code(server.resolve_targets(None, None).await),
+            "invalid_selector"
+        );
+        let speakers = || {
+            vec![(
+                "speakers".to_owned(),
+                OutputTarget::DeviceId("test:speakers".into()),
+            )]
+        };
+        assert_eq!(
+            server
+                .resolve_targets(Some("speakers".into()), None)
+                .await
+                .unwrap(),
+            speakers()
+        );
         // Configured, but that hardware isn't on this host: known, not
         // listening (outputs are discovered; the profile only overrides).
         assert_eq!(
@@ -1821,14 +1883,18 @@ tags = ["office"]
                 .resolve_targets(None, Some("office".into()))
                 .await
                 .unwrap(),
-            [("speakers".to_owned(), OutputTarget::SystemDefault)]
+            speakers()
         );
 
         let listed = server.get_audio_capabilities_as(Caller::LOCAL).await;
         let json = serde_json::to_string(&listed.structured_content).unwrap();
-        assert!(json.contains("\"name\":\"desk\""));
+        assert!(json.contains("\"name\":\"speakers\""));
         assert!(
-            !json.contains("wasapi"),
+            !json.contains("\"name\":\"desk\""),
+            "only devices that can play now are listed"
+        );
+        assert!(
+            !json.contains("wasapi") && !json.contains("test:speakers"),
             "hardware IDs never reach the model"
         );
     }
@@ -1852,7 +1918,7 @@ tags = ["office"]
                         path: path.clone(),
                         gain: None,
                         concurrency: None,
-                        device: None,
+                        device: Some("system".into()),
                         tag: None,
                     }),
                 )
@@ -1868,7 +1934,7 @@ tags = ["office"]
                     path: config_directory.path().join("missing.wav"),
                     gain: None,
                     concurrency: None,
-                    device: None,
+                    device: Some("system".into()),
                     tag: None,
                 }),
             )
@@ -1892,7 +1958,7 @@ tags = ["office"]
                     utterance_options: None,
                     gain: None,
                     concurrency: None,
-                    device: None,
+                    device: Some("system".into()),
                     tag: None,
                 }),
             )
@@ -1972,7 +2038,7 @@ tags = ["office"]
                     utterance_options: None,
                     gain: None,
                     concurrency: None,
-                    device: None,
+                    device: Some("system".into()),
                     tag: None,
                 }),
             )
@@ -2053,7 +2119,7 @@ tags = ["office"]
                     utterance_options: None,
                     gain: None,
                     concurrency: None,
-                    device: None,
+                    device: Some("system".into()),
                     tag: None,
                 }),
             )
@@ -2101,7 +2167,7 @@ tags = ["office"]
                     utterance_options: None,
                     gain: None,
                     concurrency: None,
-                    device: None,
+                    device: Some("system".into()),
                     tag: None,
                 }),
             )
@@ -2158,7 +2224,7 @@ tags = ["office"]
                     cue_id: "mutable".into(),
                     gain: None,
                     concurrency: None,
-                    device: None,
+                    device: Some("system".into()),
                     tag: None,
                 }),
             )
@@ -2177,7 +2243,7 @@ tags = ["office"]
                     cue_id: "mutable".into(),
                     gain: None,
                     concurrency: None,
-                    device: None,
+                    device: Some("system".into()),
                     tag: None,
                 }),
             )
@@ -2210,7 +2276,7 @@ tags = ["office"]
                     utterance_options: None,
                     gain: None,
                     concurrency: None,
-                    device: None,
+                    device: Some("system".into()),
                     tag: None,
                 }),
             )
@@ -2430,7 +2496,7 @@ tags = ["office"]
         assert!(capabilities.structured_content.is_some());
         assert!(!capabilities.content.is_empty());
 
-        let arguments = json!({ "text": "  " }).as_object().unwrap().clone();
+        let arguments = json!({ "device":"system","text": "  " }).as_object().unwrap().clone();
         let rejected = client
             .call_tool(CallToolRequestParams::new("speak_text").with_arguments(arguments))
             .await
@@ -2442,7 +2508,7 @@ tags = ["office"]
         );
 
         let arguments = json!({
-            "text": "This request must be rejected before playback.",
+            "device":"system","text": "This request must be rejected before playback.",
             "device": "not-approved"
         })
         .as_object()
@@ -2461,7 +2527,7 @@ tags = ["office"]
         let accepted = client
             .call_tool(
                 CallToolRequestParams::new("speak_text").with_arguments(
-                    json!({ "text": "Status route check." })
+                    json!({ "device":"system","text": "Status route check." })
                         .as_object()
                         .unwrap()
                         .clone(),
@@ -2557,7 +2623,7 @@ tags = ["office"]
         assert!(options["properties"].get("voice").is_none());
 
         let invalid = json!({
-            "text":"Too fast.",
+            "device":"system","text":"Too fast.",
             "utterance_options":{"speed":3.0}
         })
         .as_object()
@@ -2574,7 +2640,7 @@ tags = ["office"]
         );
 
         let valid = json!({
-            "text":"A little faster.",
+            "device":"system","text":"A little faster.",
             "utterance_options":{"speed":1.25}
         })
         .as_object()

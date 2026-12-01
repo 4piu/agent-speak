@@ -38,24 +38,15 @@ pub struct OutputsConfig {
     pub devices: Vec<ServerOutputConfig>,
 }
 
+/// With no outputs named, the OS's default output at startup is switched
+/// on (design.md §5.1); everything else is discovered, switched off.
 impl Default for OutputsConfig {
     fn default() -> Self {
         Self {
-            devices: vec![ServerOutputConfig {
-                name: DEFAULT_SERVER_OUTPUT.to_owned(),
-                kind: ServerOutputKind::SystemDefault,
-                device_id: None,
-                tags: vec![DEFAULT_TAG.to_owned()],
-                enabled: true,
-            }],
+            devices: Vec::new(),
         }
     }
 }
-
-/// The tag used when an agent names no device or tag.
-pub const DEFAULT_TAG: &str = "default";
-/// The name of the built-in profile's only output.
-pub const DEFAULT_SERVER_OUTPUT: &str = "this-computer";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -84,7 +75,8 @@ fn is_true(value: &bool) -> bool {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerOutputKind {
-    /// Whatever the operating system's default output is at play time.
+    /// No longer names a device: agents name real outputs. Accepted so older
+    /// profiles still load; ignored, with a notice at startup.
     SystemDefault,
     /// One specific output, by its platform identity.
     Device,
@@ -355,7 +347,6 @@ pub struct EffectiveCapabilities {
 pub struct DeviceSummary {
     pub name: String,
     pub tags: Vec<String>,
-    pub listening: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -445,10 +436,10 @@ impl ProfileConfig {
                 .outputs
                 .devices
                 .iter()
+                .filter(|output| output.enabled && output.kind == ServerOutputKind::Device)
                 .map(|output| DeviceSummary {
                     name: output.name.clone(),
                     tags: output.tags.clone(),
-                    listening: true,
                 })
                 .collect(),
             playback: PlaybackCapabilities {

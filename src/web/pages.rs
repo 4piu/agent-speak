@@ -42,8 +42,7 @@ use crate::{
         stream::{DeviceStreams, PageState},
     },
     store::{
-        AuditEntry, DEFAULT_WORKSPACE, Device, DeviceKind, SYSTEM_DEFAULT_HARDWARE_ID,
-        ServerOutputSettings, Store, StoreError, UserId,
+        AuditEntry, DEFAULT_WORKSPACE, Device, DeviceKind, ServerOutputSettings, Store, StoreError, UserId,
     },
 };
 
@@ -410,6 +409,8 @@ pub struct DeviceRow {
     pub tags: Vec<String>,
     /// Server outputs: the hardware's own name.
     pub hardware: String,
+    /// Server outputs: the OS's default output right now.
+    pub system_default: bool,
     pub enabled: bool,
     pub hidden: bool,
     pub browser: String,
@@ -611,11 +612,8 @@ impl AppState {
                 DeviceRow {
                     anchor: anchor("out", &key),
                     icon: server_icon(&output),
-                    hardware: if output.hardware_id.is_none() {
-                        "System default".into()
-                    } else {
-                        output.os_name.clone().unwrap_or_default()
-                    },
+                    hardware: output.os_name.clone().unwrap_or_default(),
+                    system_default: output.is_default,
                     key,
                     server: true,
                     status,
@@ -670,6 +668,7 @@ impl AppState {
                         status,
                         tags: device.tags,
                         hardware: String::new(),
+                        system_default: false,
                         enabled: true,
                         hidden: false,
                         browser: client.browser.unwrap_or_else(|| "—".into()),
@@ -931,7 +930,7 @@ async fn skip(
     done(&headers, "/")
 }
 
-/// Home's "Play test": a sentence to the `default` tag.
+/// Home's "Play test": a sentence on every device that can play now.
 async fn test_sentence(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
@@ -1297,10 +1296,7 @@ async fn change_output(
     };
     let open = anchor("out", &key);
     let mut settings = ServerOutputSettings {
-        hardware_id: output
-            .hardware_id
-            .clone()
-            .unwrap_or_else(|| SYSTEM_DEFAULT_HARDWARE_ID.to_owned()),
+        hardware_id: output.hardware_id.clone(),
         name: output.name.clone(),
         tags: output.tags.clone(),
         enabled: output.enabled,

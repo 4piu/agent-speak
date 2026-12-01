@@ -50,6 +50,11 @@ fn start(data: &std::path::Path, config: &std::path::Path) -> Server {
         .arg(config)
         .arg("--data-dir")
         .arg(data)
+        // Stand-in hardware (debug builds): the OS default and one more.
+        .env(
+            "AGENT_SPEAK_TEST_OUTPUTS",
+            "builtin|Built-in Audio|default;hdmi|HDMI Output",
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -516,12 +521,12 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     let (status, _, page) = get("/listen", &session);
     assert_eq!(status, 200);
     assert!(page.contains("action=\"/listen/device\""), "{page}");
-    let (status, _, page) = post("/listen/device", &form(&session), "name=this-computer");
+    let (status, _, page) = post("/listen/device", &form(&session), "name=built-in-audio");
     assert_eq!(status, 422, "a server output's name is taken");
     assert!(page.contains("output on the server"), "{page}");
     let (status, _, _) = post("/listen/device", &form(&session), "name=my+phone");
     assert_eq!(status, 422, "names are checked");
-    let (status, head, _) = post("/listen/device", &form(&session), "name=phone&default=1");
+    let (status, head, _) = post("/listen/device", &form(&session), "name=phone");
     assert_eq!(status, 303, "{head}");
     assert!(
         head.contains("path=/listen; httponly; samesite=strict"),
@@ -673,7 +678,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         post(
             "/devices/tablet/rename",
             &form(&session),
-            "name=this-computer"
+            "name=built-in-audio"
         )
         .0,
         422
@@ -747,7 +752,7 @@ fn the_web_ui_pages_and_their_actions() {
         ("/devices", "This computer"),
         ("/agents", "Accept agents without a key"),
         ("/settings", "What agents can reach"),
-        ("/fragments/devices", "this-computer"),
+        ("/fragments/devices", "built-in-audio"),
         ("/fragments/earlier", "Nothing yet"),
         ("/fragments/stop", "Stop speaking"),
     ] {
@@ -807,47 +812,55 @@ fn the_web_ui_pages_and_their_actions() {
     assert_eq!(post("/agents/guests", "on=0").0, 303);
     assert!(get("/agents").2.contains("aria-checked=\"false\""));
 
+    // No System default device: the OS's default output is marked, and it
+    // starts on while no output has settings; other hardware starts off.
+    let (_, _, page) = get("/devices");
+    assert_eq!(page.matches("System default").count(), 1, "{page}");
+    assert!(!page.contains("this-computer"));
+    let lines = get("/fragments/devices").2;
+    assert!(lines.contains("built-in-audio") && lines.contains("hdmi-output"));
+
     // Server outputs: tag, rename, switch off, hide.
-    let (status, head, _) = post("/outputs/system-default", "action=tags&value=desk");
+    let (status, head, _) = post("/outputs/builtin", "action=tags&value=desk");
     assert_eq!(status, 303);
     assert_eq!(
         location(&head),
-        "/devices?open=out-system-default#out-system-default"
+        "/devices?open=out-builtin#out-builtin"
     );
     assert_eq!(
-        post("/outputs/system-default", "action=tags&pick=office").0,
+        post("/outputs/builtin", "action=tags&pick=office").0,
         303
     );
     assert_eq!(
         post(
-            "/outputs/system-default",
+            "/outputs/builtin",
             "action=rename&value=desk-speakers"
         )
         .0,
         303
     );
-    let (_, _, page) = get("/devices?open=out-system-default");
+    let (_, _, page) = get("/devices?open=out-builtin");
     assert!(
         page.contains("desk-speakers") && page.contains(">office<"),
         "{page}"
     );
     assert!(page.contains("Tags</span>") && page.contains(">desk <span class=\"count\">1"));
     assert_eq!(
-        post("/outputs/system-default", "action=tags&remove=office").0,
+        post("/outputs/builtin", "action=tags&remove=office").0,
         303
     );
     assert!(!get("/devices").2.contains(">office<"));
-    let (_, head, _) = post("/outputs/system-default", "action=tags&value=Bad_Tag");
+    let (_, head, _) = post("/outputs/builtin", "action=tags&value=Bad_Tag");
     assert!(location(&head).contains("error=tag"));
-    let (_, head, _) = post("/outputs/system-default", "action=rename&value=bad name");
+    let (_, head, _) = post("/outputs/builtin", "action=rename&value=bad name");
     assert!(location(&head).contains("error=name"));
-    assert_eq!(post("/outputs/system-default", "action=off").0, 303);
+    assert_eq!(post("/outputs/builtin", "action=off").0, 303);
     assert!(get("/fragments/devices").2.contains("Off"));
-    assert_eq!(post("/outputs/system-default", "action=hide").0, 303);
+    assert_eq!(post("/outputs/builtin", "action=hide").0, 303);
     let (_, _, page) = get("/devices");
     assert!(page.contains("1 hidden") && !page.contains("desk-speakers"));
     assert!(get("/devices?show=hidden").2.contains("desk-speakers"));
-    assert_eq!(post("/outputs/system-default", "action=on").0, 303);
+    assert_eq!(post("/outputs/builtin", "action=on").0, 303);
     assert!(!get("/devices").2.contains("1 hidden"), "on also unhides");
     assert_eq!(post("/outputs/nope", "action=on").0, 404);
 

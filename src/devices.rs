@@ -2,8 +2,10 @@
 //! chose, never by a hardware identity or an address.
 //!
 //! - `device: "kitchen-tablet"` is one device; `tag: "kitchen"` is every
-//!   device carrying that tag that is listening now. No selector means the
-//!   reserved tag `default`.
+//!   device carrying that tag that is listening now. A call must give one
+//!   of the two: there is no implicit target (a failover system may come
+//!   later).
+//! - Agents see only the devices that can play now.
 //! - A workspace may be limited to some names and tags (§11). A device name
 //!   outside that list fails exactly like an unknown name, so an agent can't
 //!   probe for devices it isn't allowed to use.
@@ -18,7 +20,7 @@ use std::{
 };
 
 use crate::{
-    config::{DEFAULT_SERVER_OUTPUT, DEFAULT_TAG, DeviceSummary, OutputsConfig, ServerOutputKind},
+    config::{DeviceSummary, OutputsConfig, ServerOutputKind},
     playback::{OutputDevice, OutputTarget, list_output_devices, stream::DeviceStreams},
     store::{
         DEFAULT_WORKSPACE, DeviceKind, SYSTEM_DEFAULT_HARDWARE_ID, Store, UserId, WorkspaceId,
@@ -36,7 +38,7 @@ pub enum Selector {
 }
 
 impl Selector {
-    /// The two optional tool arguments, at most one of them set.
+    /// The two optional tool arguments: exactly one of them set.
     pub fn from_arguments(
         device: Option<String>,
         tag: Option<String>,
@@ -45,7 +47,7 @@ impl Selector {
             (Some(_), Some(_)) => Err(SelectorError::Both),
             (Some(device), None) => Ok(Self::Device(device)),
             (None, Some(tag)) => Ok(Self::Tag(tag)),
-            (None, None) => Ok(Self::Tag(DEFAULT_TAG.to_owned())),
+            (None, None) => Err(SelectorError::Neither),
         }
     }
 }
@@ -71,6 +73,8 @@ impl fmt::Display for Selector {
 pub enum SelectorError {
     #[error("give `device` or `tag`, not both")]
     Both,
+    #[error("give `device` or `tag`: say where to play")]
+    Neither,
 }
 
 /// Where a device's audio goes.
@@ -183,8 +187,7 @@ pub fn resolve<'a>(
 /// profile without `--web`, from the store with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputOverride {
-    /// `None` is System default.
-    pub hardware_id: Option<String>,
+    pub hardware_id: String,
     pub name: String,
     pub tags: Vec<String>,
     pub enabled: bool,
@@ -194,8 +197,7 @@ pub struct OutputOverride {
 /// One audio output of the server host, as the web UI shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerOutput {
-    /// `None` is System default, which follows the OS's default output.
-    pub hardware_id: Option<String>,
+    pub hardware_id: String,
     pub name: String,
     /// The OS's own name for it, while connected.
     pub os_name: Option<String>,
@@ -203,6 +205,8 @@ pub struct ServerOutput {
     pub enabled: bool,
     pub hidden: bool,
     pub connected: bool,
+    /// The OS's default output right now (shown, never used for routing).
+    pub is_default: bool,
     /// Whether settings are saved for it; a new discovery has none.
     pub saved: bool,
 }
@@ -210,9 +214,7 @@ pub struct ServerOutput {
 impl ServerOutput {
     /// The key the web UI uses for it.
     pub fn key(&self) -> &str {
-        self.hardware_id
-            .as_deref()
-            .unwrap_or(SYSTEM_DEFAULT_HARDWARE_ID)
+        &self.hardware_id
     }
 
     fn device(&self) -> Device {
@@ -220,93 +222,80 @@ impl ServerOutput {
             name: self.name.clone(),
             tags: self.tags.clone(),
             listening: self.connected,
-            route: Route::Server(match &self.hardware_id {
-                Some(id) => OutputTarget::DeviceId(id.clone()),
-                None => OutputTarget::SystemDefault,
-            }),
+            route: Route::Server(OutputTarget::DeviceId(self.hardware_id.clone())),
         }
     }
 }
 
-fn system_default() -> OutputOverride {
-    OutputOverride {
-        hardware_id: None,
-        name: DEFAULT_SERVER_OUTPUT.to_owned(),
-        tags: vec![DEFAULT_TAG.to_owned()],
-        enabled: true,
-        hidden: false,
-    }
-}
-
-/// What the host can play to now, with saved settings applied: System
-/// default first, then saved outputs (connected or not), then newly
-/// discovered hardware, switched off, under a suggested name.
+/// What the host can play to now, with saved settings applied: saved
+/// outputs (connected or not), then newly discovered hardware, switched
+/// off, under a suggested name. The OS's default output is marked. Until
+/// any output has settings, the OS's default output is on, so a first
+/// start needs no setup.
 pub fn merge_outputs(
     overrides: &[OutputOverride],
     discovered: &[OutputDevice],
 ) -> Vec<ServerOutput> {
-    let os_name = |id: &str| {
-        discovered
-            .iter()
-            .find(|output| output.device_id == id)
-            .map(|output| output.name.clone())
-    };
-    let default = overrides
+    let found = |id: &str| discovered.iter().find(|output| output.device_id == id);
+    let mut outputs: Vec<ServerOutput> = overrides
         .iter()
-        .find(|saved| saved.hardware_id.is_none())
-        .cloned();
-    let saved_default = default.is_some();
-    let default = default.unwrap_or_else(system_default);
-    let mut outputs = vec![ServerOutput {
-        hardware_id: None,
-        name: default.name,
-        os_name: discovered
-            .iter()
-            .find(|output| output.is_default)
-            .map(|output| output.name.clone()),
-        tags: default.tags,
-        enabled: default.enabled,
-        hidden: default.hidden,
-        connected: true,
-        saved: saved_default,
-    }];
-    for saved in overrides {
-        let Some(id) = &saved.hardware_id else {
-            continue;
-        };
-        outputs.push(ServerOutput {
-            hardware_id: Some(id.clone()),
+        .map(|saved| ServerOutput {
+            hardware_id: saved.hardware_id.clone(),
             name: saved.name.clone(),
-            os_name: os_name(id),
+            os_name: found(&saved.hardware_id).map(|output| output.name.clone()),
             tags: saved.tags.clone(),
             enabled: saved.enabled,
             hidden: saved.hidden,
-            connected: os_name(id).is_some(),
+            connected: found(&saved.hardware_id).is_some(),
+            is_default: found(&saved.hardware_id).is_some_and(|output| output.is_default),
             saved: true,
-        });
-    }
+        })
+        .collect();
     let mut used: HashSet<String> = outputs.iter().map(|output| output.name.clone()).collect();
     for (index, found) in discovered.iter().enumerate() {
         if outputs
             .iter()
-            .any(|output| output.hardware_id.as_deref() == Some(found.device_id.as_str()))
+            .any(|output| output.hardware_id == found.device_id)
         {
             continue;
         }
         let name = unique_device_alias(&found.name, index + 1, &mut used);
         used.insert(name.clone());
         outputs.push(ServerOutput {
-            hardware_id: Some(found.device_id.clone()),
+            hardware_id: found.device_id.clone(),
             name,
             os_name: Some(found.name.clone()),
             tags: Vec::new(),
-            enabled: false,
+            enabled: overrides.is_empty() && found.is_default,
             hidden: false,
             connected: true,
+            is_default: found.is_default,
             saved: false,
         });
     }
     outputs
+}
+
+/// Debug builds only: stand-in hardware for the integration tests, as
+/// `id|OS name[|default]` entries separated by `;`, from
+/// `AGENT_SPEAK_TEST_OUTPUTS`.
+#[cfg(debug_assertions)]
+fn test_outputs() -> Option<Vec<OutputDevice>> {
+    let value = std::env::var("AGENT_SPEAK_TEST_OUTPUTS").ok()?;
+    Some(
+        value
+            .split(';')
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let mut parts = entry.split('|');
+                OutputDevice {
+                    device_id: parts.next().unwrap_or_default().to_owned(),
+                    name: parts.next().unwrap_or_default().to_owned(),
+                    is_default: parts.next() == Some("default"),
+                }
+            })
+            .collect(),
+    )
 }
 
 type Discover = dyn Fn() -> Vec<OutputDevice> + Send + Sync;
@@ -326,6 +315,10 @@ pub struct DeviceDirectory {
 
 impl DeviceDirectory {
     pub fn new(outputs: &OutputsConfig, streams: DeviceStreams) -> Self {
+        #[cfg(debug_assertions)]
+        if let Some(outputs_for_tests) = test_outputs() {
+            return Self::with_discovery(outputs, streams, move || outputs_for_tests.clone());
+        }
         Self::with_discovery(outputs, streams, || {
             list_output_devices().unwrap_or_default()
         })
@@ -337,18 +330,20 @@ impl DeviceDirectory {
         streams: DeviceStreams,
         discover: impl Fn() -> Vec<OutputDevice> + Send + Sync + 'static,
     ) -> Self {
+        // A `system_default` entry no longer names a device; the startup
+        // notice says so.
         let profile = outputs
             .devices
             .iter()
-            .map(|output| OutputOverride {
-                hardware_id: match output.kind {
-                    ServerOutputKind::SystemDefault => None,
-                    ServerOutputKind::Device => output.device_id.clone(),
-                },
-                name: output.name.clone(),
-                tags: output.tags.clone(),
-                enabled: output.enabled,
-                hidden: false,
+            .filter(|output| output.kind == ServerOutputKind::Device)
+            .filter_map(|output| {
+                Some(OutputOverride {
+                    hardware_id: output.device_id.clone()?,
+                    name: output.name.clone(),
+                    tags: output.tags.clone(),
+                    enabled: output.enabled,
+                    hidden: false,
+                })
             })
             .collect();
         Self {
@@ -390,14 +385,19 @@ impl DeviceDirectory {
             .devices()?
             .into_iter()
             .filter(|device| device.kind == DeviceKind::Server)
-            .map(|device| OutputOverride {
-                hardware_id: device
+            .filter_map(|device| {
+                // Settings saved for the former System default device are
+                // kept in the store but no longer name an output.
+                let hardware_id = device
                     .hardware_id
-                    .filter(|id| id != SYSTEM_DEFAULT_HARDWARE_ID),
-                name: device.name,
-                tags: device.tags,
-                enabled: device.enabled,
-                hidden: device.hidden,
+                    .filter(|id| id != SYSTEM_DEFAULT_HARDWARE_ID)?;
+                Some(OutputOverride {
+                    hardware_id,
+                    name: device.name,
+                    tags: device.tags,
+                    enabled: device.enabled,
+                    hidden: device.hidden,
+                })
             })
             .collect())
     }
@@ -495,15 +495,15 @@ impl DeviceDirectory {
     }
 }
 
-/// What `get_audio_capabilities` shows: the allowed devices only.
+/// What `get_audio_capabilities` shows: the allowed devices that can play
+/// now.
 pub fn summaries(devices: &[Device], allowed: &Allowed) -> Vec<DeviceSummary> {
     devices
         .iter()
-        .filter(|device| allowed.permits(device))
+        .filter(|device| allowed.permits(device) && device.listening)
         .map(|device| DeviceSummary {
             name: device.name.clone(),
             tags: device.tags.clone(),
-            listening: device.listening,
         })
         .collect()
 }
@@ -570,11 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn arguments_become_one_selector_defaulting_to_the_default_tag() {
-        assert_eq!(
-            Selector::from_arguments(None, None),
-            Ok(Selector::Tag("default".into()))
-        );
+    fn arguments_become_one_selector() {
         assert_eq!(
             Selector::from_arguments(Some("phone".into()), None),
             Ok(Selector::Device("phone".into()))
@@ -627,12 +623,20 @@ mod tests {
     }
 
     #[test]
-    fn the_default_tag_fails_like_any_tag_when_nobody_carries_it() {
+    fn a_call_must_say_where_to_play() {
+        assert_eq!(
+            Selector::from_arguments(None, None),
+            Err(SelectorError::Neither)
+        );
+        assert_eq!(
+            Selector::from_arguments(Some("a".into()), Some("b".into())),
+            Err(SelectorError::Both)
+        );
+        // `default` is an ordinary tag now.
         let devices = [device("desk", &["office"], true)];
-        let default = Selector::from_arguments(None, None).unwrap();
-        let error = resolve(&devices, &Allowed::all(), &default).unwrap_err();
+        let error = resolve(&devices, &Allowed::all(), &Selector::Tag("default".into()))
+            .unwrap_err();
         assert_eq!(error.code(), "nothing_listening");
-        assert_eq!(error.to_string(), "no tag `default` is listening");
     }
 
     #[test]
@@ -675,7 +679,7 @@ mod tests {
         let directory =
             DeviceDirectory::with_discovery(&OutputsConfig::default(), streams.clone(), Vec::new);
         let (devices, _) = directory.snapshot(None).await;
-        assert_eq!(devices.len(), 1, "stdio: System default only");
+        assert!(devices.is_empty(), "no hardware, no browsers: nothing");
 
         let store = Arc::new(Store::open_in_memory().unwrap());
         directory.attach_store(store.clone());
@@ -685,18 +689,20 @@ mod tests {
             .add_browser_device("phone", &["default", "pocket"])
             .unwrap();
         let (devices, allowed) = directory.snapshot(None).await;
-        let shown = summaries(&devices, &allowed);
-        assert_eq!(
-            shown
-                .iter()
-                .map(|device| device.name.as_str())
-                .collect::<Vec<_>>(),
-            ["this-computer", "phone"]
+        assert!(
+            summaries(&devices, &allowed).is_empty(),
+            "agents see only devices that can play now: no connection yet"
         );
-        assert!(!shown[1].listening, "no connection yet");
         // A connection subscribing makes it listen; dropping it stops that.
         let connection = streams.subscribe(phone.id).unwrap();
         let (live, live_allowed) = directory.snapshot(None).await;
+        assert_eq!(
+            summaries(&live, &live_allowed)
+                .iter()
+                .map(|device| device.name.as_str())
+                .collect::<Vec<_>>(),
+            ["phone"]
+        );
         assert_eq!(
             names(resolve(
                 &live,
@@ -712,19 +718,10 @@ mod tests {
                 "phone".into()
             )))
         );
-        // The default tag still reaches the listening server output.
-        assert_eq!(
-            names(resolve(
-                &devices,
-                &allowed,
-                &Selector::Tag("default".into())
-            )),
-            ["this-computer"]
-        );
 
         store.user(owner.id).remove_device(&phone.name).unwrap();
-        let (devices, allowed) = directory.snapshot(None).await;
-        assert_eq!(summaries(&devices, &allowed).len(), 1);
+        let (devices, _) = directory.snapshot(None).await;
+        assert!(devices.is_empty());
     }
 
     fn found(id: &str, name: &str, is_default: bool) -> OutputDevice {
@@ -738,7 +735,7 @@ mod tests {
     #[test]
     fn outputs_are_discovered_and_saved_settings_survive_unplugging() {
         let hdmi = OutputOverride {
-            hardware_id: Some("pulse:hdmi".into()),
+            hardware_id: "pulse:hdmi".into(),
             name: "tv".into(),
             tags: vec!["lounge".into()],
             enabled: true,
@@ -758,44 +755,31 @@ mod tests {
                     output.enabled,
                     output.connected,
                     output.saved,
+                    output.is_default,
                 )
             })
             .collect();
         assert_eq!(
             summary,
             [
-                ("this-computer", true, true, false),
-                ("tv", true, true, true),
-                ("built-in-audio-analog-stereo", false, true, false),
-                ("usb-headset", false, true, false),
+                ("tv", true, true, true, false),
+                ("built-in-audio-analog-stereo", false, true, false, true),
+                ("usb-headset", false, true, false, false),
             ],
-            "System default on; new hardware off under its OS name"
+            "no System default device; the OS default is only marked; new hardware off"
         );
-        assert_eq!(outputs[0].tags, ["default"]);
         assert_eq!(
-            outputs[0].os_name.as_deref(),
+            outputs[1].os_name.as_deref(),
             Some("Built-in Audio Analog Stereo")
         );
 
         // Unplugged: still listed with its settings, not connected.
         let outputs = merge_outputs(&[hdmi], &discovered[..1]);
-        assert_eq!(outputs[1].name, "tv");
-        assert!(!outputs[1].connected && outputs[1].enabled);
-        assert_eq!(outputs[1].os_name, None);
-        // A saved System default replaces the built-in one.
-        let quiet = OutputOverride {
-            hardware_id: None,
-            name: "desk".into(),
-            tags: Vec::new(),
-            enabled: false,
-            hidden: false,
-        };
-        let outputs = merge_outputs(&[quiet], &[]);
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(
-            (outputs[0].name.as_str(), outputs[0].enabled),
-            ("desk", false)
-        );
+        assert_eq!(outputs[0].name, "tv");
+        assert!(!outputs[0].connected && outputs[0].enabled);
+        assert_eq!(outputs[0].os_name, None);
+        // No hardware at all: nothing to offer.
+        assert!(merge_outputs(&[], &[]).is_empty());
     }
 
     #[tokio::test]
@@ -828,12 +812,12 @@ mod tests {
         assert_eq!(
             summaries(&devices, &allowed)
                 .iter()
-                .map(|device| (device.name.as_str(), device.listening))
+                .map(|device| device.name.as_str())
                 .collect::<Vec<_>>(),
-            [("this-computer", true), ("tv", true)],
+            ["tv"],
             "the switched-off USB headset isn't offered to agents"
         );
-        assert_eq!(directory.server_outputs(None).await.len(), 3);
+        assert_eq!(directory.server_outputs(None).await.len(), 2);
 
         *plugged.lock().unwrap() = false;
         *directory.discovered.lock().unwrap() = None;
@@ -844,6 +828,28 @@ mod tests {
                 "lounge".into()
             ))),
             "unplugged: known, but nothing listening"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_profile_naming_no_outputs_plays_on_the_os_default() {
+        let directory = DeviceDirectory::with_discovery(
+            &OutputsConfig::default(),
+            DeviceStreams::default(),
+            || {
+                vec![
+                    found("pulse:speakers", "Speakers", true),
+                    found("pulse:usb", "USB Headset", false),
+                ]
+            },
+        );
+        let (devices, allowed) = directory.snapshot(None).await;
+        assert_eq!(
+            summaries(&devices, &allowed)
+                .iter()
+                .map(|device| device.name.as_str())
+                .collect::<Vec<_>>(),
+            ["speakers"]
         );
     }
 

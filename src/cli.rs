@@ -1179,7 +1179,7 @@ fn annotate_config_sections(source: &str) -> String {
 
 fn outputs_for_devices(devices: &[OutputDevice]) -> OutputsConfig {
     let mut outputs = OutputsConfig::default();
-    let mut used_ids = HashSet::from([crate::config::DEFAULT_SERVER_OUTPUT.to_owned()]);
+    let mut used_ids = HashSet::new();
     outputs.devices.extend(
         devices
             .iter()
@@ -1189,8 +1189,9 @@ fn outputs_for_devices(devices: &[OutputDevice]) -> OutputsConfig {
                 kind: ServerOutputKind::Device,
                 device_id: Some(device.device_id.clone()),
                 tags: Vec::new(),
-                // Listed so they're easy to switch on; off until then.
-                enabled: false,
+                // Listed so they're easy to switch on: the OS's default
+                // output on, the others off.
+                enabled: device.is_default,
             }),
     );
     outputs
@@ -1785,9 +1786,11 @@ mod tests {
         let source = render_device_toml(&devices).unwrap();
         let parsed: toml::Value = toml::from_str(&source).unwrap();
         let outputs = parsed["outputs"]["devices"].as_array().unwrap();
-        assert_eq!(outputs.len(), 2);
-        assert_eq!(outputs[1]["name"].as_str(), Some("desk-speakers"));
-        assert_eq!(outputs[1]["device_id"].as_str(), Some("wasapi:stable-id"));
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0]["name"].as_str(), Some("desk-speakers"));
+        assert_eq!(outputs[0]["device_id"].as_str(), Some("wasapi:stable-id"));
+        // The OS default is listed switched on (the default omits the key).
+        assert!(outputs[0].get("enabled").is_none());
 
         let inventory: serde_json::Value =
             serde_json::from_str(&render_device_json(&devices)).unwrap();
@@ -1849,7 +1852,6 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "this-computer",
                 "speakers-usb-audio",
                 "speakers-usb-audio-2",
                 "device-3"
@@ -1869,10 +1871,10 @@ mod tests {
         assert_eq!(profile.profile_name, "local");
         assert!(profile.permissions.arbitrary_text);
         assert!(!profile.permissions.arbitrary_local_audio);
-        assert_eq!(profile.outputs.devices[0].tags, ["default"]);
-        assert_eq!(profile.outputs.devices[1].name, "desk-speakers");
+        assert_eq!(profile.outputs.devices[0].name, "desk-speakers");
+        assert!(profile.outputs.devices[0].enabled, "the OS default is on");
         assert_eq!(
-            profile.outputs.devices[1].device_id.as_deref(),
+            profile.outputs.devices[0].device_id.as_deref(),
             Some("wasapi:stable-id")
         );
         assert!(source.contains("# [[audio_cues]]"));
