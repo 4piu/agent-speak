@@ -58,6 +58,8 @@ pub struct NetworkFacts {
 
 #[derive(Clone)]
 pub struct AppSetup {
+    /// Ends the live feeds, so a graceful shutdown doesn't wait on them.
+    pub shutdown: tokio_util::sync::CancellationToken,
     pub server: AgentSpeakServer,
     pub streams: DeviceStreams,
     pub network: NetworkFacts,
@@ -953,10 +955,12 @@ async fn events(
 ) -> Response {
     let _ = signed_in!(state, client, headers, "/");
     let mut changes = state.setup.server.activity().subscribe();
+    let shutdown = state.setup.shutdown.clone();
     let stream = feed(move |sender| async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
+                () = shutdown.cancelled() => break,
                 change = changes.recv() => {
                     if matches!(change, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                         break;

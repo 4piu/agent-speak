@@ -887,3 +887,42 @@ fn exchange_briefly(port: u16, path: &str, cookie: &str) -> (u16, String, String
     let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     (status, head.to_ascii_lowercase(), rest.to_owned())
 }
+
+/// An open live feed (a signed-in page left open) doesn't hold up an
+/// orderly shutdown.
+#[cfg(unix)]
+#[test]
+fn shutdown_ends_open_live_feeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let mut server = start(&data, &config);
+    let port = server.port;
+    let (_, head, _) = exchange(port, "GET", "/", &[], "");
+    let session = cookie_from(&head).unwrap();
+    let mut feed = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        feed,
+        "GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {session}\r\n\r\n"
+    )
+    .unwrap();
+    feed.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut first = [0_u8; 64];
+    assert!(feed.read(&mut first).unwrap() > 0, "the feed is open");
+
+    let pid = libc::pid_t::try_from(server.child.id()).unwrap();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the server is still waiting on the open feed"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

@@ -197,6 +197,7 @@ impl HttpMcpServer {
                     directory,
                 };
                 let app = crate::web::pages::AppSetup {
+                    shutdown: cancellation.child_token(),
                     server: app_server,
                     streams: listen.streams.clone(),
                     network: crate::web::pages::NetworkFacts {
