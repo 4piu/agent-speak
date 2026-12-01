@@ -84,6 +84,9 @@ pub fn list_output_devices() -> Result<Vec<OutputDevice>, PlaybackError> {
             ))
         })?;
         let device_id = device_id.to_string();
+        if !is_listed_output(&device_id) {
+            continue;
+        }
         let name = device
             .description()
             .map(|description| {
@@ -108,6 +111,19 @@ pub fn list_output_devices() -> Result<Vec<OutputDevice>, PlaybackError> {
             .then_with(|| left.device_id.cmp(&right.device_id))
     });
     Ok(outputs)
+}
+
+/// Whether an output is real enough to offer. Through ALSA (used when no
+/// PulseAudio server is reachable) every PCM name is an "output", most of
+/// them plugins (`speexrate`, `upmix`, `jack`, …); only the default and the
+/// sound cards themselves are kept.
+fn is_listed_output(device_id: &str) -> bool {
+    match device_id.strip_prefix("alsa:") {
+        None => true,
+        Some(pcm) => {
+            pcm == "default" || pcm.starts_with("sysdefault:CARD=") || pcm.starts_with("hdmi:CARD=")
+        }
+    }
 }
 
 /// A decoder-preflighted file handle, ready to move to the actor.
@@ -1190,6 +1206,30 @@ impl AudioAdapter for RodioAudio {
 #[cfg(test)]
 mod tests {
     use std::{io::Write, process::Command, time::Instant};
+
+    #[test]
+    fn alsa_plugins_are_not_offered_as_outputs() {
+        for kept in [
+            "pulseaudio:alsa_output.pci-0000_00_1f.3.analog-stereo",
+            "alsa:default",
+            "alsa:sysdefault:CARD=PCH",
+            "alsa:hdmi:CARD=NVidia,DEV=0",
+            "wasapi:{0.0.0.00000000}.{abc}",
+        ] {
+            assert!(is_listed_output(kept), "{kept}");
+        }
+        for dropped in [
+            "alsa:null",
+            "alsa:speexrate",
+            "alsa:upmix",
+            "alsa:jack",
+            "alsa:pulse",
+            "alsa:plughw:CARD=PCH,DEV=0",
+            "alsa:dmix:CARD=PCH,DEV=0",
+        ] {
+            assert!(!is_listed_output(dropped), "{dropped}");
+        }
+    }
 
     use tempfile::NamedTempFile;
 
