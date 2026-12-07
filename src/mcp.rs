@@ -2497,7 +2497,10 @@ tags = ["office"]
         assert!(capabilities.structured_content.is_some());
         assert!(!capabilities.content.is_empty());
 
-        let arguments = json!({ "device":"system","text": "  " }).as_object().unwrap().clone();
+        let arguments = json!({ "device":"system","text": "  " })
+            .as_object()
+            .unwrap()
+            .clone();
         let rejected = client
             .call_tool(CallToolRequestParams::new("speak_text").with_arguments(arguments))
             .await

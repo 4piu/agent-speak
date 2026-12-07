@@ -225,7 +225,8 @@ fn create_private_file(path: &Path) -> io::Result<()> {
 
 /// Each step brings the schema from version `index` to `index + 1`. Steps are
 /// only ever appended; a released step never changes.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE users (
     id            INTEGER PRIMARY KEY,
     name          TEXT NOT NULL UNIQUE,
@@ -329,12 +330,13 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 "#,
-// Display names (2026-11-30): agents address a device by its ID (`name`)
-// or this; renaming it never breaks them.
-r#"
+    // Display names (2026-11-30): agents address a device by its ID (`name`)
+    // or this; renaming it never breaks them.
+    r#"
 ALTER TABLE devices ADD COLUMN label TEXT
     CHECK (label IS NULL OR length(label) BETWEEN 1 AND 64);
-"#];
+"#,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UserId(i64);

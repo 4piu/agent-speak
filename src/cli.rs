@@ -1852,11 +1852,7 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            [
-                "speakers-usb-audio",
-                "speakers-usb-audio-2",
-                "device-3"
-            ]
+            ["speakers-usb-audio", "speakers-usb-audio-2", "device-3"]
         );
     }
 

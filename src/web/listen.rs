@@ -195,9 +195,11 @@ impl ListenState {
         .map_err(|_| "the device wasn't saved".to_owned())?;
         match created {
             Ok((device, credential)) => Ok((device, set_device_cookie(credential.expose(), https))),
-            Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_) | StoreError::InvalidLabel)) => {
-                Err(error.to_string())
-            }
+            Err(
+                error @ (StoreError::AlreadyExists(_)
+                | StoreError::InvalidName(_)
+                | StoreError::InvalidLabel),
+            ) => Err(error.to_string()),
             Err(error) => {
                 tracing::warn!(%error, "device not saved");
                 Err("the device wasn't saved".into())
@@ -458,7 +460,10 @@ impl Whoami {
 fn json(status: StatusCode, body: &impl serde::Serialize) -> Response {
     let mut response = (status, serde_json::to_string(body).unwrap_or_default()).into_response();
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
@@ -503,7 +508,13 @@ async fn this_browser(
         labels.contains(&wanted) || ids.iter().any(|id| id.to_lowercase() == wanted)
     };
     let label = (1..)
-        .map(|number| if number == 1 { base.clone() } else { format!("{base} {number}") })
+        .map(|number| {
+            if number == 1 {
+                base.clone()
+            } else {
+                format!("{base} {number}")
+            }
+        })
         .find(|label| !taken(label))
         .expect("a free name");
     let form = DeviceForm {
@@ -556,7 +567,11 @@ async fn events(
             let text = now.to_string();
             if first || shown.as_deref() != Some(text.as_str()) {
                 first = false;
-                if sender.send(Event::default().event("now").data(&text)).await.is_err() {
+                if sender
+                    .send(Event::default().event("now").data(&text))
+                    .await
+                    .is_err()
+                {
                     break;
                 }
                 shown = Some(text);
@@ -637,12 +652,14 @@ async fn forget(
         return Redirect::to("/listen").into_response();
     };
     let store = state.store.clone();
-    let removed = tokio::task::spawn_blocking(move || {
-        store.user(identity.user).remove_device(&device.name)
-    })
-    .await;
+    let removed =
+        tokio::task::spawn_blocking(move || store.user(identity.user).remove_device(&device.name))
+            .await;
     if !matches!(removed, Ok(Ok(()))) {
-        return plain(StatusCode::INTERNAL_SERVER_ERROR, "the device wasn't removed\n");
+        return plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the device wasn't removed\n",
+        );
     }
     state.setup.streams.remove(identity.device);
     let mut response = Redirect::to("/listen").into_response();
@@ -863,9 +880,11 @@ async fn change_device(
         Ok(Err(error @ StoreError::NotFound(_))) => {
             plain(StatusCode::NOT_FOUND, &format!("{error}\n"))
         }
-        Ok(Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_) | StoreError::InvalidLabel))) => {
-            plain(StatusCode::UNPROCESSABLE_ENTITY, &format!("{error}\n"))
-        }
+        Ok(Err(
+            error @ (StoreError::AlreadyExists(_)
+            | StoreError::InvalidName(_)
+            | StoreError::InvalidLabel),
+        )) => plain(StatusCode::UNPROCESSABLE_ENTITY, &format!("{error}\n")),
         _ => plain(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the change wasn't saved\n",

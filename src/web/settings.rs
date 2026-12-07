@@ -125,7 +125,6 @@ impl SettingsFile {
         drop(file);
         fs::rename(&temporary, &self.path)
     }
-
 }
 
 #[cfg(test)]
@@ -136,14 +135,19 @@ mod tests {
     fn web_settings_survive_a_restart() {
         let directory = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(directory.path());
-        assert_eq!(file.load().unwrap(), WebSettings::default(), "none saved yet");
+        assert_eq!(
+            file.load().unwrap(),
+            WebSettings::default(),
+            "none saved yet"
+        );
 
         let activity = Activity::default();
         activity.set_keep_text(true);
         activity.set_retention_seconds(604_800);
         let groups = DeviceGroups::default();
         groups.set(true, false);
-        file.save(&WebSettings::current(&activity, &groups)).unwrap();
+        file.save(&WebSettings::current(&activity, &groups))
+            .unwrap();
         let text = fs::read_to_string(file.path()).unwrap();
         assert!(text.starts_with("# Written by Agent Speak"), "{text}");
         #[cfg(unix)]

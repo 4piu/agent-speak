@@ -722,8 +722,8 @@ mod tests {
         );
         // `default` is an ordinary tag now.
         let devices = [device("desk", &["office"], true)];
-        let error = resolve(&devices, &Allowed::all(), &Selector::Tag("default".into()))
-            .unwrap_err();
+        let error =
+            resolve(&devices, &Allowed::all(), &Selector::Tag("default".into())).unwrap_err();
         assert_eq!(error.code(), "nothing_listening");
     }
 
@@ -969,11 +969,10 @@ mod tests {
     #[tokio::test]
     async fn switched_off_devices_and_groups_are_out_of_reach() {
         let streams = DeviceStreams::default();
-        let directory = DeviceDirectory::with_discovery(
-            &OutputsConfig::default(),
-            streams.clone(),
-            || vec![found("pulse:speakers", "Speakers", true)],
-        );
+        let directory =
+            DeviceDirectory::with_discovery(&OutputsConfig::default(), streams.clone(), || {
+                vec![found("pulse:speakers", "Speakers", true)]
+            });
         let store = Arc::new(Store::open_in_memory().unwrap());
         directory.attach_store(store.clone());
         let owner = store.ensure_owner().unwrap();
@@ -991,16 +990,37 @@ mod tests {
         };
         assert_eq!(reachable(directory.clone()).await, ["speakers", "phone"]);
 
-        store.user(owner.id).set_device_enabled("phone", false).unwrap();
-        assert_eq!(reachable(directory.clone()).await, ["speakers"], "the phone is off");
-        store.user(owner.id).set_device_enabled("phone", true).unwrap();
+        store
+            .user(owner.id)
+            .set_device_enabled("phone", false)
+            .unwrap();
+        assert_eq!(
+            reachable(directory.clone()).await,
+            ["speakers"],
+            "the phone is off"
+        );
+        store
+            .user(owner.id)
+            .set_device_enabled("phone", true)
+            .unwrap();
 
         directory.groups().set(false, true);
-        assert_eq!(reachable(directory.clone()).await, ["phone"], "This computer is off");
+        assert_eq!(
+            reachable(directory.clone()).await,
+            ["phone"],
+            "This computer is off"
+        );
         directory.groups().set(true, false);
-        assert_eq!(reachable(directory.clone()).await, ["speakers"], "Browsers are off");
+        assert_eq!(
+            reachable(directory.clone()).await,
+            ["speakers"],
+            "Browsers are off"
+        );
         assert!(
-            store.user(owner.id).set_device_enabled("speakers", false).is_err(),
+            store
+                .user(owner.id)
+                .set_device_enabled("speakers", false)
+                .is_err(),
             "server outputs switch through their settings"
         );
     }

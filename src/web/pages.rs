@@ -42,7 +42,8 @@ use crate::{
         stream::{DeviceStreams, PageState},
     },
     store::{
-        AuditEntry, DEFAULT_WORKSPACE, Device, DeviceKind, ServerOutputSettings, Store, StoreError, UserId,
+        AuditEntry, DEFAULT_WORKSPACE, Device, DeviceKind, ServerOutputSettings, Store, StoreError,
+        UserId,
     },
 };
 
@@ -191,9 +192,11 @@ async fn blocking<T: Send + 'static>(
         Ok(Err(error @ StoreError::NotFound(_))) => {
             Err((StatusCode::NOT_FOUND, format!("{error}\n")).into_response())
         }
-        Ok(Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_) | StoreError::InvalidLabel))) => {
-            Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{error}\n")).into_response())
-        }
+        Ok(Err(
+            error @ (StoreError::AlreadyExists(_)
+            | StoreError::InvalidName(_)
+            | StoreError::InvalidLabel),
+        )) => Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{error}\n")).into_response()),
         Ok(Err(error)) => {
             tracing::warn!(%error, "web UI store error");
             Err((StatusCode::INTERNAL_SERVER_ERROR, "something went wrong\n").into_response())
@@ -256,7 +259,9 @@ pub fn icon(name: &str, size: u32) -> String {
         "play" => {
             r#"<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/>"#
         }
-        "signal" => r#"<path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/>"#,
+        "signal" => {
+            r#"<path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/>"#
+        }
         "settings" => {
             r#"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>"#
         }
@@ -580,7 +585,12 @@ fn item_row(
     let names: Vec<String> = item
         .devices
         .iter()
-        .map(|name| labels.get(&name.to_string()).cloned().unwrap_or_else(|| name.to_string()))
+        .map(|name| {
+            labels
+                .get(&name.to_string())
+                .cloned()
+                .unwrap_or_else(|| name.to_string())
+        })
         .collect();
     let devices = names.join(", ");
     let reached = if devices.is_empty() {
@@ -605,7 +615,10 @@ fn item_row(
             .devices
             .iter()
             .zip(names)
-            .map(|(id, label)| Target { id: id.to_string(), label })
+            .map(|(id, label)| Target {
+                id: id.to_string(),
+                label,
+            })
             .collect(),
         target: match &item.tag {
             Some(tag) => format!("tag {tag}"),
@@ -809,7 +822,11 @@ impl AppState {
             .into_iter()
             .filter(|row| {
                 row.status == Status::NeedsTap
-                    && if row.server { groups.this_computer() } else { groups.browsers() }
+                    && if row.server {
+                        groups.this_computer()
+                    } else {
+                        groups.browsers()
+                    }
             })
             .collect();
         let recent = activity
@@ -890,7 +907,11 @@ async fn activity(
     let has_device = rows.iter().any(|row| {
         row.enabled
             && !row.hidden
-            && if row.server { groups.this_computer() } else { groups.browsers() }
+            && if row.server {
+                groups.this_computer()
+            } else {
+                groups.browsers()
+            }
     });
     let has_agent = !tokens.is_empty();
     // Activity from agents (not the page's own test) also ends the first run.
@@ -1011,7 +1032,12 @@ async fn test_sentence(
         .iter()
         .map(|id| labels.get(id).cloned().unwrap_or_else(|| id.clone()))
         .collect();
-    page(StatusCode::OK, TestResult { devices: devices.join(", ") })
+    page(
+        StatusCode::OK,
+        TestResult {
+            devices: devices.join(", "),
+        },
+    )
 }
 
 /// Play test's answer, beside the button.
@@ -1471,11 +1497,11 @@ async fn change_output(
                 Err(response) => return response,
             };
             // Blank, or the OS's own name: follow the OS's name.
-            let label = (!label.is_empty() && Some(&label) != output.os_name.as_ref())
-                .then_some(label);
-            let shown = label.clone().unwrap_or_else(|| {
-                output.os_name.clone().unwrap_or_else(|| id.clone())
-            });
+            let label =
+                (!label.is_empty() && Some(&label) != output.os_name.as_ref()).then_some(label);
+            let shown = label
+                .clone()
+                .unwrap_or_else(|| output.os_name.clone().unwrap_or_else(|| id.clone()));
             if let Some(error) = rename_clash(&in_use, &format!("out:{key}"), &id, &shown) {
                 return change.back(&open, Some(error));
             }
