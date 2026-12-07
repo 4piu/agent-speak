@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     sync::Mutex,
     thread,
@@ -234,6 +235,10 @@ struct Worker {
     cache: PathBuf,
     tts: TtsConfig,
     commands: Receiver<WorkerCommand>,
+    /// Speech that arrived while another utterance was being synthesized:
+    /// it runs next, in order (one synthesis at a time, but several devices
+    /// may each start speech at once).
+    deferred: VecDeque<WorkerCommand>,
     client: Option<Client>,
     audio: RodioAudio,
     restart_used: bool,
@@ -266,6 +271,7 @@ impl Worker {
             cache: location.cache,
             tts,
             commands,
+            deferred: VecDeque::new(),
             client: None,
             audio,
             restart_used: false,
@@ -308,7 +314,14 @@ impl Worker {
     }
 
     fn run(&mut self) {
-        while let Ok(command) = self.commands.recv() {
+        loop {
+            let command = match self.deferred.pop_front() {
+                Some(command) => command,
+                None => match self.commands.recv() {
+                    Ok(command) => command,
+                    Err(_) => break,
+                },
+            };
             match command {
                 WorkerCommand::Speak {
                     text,
@@ -327,6 +340,7 @@ impl Worker {
                         tracing::warn!(provider = %self.slug, %error, "UtterPipe synthesis failed");
                     }
                     if let Some(response) = self.shutdown_requested.take() {
+                        self.fail_deferred();
                         let audio_result = self.audio.shutdown();
                         let provider_result = self
                             .client
@@ -342,10 +356,15 @@ impl Worker {
                     playback_id,
                     response,
                 } => {
-                    let _ = response.send(self.audio.stop(playback_id));
+                    if self.stop_deferred(playback_id) {
+                        let _ = response.send(Ok(()));
+                    } else {
+                        let _ = response.send(self.audio.stop(playback_id));
+                    }
                 }
                 WorkerCommand::Finished(playback_id) => self.audio.finished(playback_id),
                 WorkerCommand::Shutdown(response) => {
+                    self.fail_deferred();
                     let audio_result = self.audio.shutdown();
                     let provider_result = self
                         .client
@@ -358,6 +377,29 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Speech still waiting when the worker shuts down never plays.
+    fn fail_deferred(&mut self) {
+        for command in self.deferred.drain(..) {
+            if let WorkerCommand::Speak { completion, .. } = command {
+                completion.fail("Agent Speak is shutting down");
+            }
+        }
+    }
+
+    /// Stop speech that's waiting its turn: it leaves the queue, and the
+    /// stop's answer is its end (as for stopping audio that's playing).
+    fn stop_deferred(&mut self, playback_id: Uuid) -> bool {
+        let Some(index) = self.deferred.iter().position(|command| {
+            matches!(command, WorkerCommand::Speak { completion, .. } if completion.playback_id() == playback_id)
+        }) else {
+            return false;
+        };
+        if let Some(WorkerCommand::Speak { completion, .. }) = self.deferred.remove(index) {
+            completion.discard();
+        }
+        true
     }
 
     fn ensure_client_for_speech(&mut self) -> Result<(), String> {
@@ -1015,6 +1057,9 @@ impl Worker {
                 crossbeam_channel::after(deadline.saturating_duration_since(Instant::now()));
             select! {
                 recv(self.commands) -> command => match command {
+                    Ok(WorkerCommand::Stop { playback_id, response }) if self.stop_deferred(playback_id) => {
+                        let _ = response.send(Ok(()));
+                    }
                     Ok(WorkerCommand::Stop { playback_id, response }) => {
                         let result = self.cancel_active(playback_id);
                         if result.is_err()
@@ -1033,7 +1078,7 @@ impl Worker {
                         return Err(cancelled_error());
                     }
                     Ok(WorkerCommand::Finished(playback_id)) => self.audio.finished(playback_id),
-                    Ok(WorkerCommand::Speak { completion, .. }) => completion.fail("UtterPipe provider is busy"),
+                    Ok(command @ WorkerCommand::Speak { .. }) => self.deferred.push_back(command),
                     Err(_) => return Err(ProviderError::Process("runtime worker command channel closed".into())),
                 },
                 recv(frames) -> frame => {
@@ -1073,6 +1118,9 @@ impl Worker {
                 crossbeam_channel::after(deadline.saturating_duration_since(Instant::now()));
             select! {
                 recv(self.commands) -> command => match command {
+                Ok(WorkerCommand::Stop { playback_id, response }) if self.stop_deferred(playback_id) => {
+                    let _ = response.send(Ok(()));
+                }
                 Ok(WorkerCommand::Stop { playback_id, response }) => {
                     let result = self.cancel_active(playback_id);
                     if result.is_err()
@@ -1091,7 +1139,7 @@ impl Worker {
                         return Err(cancelled_error());
                     }
                     Ok(WorkerCommand::Finished(playback_id)) => self.audio.finished(playback_id),
-                    Ok(WorkerCommand::Speak { completion, .. }) => completion.fail("UtterPipe provider is busy"),
+                    Ok(command @ WorkerCommand::Speak { .. }) => self.deferred.push_back(command),
                     Err(_) => return Err(ProviderError::Process("runtime worker command channel closed".into())),
                 },
                 recv(frames) -> frame => return frame.map_err(|_| ProviderError::Process("provider frame reader stopped".into()))?,
@@ -1102,6 +1150,13 @@ impl Worker {
 
     fn handle_waiting_command(&mut self, request_id: &str) -> Result<bool, ProviderError> {
         match self.commands.try_recv() {
+            Ok(WorkerCommand::Stop {
+                playback_id,
+                response,
+            }) if self.stop_deferred(playback_id) => {
+                let _ = response.send(Ok(()));
+                Ok(false)
+            }
             Ok(WorkerCommand::Stop {
                 playback_id,
                 response,
@@ -1130,8 +1185,8 @@ impl Worker {
                 self.audio.finished(playback_id);
                 Ok(false)
             }
-            Ok(WorkerCommand::Speak { completion, .. }) => {
-                completion.fail("UtterPipe provider is busy");
+            Ok(command @ WorkerCommand::Speak { .. }) => {
+                self.deferred.push_back(command);
                 Ok(false)
             }
             Err(crossbeam_channel::TryRecvError::Empty) => Ok(false),
@@ -2076,6 +2131,64 @@ while True:
             matches!(error, ProviderError::Protocol(message) if message.contains("after the synthesis terminal"))
         );
         worker.client.as_mut().unwrap().terminate();
+    }
+
+    /// Several devices can start speech at once (Play test: every device that
+    /// can play). The provider synthesizes one utterance at a time, so speech
+    /// arriving meanwhile waits its turn instead of failing.
+    #[cfg(unix)]
+    #[test]
+    fn speech_arriving_during_synthesis_waits_its_turn() {
+        use crate::playback::BackendCompletion;
+        let directory = tempfile::tempdir().unwrap();
+        let Some(executable) = write_runtime_provider(directory.path(), "complete") else {
+            return;
+        };
+        let (mut worker, commands) = runtime_worker(executable, directory.path());
+        let speak = |id: Uuid| {
+            let (completion, probe) = CompletionNotifier::for_test(id);
+            let command = WorkerCommand::Speak {
+                text: "Hello".into(),
+                utterance_options: Map::new(),
+                gain: 0.5,
+                target: OutputTarget::Browser(1),
+                completion,
+            };
+            (command, probe)
+        };
+
+        // Arrives mid-synthesis: queued, not failed.
+        let (first, first_probe) = speak(Uuid::new_v4());
+        let (second, second_probe) = speak(Uuid::new_v4());
+        commands.send(first).unwrap();
+        commands.send(second).unwrap();
+        assert!(!worker.handle_waiting_command("active").unwrap());
+        assert!(!worker.handle_waiting_command("active").unwrap());
+        assert_eq!(worker.deferred.len(), 2);
+        assert_eq!(first_probe.outcome(), None);
+        assert_eq!(second_probe.outcome(), None);
+
+        // Stopping a queued one removes it; the stop's answer is its end.
+        let first_id = match &worker.deferred[0] {
+            WorkerCommand::Speak { completion, .. } => completion.playback_id(),
+            _ => unreachable!(),
+        };
+        let (response, answer) = crossbeam_channel::bounded(1);
+        commands
+            .send(WorkerCommand::Stop {
+                playback_id: first_id,
+                response,
+            })
+            .unwrap();
+        assert!(!worker.handle_waiting_command("active").unwrap());
+        assert!(answer.try_recv().unwrap().is_ok());
+        assert_eq!(worker.deferred.len(), 1);
+        assert_eq!(first_probe.outcome(), None, "no second terminal event");
+
+        // Shutting down fails what's still waiting.
+        worker.fail_deferred();
+        assert!(worker.deferred.is_empty());
+        assert!(matches!(second_probe.outcome(), Some(BackendCompletion::Failed(_))));
     }
 
     #[cfg(unix)]

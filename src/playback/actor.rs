@@ -301,6 +301,32 @@ struct CompletionMessage {
     completion: BackendCompletion,
 }
 
+/// Tests: what a backend did with a notifier made by [`CompletionNotifier::for_test`].
+#[cfg(test)]
+pub(crate) struct NotifierProbe(Receiver<CompletionMessage>);
+
+#[cfg(test)]
+impl NotifierProbe {
+    /// The terminal event sent, if any (`None` also after `discard`).
+    pub(crate) fn outcome(&self) -> Option<BackendCompletion> {
+        self.0.try_recv().ok().map(|message| message.completion)
+    }
+}
+
+#[cfg(test)]
+impl CompletionNotifier {
+    pub(crate) fn for_test(playback_id: Uuid) -> (Self, NotifierProbe) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        (
+            Self {
+                playback_id,
+                tx: Some(tx),
+            },
+            NotifierProbe(rx),
+        )
+    }
+}
+
 struct HandleInner {
     tx: Sender<ActorMessage>,
     join: Mutex<Option<thread::JoinHandle<()>>>,
