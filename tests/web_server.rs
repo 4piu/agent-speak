@@ -35,6 +35,27 @@ fn agent_speak(args: &[&str], data: &std::path::Path, stdin: Option<&str>) -> st
 struct Server {
     child: Child,
     port: u16,
+    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Server {
+    /// security-model §6: no secret appears in the server log. Each secret
+    /// is checked by its value, without a cookie's `name=` part.
+    fn assert_log_free_of(&self, secrets: &[&str]) {
+        let log = self.log.lock().unwrap().join("\n");
+        assert!(
+            log.lines().count() > 10,
+            "the server logged too little to tell:\n{log}"
+        );
+        for secret in secrets {
+            let value = secret.split_once('=').map_or(*secret, |(_, value)| value);
+            assert!(value.len() >= 8, "not a secret: {value}");
+            assert!(
+                !log.contains(value),
+                "the server log holds a secret:\n{log}"
+            );
+        }
+    }
 }
 
 impl Drop for Server {
@@ -62,23 +83,24 @@ fn start(data: &std::path::Path, config: &std::path::Path) -> Server {
         .unwrap();
     let stderr = child.stderr.take().unwrap();
     let (sender, receiver) = mpsc::channel();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = log.clone();
     std::thread::spawn(move || {
-        let mut seen = Vec::new();
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if let Some(rest) = line.strip_prefix("listening on http://127.0.0.1:") {
                 let port: u16 = rest.split('/').next().unwrap().parse().unwrap();
                 let _ = sender.send(Ok(port));
             }
-            seen.push(line);
+            seen.lock().unwrap().push(line);
         }
-        let _ = sender.send(Err(seen.join("\n")));
+        let _ = sender.send(Err(seen.lock().unwrap().join("\n")));
     });
     let port = match receiver.recv_timeout(Duration::from_secs(10)) {
         Ok(Ok(port)) => port,
         Ok(Err(output)) => panic!("server exited before listening:\n{output}"),
         Err(error) => panic!("server did not report its address: {error}"),
     };
-    Server { child, port }
+    Server { child, port, log }
 }
 
 /// One HTTP/1.1 request; returns the status code and the raw head.
@@ -156,7 +178,12 @@ fn web_mode_guards_every_request_and_serves_mcp_to_agent_tokens() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("server");
     let config = directory.path().join("inert.toml");
-    std::fs::write(&config, INERT_PROFILE).unwrap();
+    // Debug logging, so the log check at the end has something to look at.
+    std::fs::write(
+        &config,
+        INERT_PROFILE.replace(r#"level = "error""#, r#"level = "debug""#),
+    )
+    .unwrap();
     assert!(
         agent_speak(
             &["user", "password", "--stdin"],
@@ -293,6 +320,7 @@ fn web_mode_guards_every_request_and_serves_mcp_to_agent_tokens() {
         request(port, "POST", "/mcp", &mcp_headers(&bearer, &[]), INITIALIZE).0,
         401
     );
+    server.assert_log_free_of(&[&token]);
 }
 
 #[test]
@@ -492,7 +520,12 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("server");
     let config = directory.path().join("inert.toml");
-    std::fs::write(&config, INERT_PROFILE).unwrap();
+    // Debug logging, so the log check at the end has something to look at.
+    std::fs::write(
+        &config,
+        INERT_PROFILE.replace(r#"level = "error""#, r#"level = "debug""#),
+    )
+    .unwrap();
     let server = start(&data, &config);
     let port = server.port;
     let origin = format!("http://127.0.0.1:{port}");
@@ -525,6 +558,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     let (status, head, _) = get("/listen", "");
     assert_eq!(status, 303);
     let session = cookie_from(&head).expect("an automatic session");
+    let first_session = session.clone();
     let (status, _, page) = get("/listen", &session);
     assert_eq!(status, 200);
     assert!(page.contains("action=\"/listen/device\""), "{page}");
@@ -706,6 +740,19 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         400
     );
     assert_eq!(post("/listen/report", &json(&phone), "not json").0, 400);
+    // security-model §8: the reported output name is untrusted text: control
+    // characters go, it is cut to 128 characters, and Devices shows it escaped.
+    let output = format!("<b>Bo\\u0007se</b>{}", "x".repeat(300));
+    let named = format!(r#"{{"state":"ready","output":"{output}"}}"#);
+    assert_eq!(post("/listen/report", &json(&phone), &named).0, 204);
+    let (_, _, page) = get("/devices", &session);
+    let shown = format!("&#60;b&#62;Bose&#60;/b&#62;{}", "x".repeat(128 - 11));
+    assert!(page.contains(&shown), "{page}");
+    assert!(
+        !page.contains(&format!("{shown}x")),
+        "cut to 128 characters"
+    );
+    assert!(!page.contains("<b>Bo"), "shown escaped");
     assert_eq!(post("/listen/report", &json(&session), report).0, 401);
     let flood = format!(r#"{{"state":"ready","events":["{}"]}}"#, "x".repeat(20_000));
     assert_eq!(post("/listen/report", &json(&phone), &flood).0, 413);
@@ -744,6 +791,29 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert_eq!(status, 422, "a code works once");
     assert!(page.contains("works once"), "{page}");
     assert_eq!(post("/listen/offer", &sdp(&tablet), BROWSER_OFFER).0, 201);
+
+    // security-model §6.3: failed attempts are rate-limited per address. The
+    // reused code above was the first failure; after three free ones, even a
+    // valid code waits.
+    for wrong in ["AAAAAAAAAA", "BBBBBBBBBB", "CCCCCCCCCC"] {
+        let (status, _, page) = stranger(&format!("code={wrong}&name=guess"));
+        assert_eq!(status, 422);
+        assert!(page.contains("A code works once"), "{page}");
+    }
+    let (_, _, page) = post("/devices/add", &form(&session), "");
+    let fresh = page
+        .split("class=\"code\">")
+        .nth(1)
+        .and_then(|rest| rest.split('<').next())
+        .unwrap()
+        .to_owned();
+    let (status, _, page) = stranger(&format!("code={fresh}&name=patient"));
+    assert_eq!(status, 422);
+    assert!(page.contains("Too many tries"), "{page}");
+    // The refused try didn't spend the code: it works once the wait is over.
+    std::thread::sleep(Duration::from_millis(1_100));
+    let (status, head, _) = stranger(&format!("code={fresh}&name=patient"));
+    assert_eq!(status, 303, "{head}");
 
     // Signing out doesn't stop a device listening.
     assert!(
@@ -853,6 +923,16 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert_eq!((status, location(&head)), (303, "/listen".into()), "{head}");
     assert!(head.contains("max-age=0"), "{head}");
     assert_eq!(post("/listen/offer", &sdp(&tablet), BROWSER_OFFER).0, 401);
+
+    server.assert_log_free_of(&[
+        &first_session,
+        &session,
+        &phone,
+        &laptop,
+        &tablet,
+        &code,
+        "eight888",
+    ]);
 }
 
 #[test]
