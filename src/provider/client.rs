@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -37,12 +37,23 @@ use windows::{
 
 use crate::config::TtsConfig;
 
-use super::{
-    MAX_AUDIO_BYTES, MAX_CONTROL_BYTES, MAX_INCREMENTAL_AUDIO_FRAME_BYTES, MAX_STDERR_BYTES,
-    SHUTDOWN_GRACE_MS,
-};
+use super::{MAX_AUDIO_BYTES, MAX_CONTROL_BYTES, MAX_STDERR_BYTES, SHUTDOWN_GRACE_MS};
 
-const MAGIC: &[u8; 4] = b"UTP1";
+/// The hello exchange is UTP1 in every major; Agent Speak speaks only
+/// major 2 (UtterPipe SPEC-V2), so every later frame is UTP2.
+const HELLO_MAGIC: &[u8; 4] = b"UTP1";
+const MAGIC: &[u8; 4] = b"UTP2";
+const CONTROL: u8 = 0x01;
+const DATA: u8 = 0x02;
+pub(crate) const END: u8 = 0b01;
+pub(crate) const ABORT: u8 = 0b10;
+/// The largest UTP2 data frame payload (SPEC-V2 §4.2).
+pub(crate) const MAX_DATA_FRAME_BYTES: usize = 1024 * 1024;
+/// Each audio stream's starting credit. About 43 s of 24 kHz mono PCM, so a
+/// provider rarely waits on playback; credit returns as audio is consumed.
+pub(crate) const INITIAL_STREAM_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+/// The most syntheses Agent Speak runs at once on one provider.
+pub(crate) const MAX_SYNTHESIS_SLOTS: u64 = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionKind {
@@ -130,6 +141,8 @@ pub struct ImportKindDescriptor {
 pub struct ProviderInfo {
     pub executable: PathBuf,
     pub protocol_version: u64,
+    /// The most synthesis slots the provider grants (hello `max_slots`).
+    pub max_synthesis_slots: u64,
     pub provider: ProviderIdentity,
     pub capabilities: Capabilities,
     pub audio_deliveries: Vec<AudioDelivery>,
@@ -163,7 +176,12 @@ impl From<io::Error> for ProviderError {
 #[derive(Debug)]
 pub(crate) enum Frame {
     Control(Value),
-    Audio(Vec<u8>),
+    /// A provider stream's data frame; `flags` holds `END` or `ABORT`.
+    Data {
+        stream: u32,
+        flags: u8,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -179,11 +197,19 @@ struct HelloResult {
     management_options_schema: Value,
     catalogs: Vec<CatalogDescriptor>,
     import_kinds: Vec<ImportKindDescriptor>,
+    #[serde(default)]
+    extensions: Vec<Value>,
+    #[serde(default)]
+    required_extensions: Vec<Value>,
+    #[serde(default)]
+    max_slots: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RuntimeInitialization {
     pub audio_deliveries: Vec<AudioDelivery>,
+    /// Syntheses the provider runs at once in this session.
+    pub synthesis_slots: usize,
     pub utterance_options_schema: Value,
     pub utterance_options_schema_digest: String,
     pub configured_utterance_options: Map<String, Value>,
@@ -195,7 +221,6 @@ pub(crate) struct Client {
     writer: Option<Arc<Mutex<ChildStdin>>>,
     pub frames: Receiver<Result<Frame, ProviderError>>,
     pub runtime_initialization: Option<RuntimeInitialization>,
-    audio_frame_limit: Arc<RwLock<usize>>,
     child: Child,
     #[cfg(windows)]
     job: WindowsJobObject,
@@ -271,13 +296,20 @@ impl Client {
             .ok_or_else(|| ProviderError::Process("provider stderr was not piped".into()))?;
 
         let (frame_tx, frame_rx) = crossbeam_channel::bounded(8);
-        let audio_frame_limit = Arc::new(RwLock::new(MAX_AUDIO_BYTES as usize));
-        let reader_audio_frame_limit = audio_frame_limit.clone();
         thread::Builder::new()
             .name(format!("utterpipe-{slug}-stdout"))
             .spawn(move || {
+                // The hello response is the provider's first frame and is
+                // UTP1; everything after it is UTP2.
+                let mut utp2 = false;
                 loop {
-                    match read_frame(&mut stdout, &reader_audio_frame_limit) {
+                    let frame = if utp2 {
+                        read_frame(&mut stdout)
+                    } else {
+                        read_hello_frame(&mut stdout)
+                    };
+                    utp2 = true;
+                    match frame {
                         Ok(Some(frame)) => {
                             if frame_tx.send(Ok(frame)).is_err() {
                                 break;
@@ -318,13 +350,13 @@ impl Client {
 
         let writer = Arc::new(Mutex::new(stdin));
         let hello_id = "hello";
-        write_request(
+        write_hello(
             &writer,
             hello_id,
-            "protocol.hello",
             json!({
                 "protocol": "utterpipe.tts",
-                "versions": [1],
+                "versions": [2],
+                "extensions": [],
                 "expected_provider": slug,
                 "session": session.as_str(),
                 "utterance_schema_profiles": ["utterpipe.utterance-options/1"],
@@ -334,10 +366,11 @@ impl Client {
         let result = wait_response(&frame_rx, hello_id, Duration::from_secs(5), None)?.0;
         let hello: HelloResult = serde_json::from_value(result)
             .map_err(|error| ProviderError::Protocol(format!("invalid hello result: {error}")))?;
-        let audio_deliveries = validate_hello(&hello, slug)?;
+        let (audio_deliveries, max_synthesis_slots) = validate_hello(&hello, slug, session)?;
         let info = ProviderInfo {
             executable: executable.to_owned(),
             protocol_version: hello.version,
+            max_synthesis_slots,
             provider: hello.provider,
             capabilities: Capabilities::from_names(&hello.capabilities),
             audio_deliveries,
@@ -352,7 +385,6 @@ impl Client {
             writer: Some(writer),
             frames: frame_rx,
             runtime_initialization: None,
-            audio_frame_limit,
             child: spawned.child,
             #[cfg(windows)]
             job: spawned.job,
@@ -411,6 +443,9 @@ impl Client {
                 "synthesis_timeout_ms": super::SYNTHESIS_TIMEOUT_MS,
             });
             params["accepted_audio_deliveries"] = json!(offered);
+            params["slots"] =
+                json!({"synthesis": self.info.max_synthesis_slots.min(MAX_SYNTHESIS_SLOTS)});
+            params["initial_stream_window_bytes"] = json!(INITIAL_STREAM_WINDOW_BYTES);
         }
         let result =
             self.call_with_id(&id, "session.initialize", params, Duration::from_secs(120))?;
@@ -422,6 +457,19 @@ impl Client {
         if self.session == SessionKind::Management {
             return Ok(None);
         }
+        let requested = self.info.max_synthesis_slots.min(MAX_SYNTHESIS_SLOTS);
+        let synthesis_slots = result
+            .get("slots")
+            .and_then(Value::as_object)
+            .filter(|slots| slots.len() == 1)
+            .and_then(|slots| slots.get("synthesis"))
+            .and_then(Value::as_u64)
+            .filter(|granted| (1..=requested).contains(granted))
+            .ok_or_else(|| {
+                ProviderError::Protocol(
+                    "initialize must grant 1 up to the requested synthesis slots".into(),
+                )
+            })?;
         let audio_deliveries: Vec<AudioDelivery> =
             serde_json::from_value(result.get("audio_deliveries").cloned().ok_or_else(|| {
                 ProviderError::Protocol("initialize omitted audio_deliveries".into())
@@ -478,20 +526,13 @@ impl Client {
 
         let initialized = RuntimeInitialization {
             audio_deliveries,
+            synthesis_slots: usize::try_from(synthesis_slots).unwrap_or(1),
             utterance_options_schema: schema,
             utterance_options_schema_digest: digest,
             configured_utterance_options,
         };
         self.runtime_initialization = Some(initialized.clone());
         Ok(Some(initialized))
-    }
-
-    pub(crate) fn select_audio_delivery(&self, delivery: &AudioDelivery) {
-        *self
-            .audio_frame_limit
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            audio_frame_limit_for(delivery.mode);
     }
 
     pub fn call(
@@ -555,6 +596,46 @@ impl Client {
                 Duration::from_millis(SHUTDOWN_GRACE_MS),
             )
             .and_then(validate_shutdown_result);
+        self.await_exit(result)
+    }
+
+    /// Shutdown with syntheses still active: the provider ends each of them
+    /// (`ABORT`, then `cancelled`) before answering (SPEC-V2 §12). Those
+    /// frames are expected here and dropped; `active` names the requests.
+    pub(crate) fn shutdown_with_active(
+        mut self,
+        active: &HashSet<String>,
+    ) -> Result<(), ProviderError> {
+        let id = self.next_request_id();
+        let result = write_request(self.writer()?, &id, "session.shutdown", json!({}))
+            .and_then(|()| {
+                let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_GRACE_MS);
+                loop {
+                    let frame = self
+                        .frames
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .map_err(|_| ProviderError::Timeout)??;
+                    let Frame::Control(value) = frame else {
+                        continue;
+                    };
+                    let response_id = value.get("id").and_then(Value::as_str);
+                    if response_id == Some(id.as_str()) {
+                        break response_result_object(&value);
+                    }
+                    if value.get("kind").and_then(Value::as_str) == Some("response")
+                        && !response_id.is_some_and(|other| active.contains(other))
+                    {
+                        break Err(ProviderError::Protocol(
+                            "unexpected response during shutdown".into(),
+                        ));
+                    }
+                }
+            })
+            .and_then(validate_shutdown_result);
+        self.await_exit(result)
+    }
+
+    fn await_exit(mut self, result: Result<(), ProviderError>) -> Result<(), ProviderError> {
         // The provider may use an uncancellable blocking stdin reader. Closing the
         // host's last pipe handle after the shutdown response lets that reader see
         // EOF so the provider runtime can exit cleanly.
@@ -578,7 +659,7 @@ impl Client {
                 }
             }
         }
-        result.map(|_| ())
+        result
     }
 
     pub fn terminate(&mut self) {
@@ -728,10 +809,15 @@ fn kill_on_close_job_limits() -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
     limits
 }
 
-fn validate_hello(hello: &HelloResult, slug: &str) -> Result<Vec<AudioDelivery>, ProviderError> {
+/// The hello result's audio deliveries and synthesis slot maximum.
+fn validate_hello(
+    hello: &HelloResult,
+    slug: &str,
+    session: SessionKind,
+) -> Result<(Vec<AudioDelivery>, u64), ProviderError> {
     if hello.protocol != "utterpipe.tts"
-        || hello.version != 1
-        || hello.framing != "UTP1"
+        || hello.version != 2
+        || hello.framing != "UTP2"
         || hello.provider.slug != slug
         || hello.utterance_schema_profile != "utterpipe.utterance-options/1"
     {
@@ -769,6 +855,28 @@ fn validate_hello(hello: &HelloResult, slug: &str) -> Result<Vec<AudioDelivery>,
     {
         return Err(ProviderError::Protocol(
             "provider identity contains an invalid name, vendor, or SemVer product version".into(),
+        ));
+    }
+    // Agent Speak offers no extensions, so none may be accepted or required.
+    if !hello.extensions.is_empty() || !hello.required_extensions.is_empty() {
+        return Err(ProviderError::Protocol(
+            "provider accepted or required an extension Agent Speak did not offer".into(),
+        ));
+    }
+    let slot_maximum = |class: &str| {
+        hello
+            .max_slots
+            .get(class)
+            .and_then(Value::as_u64)
+            .filter(|maximum| *maximum >= 1)
+    };
+    let max_synthesis_slots = slot_maximum("synthesis");
+    if hello.max_slots.keys().any(|class| {
+        !matches!(class.as_str(), "synthesis" | "management") || slot_maximum(class).is_none()
+    }) || session == SessionKind::Runtime && max_synthesis_slots.is_none()
+    {
+        return Err(ProviderError::Protocol(
+            "provider advertised invalid slot maximums".into(),
         ));
     }
     validate_fixed_options_schema(&hello.provider_options_schema, false)?;
@@ -814,7 +922,7 @@ fn validate_hello(hello: &HelloResult, slug: &str) -> Result<Vec<AudioDelivery>,
             "provider advertised invalid catalog or import descriptors".into(),
         ));
     }
-    Ok(audio_deliveries)
+    Ok((audio_deliveries, max_synthesis_slots.unwrap_or(1)))
 }
 
 fn known_audio_deliveries(values: &[Value]) -> Result<Vec<AudioDelivery>, ProviderError> {
@@ -882,13 +990,6 @@ fn host_audio_deliveries() -> Vec<AudioDelivery> {
         format: format.into(),
     })
     .collect()
-}
-
-fn audio_frame_limit_for(mode: DeliveryMode) -> usize {
-    match mode {
-        DeliveryMode::Complete => MAX_AUDIO_BYTES as usize,
-        DeliveryMode::Incremental => MAX_INCREMENTAL_AUDIO_FRAME_BYTES,
-    }
 }
 
 fn registered_audio_delivery(delivery: &AudioDelivery) -> bool {
@@ -1041,6 +1142,17 @@ fn has_duplicates_by<T, K: PartialEq + ?Sized>(items: &[T], key: impl Fn(&T) -> 
         .any(|(index, item)| items[..index].iter().any(|prior| key(prior) == key(item)))
 }
 
+/// A response's result object, or its error.
+fn response_result_object(value: &Value) -> Result<Value, ProviderError> {
+    match (value.get("result"), value.get("error")) {
+        (Some(result), None) if result.is_object() => Ok(result.clone()),
+        (None, Some(error)) => Err(remote_error(error)),
+        _ => Err(ProviderError::Protocol(
+            "response must contain exactly one result object or error".into(),
+        )),
+    }
+}
+
 fn validate_shutdown_result(result: Value) -> Result<(), ProviderError> {
     if result.get("accepted").and_then(Value::as_bool) != Some(true) {
         return Err(ProviderError::Protocol(
@@ -1099,7 +1211,6 @@ pub(crate) fn write_request(
         &mut *writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        1,
         &payload,
     )
 }
@@ -1124,8 +1235,8 @@ pub(crate) fn wait_response(
                 }
             })??;
         match frame {
-            Frame::Audio(_) => {
-                return Err(ProviderError::Protocol("unexpected audio frame".into()));
+            Frame::Data { .. } => {
+                return Err(ProviderError::Protocol("unexpected data frame".into()));
             }
             Frame::Control(value) => match value.get("kind").and_then(Value::as_str) {
                 Some("event") => {
@@ -1251,14 +1362,66 @@ fn validate_progress_event(params: &Value, operation_id: &str) -> Result<(), Pro
     Ok(())
 }
 
-fn read_frame(
-    reader: &mut impl Read,
-    max_audio_frame_bytes: &RwLock<usize>,
-) -> Result<Option<Frame>, ProviderError> {
+/// The UTP1 hello response: a control frame (v1 §4).
+fn read_hello_frame(reader: &mut impl Read) -> Result<Option<Frame>, ProviderError> {
     let mut header = [0_u8; 12];
+    if !read_header(reader, &mut header)? {
+        return Ok(None);
+    }
+    if &header[..4] != HELLO_MAGIC || header[4] != CONTROL || header[5..8] != [0, 0, 0] {
+        return Err(ProviderError::Protocol("invalid hello frame header".into()));
+    }
+    let length = u32::from_be_bytes(header[8..12].try_into().unwrap()) as usize;
+    read_control(reader, length).map(Some)
+}
+
+/// One UTP2 frame, checked before its payload is read (SPEC-V2 §4.2).
+/// Provider streams are odd.
+fn read_frame(reader: &mut impl Read) -> Result<Option<Frame>, ProviderError> {
+    let mut header = [0_u8; 16];
+    if !read_header(reader, &mut header)? {
+        return Ok(None);
+    }
+    let kind = header[4];
+    let flags = header[5];
+    let stream = u32::from_be_bytes(header[8..12].try_into().unwrap());
+    let length = u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize;
+    let valid = &header[..4] == MAGIC
+        && header[6..8] == [0, 0]
+        && match kind {
+            CONTROL => stream == 0 && flags == 0,
+            DATA => {
+                stream % 2 == 1
+                    && flags & !(END | ABORT) == 0
+                    && flags != END | ABORT
+                    && length <= MAX_DATA_FRAME_BYTES
+                    && (flags != ABORT || length == 0)
+                    && (length != 0 || flags != 0)
+            }
+            _ => false,
+        };
+    if !valid {
+        return Err(ProviderError::Protocol("invalid frame header".into()));
+    }
+    if kind == CONTROL {
+        return read_control(reader, length).map(Some);
+    }
+    let mut bytes = vec![0_u8; length];
+    reader
+        .read_exact(&mut bytes)
+        .map_err(|error| ProviderError::Protocol(format!("truncated frame payload: {error}")))?;
+    Ok(Some(Frame::Data {
+        stream,
+        flags,
+        bytes,
+    }))
+}
+
+/// Fills `header`; `false` at a clean end of stream before it.
+fn read_header(reader: &mut impl Read, header: &mut [u8]) -> Result<bool, ProviderError> {
     let mut first = [0_u8; 1];
     match reader.read(&mut first) {
-        Ok(0) => return Ok(None),
+        Ok(0) => return Ok(false),
         Ok(1) => header[0] = first[0],
         Ok(_) => unreachable!(),
         Err(error) => return Err(error.into()),
@@ -1266,19 +1429,11 @@ fn read_frame(
     reader
         .read_exact(&mut header[1..])
         .map_err(|error| ProviderError::Protocol(format!("truncated frame header: {error}")))?;
-    if &header[..4] != MAGIC || header[5] != 0 || header[6] != 0 || header[7] != 0 {
-        return Err(ProviderError::Protocol("invalid frame header".into()));
-    }
-    let length = u32::from_be_bytes(header[8..12].try_into().unwrap()) as usize;
-    let max_audio_frame_bytes = *max_audio_frame_bytes
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let limit = match header[4] {
-        1 => MAX_CONTROL_BYTES,
-        2 => max_audio_frame_bytes.min(MAX_AUDIO_BYTES as usize),
-        _ => return Err(ProviderError::Protocol("unknown frame kind".into())),
-    };
-    if length == 0 || length > limit || header[4] == 1 && length < 2 {
+    Ok(true)
+}
+
+fn read_control(reader: &mut impl Read, length: usize) -> Result<Frame, ProviderError> {
+    if !(2..=MAX_CONTROL_BYTES).contains(&length) {
         return Err(ProviderError::Protocol(
             "frame payload length is outside protocol bounds".into(),
         ));
@@ -1287,16 +1442,13 @@ fn read_frame(
     reader
         .read_exact(&mut payload)
         .map_err(|error| ProviderError::Protocol(format!("truncated frame payload: {error}")))?;
-    if header[4] == 2 {
-        return Ok(Some(Frame::Audio(payload)));
-    }
     let value = strict_json(&payload)?;
     if !value.is_object() {
         return Err(ProviderError::Protocol(
             "control payload is not a JSON object".into(),
         ));
     }
-    Ok(Some(Frame::Control(value)))
+    Ok(Frame::Control(value))
 }
 
 fn strict_json(payload: &[u8]) -> Result<Value, ProviderError> {
@@ -1391,25 +1543,62 @@ fn strict_json(payload: &[u8]) -> Result<Value, ProviderError> {
     Ok(value)
 }
 
-fn write_frame(writer: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), ProviderError> {
-    let maximum = if kind == 1 {
-        MAX_CONTROL_BYTES
-    } else {
-        u32::MAX as usize
-    };
-    if payload.is_empty() || payload.len() > maximum {
+/// A UTP2 control frame; the host opens no streams of its own.
+fn write_frame(writer: &mut impl Write, payload: &[u8]) -> Result<(), ProviderError> {
+    if payload.len() < 2 || payload.len() > MAX_CONTROL_BYTES {
         return Err(ProviderError::Protocol(
             "outbound frame length is invalid".into(),
         ));
     }
-    let mut header = [0_u8; 12];
+    let mut header = [0_u8; 16];
     header[..4].copy_from_slice(MAGIC);
-    header[4] = kind;
-    header[8..12].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    header[4] = CONTROL;
+    header[12..16].copy_from_slice(&(payload.len() as u32).to_be_bytes());
     writer.write_all(&header)?;
     writer.write_all(payload)?;
     writer.flush()?;
     Ok(())
+}
+
+/// The UTP1 hello request (v1 §4).
+fn write_hello(
+    writer: &Arc<Mutex<ChildStdin>>,
+    id: &str,
+    params: Value,
+) -> Result<(), ProviderError> {
+    let payload = serde_json::to_vec(
+        &json!({"kind":"request", "id":id, "method":"protocol.hello", "params":params}),
+    )
+    .map_err(|error| ProviderError::Protocol(error.to_string()))?;
+    let mut header = [0_u8; 12];
+    header[..4].copy_from_slice(HELLO_MAGIC);
+    header[4] = CONTROL;
+    header[8..12].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    let mut writer = writer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    writer.write_all(&header)?;
+    writer.write_all(&payload)?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Returns `bytes` of credit on one of the provider's streams (SPEC-V2 §6).
+pub(crate) fn write_credit(
+    writer: &Arc<Mutex<ChildStdin>>,
+    stream: u32,
+    bytes: u64,
+) -> Result<(), ProviderError> {
+    let payload = serde_json::to_vec(&json!({
+        "kind":"event", "event":"stream.credit", "params":{"stream":stream, "bytes":bytes}
+    }))
+    .map_err(|error| ProviderError::Protocol(error.to_string()))?;
+    write_frame(
+        &mut *writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        &payload,
+    )
 }
 
 fn baseline_environment(
@@ -1529,18 +1718,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn audio_frame_limit_tracks_each_requested_delivery_mode() {
-        assert_eq!(
-            audio_frame_limit_for(DeliveryMode::Complete),
-            MAX_AUDIO_BYTES as usize
-        );
-        assert_eq!(
-            audio_frame_limit_for(DeliveryMode::Incremental),
-            MAX_INCREMENTAL_AUDIO_FRAME_BYTES
-        );
-    }
-
-    #[test]
     fn strict_json_rejects_duplicate_keys_at_every_depth() {
         assert!(strict_json(br#"{"kind":"event","kind":"response"}"#).is_err());
         assert!(strict_json(br#"{"outer":{"id":1,"id":2}}"#).is_err());
@@ -1606,7 +1783,7 @@ mod tests {
     #[test]
     fn hello_rejects_terminal_control_characters() {
         let mut hello: HelloResult = serde_json::from_value(json!({
-            "protocol":"utterpipe.tts", "version":1,"framing":"UTP1",
+            "protocol":"utterpipe.tts", "version":2,"framing":"UTP2","max_slots":{"synthesis":1},
             "provider":{"slug":"fake", "name":"Fake", "vendor":"Tests", "version":"0.1.0"},
             "capabilities":["synthesis"],
             "audio_deliveries":[{"mode":"complete","format":"audio/wav;codec=pcm_s16le"}],
@@ -1616,19 +1793,61 @@ mod tests {
             "catalogs":[],"import_kinds":[]
         })).unwrap();
         hello.provider.name = "Fake\u{1b}[31m".into();
-        assert!(validate_hello(&hello, "fake").is_err());
+        assert!(validate_hello(&hello, "fake", SessionKind::Runtime).is_err());
         hello.provider.name = "Fake".into();
         hello.audio_deliveries.push(json!({
             "mode":"complete",
             "format":"future\tformat"
         }));
-        assert!(validate_hello(&hello, "fake").is_err());
+        assert!(validate_hello(&hello, "fake", SessionKind::Runtime).is_err());
+    }
+
+    #[test]
+    fn hello_requires_major_two_slots_and_no_unoffered_extensions() {
+        let hello = |extra: Value| -> HelloResult {
+            let mut value = json!({
+                "protocol":"utterpipe.tts", "version":2,"framing":"UTP2",
+                "provider":{"slug":"fake", "name":"Fake", "vendor":"Tests", "version":"0.1.0"},
+                "capabilities":["synthesis"],
+                "audio_deliveries":[{"mode":"complete","format":"audio/wav;codec=pcm_s16le"}],
+                "utterance_schema_profile":"utterpipe.utterance-options/1",
+                "provider_options_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{}},
+                "management_options_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{}},
+                "catalogs":[],"import_kinds":[]
+            });
+            for (key, item) in extra.as_object().unwrap() {
+                value[key] = item.clone();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        let slots = json!({"max_slots":{"synthesis":4,"management":1}});
+        assert_eq!(
+            validate_hello(&hello(slots), "fake", SessionKind::Runtime)
+                .unwrap()
+                .1,
+            4
+        );
+        // Inspect and management sessions do not depend on synthesis slots.
+        assert!(validate_hello(&hello(json!({})), "fake", SessionKind::Inspect).is_ok());
+        for bad in [
+            json!({}),
+            json!({"max_slots":{"synthesis":0}}),
+            json!({"max_slots":{"synthesis":2,"other":1}}),
+            json!({"max_slots":{"synthesis":2},"required_extensions":["x-thing"]}),
+            json!({"max_slots":{"synthesis":2},"extensions":[{"name":"x-thing","version":1}]}),
+            json!({"max_slots":{"synthesis":2},"version":1,"framing":"UTP1"}),
+        ] {
+            assert!(
+                validate_hello(&hello(bad.clone()), "fake", SessionKind::Runtime).is_err(),
+                "accepted {bad}"
+            );
+        }
     }
 
     #[test]
     fn hello_accepts_compressed_incremental_delivery() {
         let hello: HelloResult = serde_json::from_value(json!({
-            "protocol":"utterpipe.tts", "version":1,"framing":"UTP1",
+            "protocol":"utterpipe.tts", "version":2,"framing":"UTP2","max_slots":{"synthesis":1},
             "provider":{"slug":"fake", "name":"Fake", "vendor":"Tests", "version":"0.1.0"},
             "capabilities":["synthesis"],
             "audio_deliveries":[
@@ -1640,13 +1859,13 @@ mod tests {
             "management_options_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{}},
             "catalogs":[],"import_kinds":[]
         })).unwrap();
-        validate_hello(&hello, "fake").unwrap();
+        validate_hello(&hello, "fake", SessionKind::Runtime).unwrap();
     }
 
     #[test]
     fn hello_ignores_well_formed_future_audio_pairs() {
         let hello: HelloResult = serde_json::from_value(json!({
-            "protocol":"utterpipe.tts", "version":1,"framing":"UTP1",
+            "protocol":"utterpipe.tts", "version":2,"framing":"UTP2","max_slots":{"synthesis":1},
             "provider":{"slug":"fake", "name":"Fake", "vendor":"Tests", "version":"0.1.0"},
             "capabilities":["synthesis","future.capability"],
             "audio_deliveries":[
@@ -1659,7 +1878,13 @@ mod tests {
             "management_options_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{}},
             "catalogs":[],"import_kinds":[]
         })).unwrap();
-        assert_eq!(validate_hello(&hello, "fake").unwrap().len(), 1);
+        assert_eq!(
+            validate_hello(&hello, "fake", SessionKind::Runtime)
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -1691,21 +1916,48 @@ mod tests {
         assert!(!job.handle.is_invalid());
     }
 
+    fn utp2(kind: u8, flags: u8, stream: u32, length: u32, payload: &[u8]) -> Vec<u8> {
+        let mut frame = b"UTP2".to_vec();
+        frame.extend_from_slice(&[kind, flags, 0, 0]);
+        frame.extend_from_slice(&stream.to_be_bytes());
+        frame.extend_from_slice(&length.to_be_bytes());
+        frame.extend_from_slice(payload);
+        frame
+    }
+
     #[test]
-    fn frame_reader_rejects_bounds_and_reserved_bits_before_payload() {
-        let bad_reserved = *b"UTP1\x01\x00\x00\x01\x00\x00\x00\x02{}";
-        let complete_limit = RwLock::new(MAX_AUDIO_BYTES as usize);
-        assert!(read_frame(&mut bad_reserved.as_slice(), &complete_limit).is_err());
-        let oversized = [b'U', b'T', b'P', b'1', 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
-        assert!(read_frame(&mut oversized.as_slice(), &complete_limit).is_err());
-        let incremental_oversized = [b'U', b'T', b'P', b'1', 2, 0, 0, 0, 0, 0x10, 0x00, 0x01];
-        assert!(
-            read_frame(
-                &mut incremental_oversized.as_slice(),
-                &RwLock::new(MAX_INCREMENTAL_AUDIO_FRAME_BYTES)
-            )
-            .is_err()
-        );
+    fn frame_reader_checks_utp2_headers_before_payload() {
+        let valid = utp2(DATA, END, 3, 2, b"ab");
+        assert!(matches!(
+            read_frame(&mut valid.as_slice()).unwrap(),
+            Some(Frame::Data { stream: 3, flags: END, bytes }) if bytes == b"ab"
+        ));
+        let empty_end = utp2(DATA, END, 1, 0, b"");
+        assert!(read_frame(&mut empty_end.as_slice()).is_ok());
+        for (name, frame) in [
+            ("UTP1 after hello", {
+                let mut frame = utp2(CONTROL, 0, 0, 2, b"{}");
+                frame[3] = b'1';
+                frame
+            }),
+            ("reserved bytes", {
+                let mut frame = utp2(CONTROL, 0, 0, 2, b"{}");
+                frame[7] = 1;
+                frame
+            }),
+            ("control on a stream", utp2(CONTROL, 0, 1, 2, b"{}")),
+            ("oversized control", utp2(CONTROL, 0, 0, u32::MAX, b"")),
+            ("host-parity stream", utp2(DATA, 0, 2, 1, b"x")),
+            ("oversized data", utp2(DATA, 0, 1, 0x10_0001, b"")),
+            ("ABORT with payload", utp2(DATA, ABORT, 1, 1, b"x")),
+            ("END and ABORT", utp2(DATA, END | ABORT, 1, 0, b"")),
+            ("empty without a flag", utp2(DATA, 0, 1, 0, b"")),
+        ] {
+            assert!(
+                read_frame(&mut frame.as_slice()).is_err(),
+                "accepted {name}"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -1776,18 +2028,21 @@ time.sleep(60)
         let source = format!(
             r#"#!{interpreter}
 import json, struct, sys
-def read_frame():
-    header = sys.stdin.buffer.read(12)
+def read_frame(hello=False):
+    header = sys.stdin.buffer.read(12 if hello else 16)
     if not header: return None
-    size = struct.unpack('>I', header[8:12])[0]
+    size = struct.unpack('>I', header[-4:])[0]
     return json.loads(sys.stdin.buffer.read(size))
-def write(value):
+def write(value, hello=False):
     payload = json.dumps(value, separators=(',', ':')).encode()
-    sys.stdout.buffer.write(b'UTP1' + bytes([1,0,0,0]) + struct.pack('>I', len(payload)) + payload)
+    if hello:
+        sys.stdout.buffer.write(b'UTP1' + bytes([1,0,0,0]) + struct.pack('>I', len(payload)) + payload)
+    else:
+        sys.stdout.buffer.write(b'UTP2' + bytes([1,0,0,0]) + struct.pack('>II', 0, len(payload)) + payload)
     sys.stdout.buffer.flush()
-hello = read_frame()
+hello = read_frame(True)
 schema = {{'$schema':'https://json-schema.org/draft/2020-12/schema','type':'object','additionalProperties':False,'properties':{{}}}}
-write({{'kind':'response','id':hello['id'],'result':{{'protocol':'utterpipe.tts','version':1,'framing':'UTP1','provider':{{'slug':'nonzero','name':'Nonzero','vendor':'Tests','version':'0.1.0'}},'capabilities':['synthesis'],'audio_deliveries':[{{'mode':'complete','format':'audio/wav;codec=pcm_s16le'}}],'utterance_schema_profile':'utterpipe.utterance-options/1','provider_options_schema':schema,'management_options_schema':schema,'catalogs':[],'import_kinds':[]}}}})
+write({{'kind':'response','id':hello['id'],'result':{{'protocol':'utterpipe.tts','version':2,'framing':'UTP2','max_slots':{{'synthesis':1}},'provider':{{'slug':'nonzero','name':'Nonzero','vendor':'Tests','version':'0.1.0'}},'capabilities':['synthesis'],'audio_deliveries':[{{'mode':'complete','format':'audio/wav;codec=pcm_s16le'}}],'utterance_schema_profile':'utterpipe.utterance-options/1','provider_options_schema':schema,'management_options_schema':schema,'catalogs':[],'import_kinds':[]}}}}, True)
 shutdown = read_frame()
 write({{'kind':'response','id':shutdown['id'],'result':{{'accepted':True}}}})
 assert read_frame() is None
@@ -1821,15 +2076,19 @@ sys.exit(7)
         let source = format!(
             r#"#!{interpreter}
 import json, struct, sys
+started = False
 def read_frame():
-    header = sys.stdin.buffer.read(12)
+    header = sys.stdin.buffer.read(16 if started else 12)
     if not header: return None
-    assert len(header) == 12 and header[:4] == b'UTP1' and header[4] == 1
-    size = struct.unpack('>I', header[8:12])[0]
+    assert header[:4] == (b'UTP2' if started else b'UTP1') and header[4] == 1
+    size = struct.unpack('>I', header[-4:])[0]
     return json.loads(sys.stdin.buffer.read(size))
 def write(value):
     payload = json.dumps(value, separators=(',', ':')).encode()
-    sys.stdout.buffer.write(b'UTP1' + bytes([1,0,0,0]) + struct.pack('>I', len(payload)) + payload)
+    if started:
+        sys.stdout.buffer.write(b'UTP2' + bytes([1,0,0,0]) + struct.pack('>II', 0, len(payload)) + payload)
+    else:
+        sys.stdout.buffer.write(b'UTP1' + bytes([1,0,0,0]) + struct.pack('>I', len(payload)) + payload)
     sys.stdout.buffer.flush()
 while True:
     request = read_frame()
@@ -1837,7 +2096,10 @@ while True:
     method = request['method']
     if method == 'protocol.hello':
         schema = {{'$schema':'https://json-schema.org/draft/2020-12/schema','type':'object','additionalProperties':False,'properties':{{}}}}
-        result = {{'protocol':'utterpipe.tts','version':1,'framing':'UTP1','provider':{{'slug':'fake','name':'Fake','vendor':'Tests','version':'0.1.0'}},'capabilities':['synthesis'],'audio_deliveries':[{{'mode':'complete','format':'audio/wav;codec=pcm_s16le'}}],'utterance_schema_profile':'utterpipe.utterance-options/1','provider_options_schema':schema,'management_options_schema':schema,'catalogs':[],'import_kinds':[]}}
+        result = {{'protocol':'utterpipe.tts','version':2,'framing':'UTP2','max_slots':{{'synthesis':1,'management':1}},'provider':{{'slug':'fake','name':'Fake','vendor':'Tests','version':'0.1.0'}},'capabilities':['synthesis'],'audio_deliveries':[{{'mode':'complete','format':'audio/wav;codec=pcm_s16le'}}],'utterance_schema_profile':'utterpipe.utterance-options/1','provider_options_schema':schema,'management_options_schema':schema,'catalogs':[],'import_kinds':[]}}
+        write({{'kind':'response','id':request['id'],'result':result}})
+        started = True
+        continue
     elif method == 'session.initialize': result = {{'ready':True}}
     elif method == 'provider.validate': result = {{'status':'ready','issues':[]}}
     elif method == 'session.shutdown':

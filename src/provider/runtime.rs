@@ -1,3 +1,12 @@
+//! The UtterPipe runtime worker: one provider process, speaking protocol
+//! major 2 (UtterPipe SPEC-V2).
+//!
+//! Speech waits in one first-come, first-served queue and starts while the
+//! provider has a free synthesis slot. Each synthesis gets its own audio
+//! stream; its credit returns as its audio moves into playback, so a long
+//! utterance never holds up another. Several speeches for one device play
+//! as the playback layer mixes them (`playback.maximum_mix_streams`).
+
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -19,10 +28,11 @@ use crate::{
 };
 
 use super::{
-    CANCELLATION_GRACE_MS, MAX_AUDIO_BYTES, ProviderError, SessionKind,
+    AudioDelivery, CANCELLATION_GRACE_MS, DeliveryMode, MAX_AUDIO_BYTES, ProviderError,
+    SessionKind,
     client::{
-        Client, Frame, ensure_provider_directories, provider_directories, remote_error,
-        write_request,
+        ABORT, Client, END, Frame, INITIAL_STREAM_WINDOW_BYTES, ensure_provider_directories,
+        provider_directories, remote_error, write_credit, write_request,
     },
     decoder::{DecodedMessage, EncodedDecoder, EncodedFormat},
     discover_provider,
@@ -31,20 +41,16 @@ use super::{
 const PREBUFFER_MS: u64 = 200;
 const MAX_QUEUED_MS: u64 = 2_000;
 const QUEUED_SEGMENT_MS: u64 = 100;
-
-enum EncodedEvent {
-    Provider(Frame),
-    Decoder(DecodedMessage),
-}
-
-#[derive(Default)]
-struct EncodedPlaybackState {
-    sample_rate_hz: Option<u32>,
-    channels: Option<u16>,
-    pending: Vec<Vec<u8>>,
-    pending_frames: u64,
-    started: bool,
-}
+/// How often queued audio moves into playback and credit returns.
+const PUMP_INTERVAL: Duration = Duration::from_millis(10);
+/// Credit returns in batches of at least this much, unless the provider ran out.
+const CREDIT_BATCH_BYTES: u64 = 64 * 1024;
+/// The largest single `stream.credit` grant (SPEC-V2 §6).
+const MAX_CREDIT_GRANT_BYTES: u64 = 16 * 1024 * 1024;
+/// Decoded chunks held before the decoder is left to wait.
+const MAX_DECODED_PENDING: usize = 64;
+const WAV_FORMAT: &str = "audio/wav;codec=pcm_s16le";
+const PCM_FORMAT: &str = "audio/pcm;codec=pcm_s16le";
 
 enum WorkerCommand {
     Speak {
@@ -228,6 +234,170 @@ impl Drop for UtterPipeTts {
     }
 }
 
+/// One speech request: queued until a synthesis slot is free.
+struct Speech {
+    text: String,
+    utterance_options: Map<String, Value>,
+    gain: f32,
+    target: OutputTarget,
+    completion: CompletionNotifier,
+}
+
+/// Raw PCM on its way into playback: started after a short prebuffer, then
+/// appended while the playback queue has room.
+#[derive(Default)]
+struct PcmFeed {
+    format: Option<(u32, u16)>,
+    /// Bytes past the last whole sample frame (data frames split anywhere).
+    partial: Vec<u8>,
+    pending: VecDeque<Vec<u8>>,
+    pending_bytes: u64,
+    total_bytes: u64,
+    started: bool,
+    /// No more PCM will arrive.
+    finished: bool,
+}
+
+impl PcmFeed {
+    fn with_format(sample_rate_hz: u32, channels: u16) -> Self {
+        Self {
+            format: Some((sample_rate_hz, channels)),
+            ..Self::default()
+        }
+    }
+
+    /// Adds PCM; misaligned leftovers wait for the next piece.
+    fn push(&mut self, bytes: &[u8], maximum_audio_seconds: u64) -> Result<(), ProviderError> {
+        let (sample_rate_hz, channels) = self.format.expect("format is known before PCM");
+        let alignment = usize::from(channels) * 2;
+        self.partial.extend_from_slice(bytes);
+        let whole = self.partial.len() / alignment * alignment;
+        if whole == 0 {
+            return Ok(());
+        }
+        let rest = self.partial.split_off(whole);
+        let chunk = std::mem::replace(&mut self.partial, rest);
+        self.total_bytes += chunk.len() as u64;
+        let bytes_per_second = u64::from(sample_rate_hz) * u64::from(channels) * 2;
+        if maximum_audio_seconds != 0 && self.total_bytes > bytes_per_second * maximum_audio_seconds
+        {
+            return Err(ProviderError::Protocol(
+                "audio exceeds the configured duration limit".into(),
+            ));
+        }
+        self.pending_bytes += chunk.len() as u64;
+        self.pending.push_back(chunk);
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<(), ProviderError> {
+        if !self.partial.is_empty() {
+            return Err(ProviderError::Protocol(
+                "PCM audio ends inside a sample frame".into(),
+            ));
+        }
+        if self.total_bytes == 0 {
+            return Err(ProviderError::Protocol(
+                "synthesis produced no audio".into(),
+            ));
+        }
+        self.finished = true;
+        Ok(())
+    }
+
+    fn prebuffered(&self) -> bool {
+        let Some((sample_rate_hz, channels)) = self.format else {
+            return false;
+        };
+        let prebuffer = u64::from(sample_rate_hz) * u64::from(channels) * 2 * PREBUFFER_MS / 1000;
+        self.pending_bytes >= prebuffer || self.finished && self.pending_bytes > 0
+    }
+}
+
+/// Where a synthesis's stream goes.
+enum Sink {
+    /// Complete delivery: the whole payload, played once the request ends.
+    Complete {
+        content: Value,
+        bytes: Vec<u8>,
+        byte_length: u64,
+    },
+    /// Incremental raw PCM.
+    Pcm(PcmFeed),
+    /// Incremental Opus or MP3, decoded as it arrives.
+    Encoded {
+        decoder: EncodedDecoder,
+        /// Received bytes the decoder has not taken yet.
+        input: VecDeque<Vec<u8>>,
+        /// The provider has ended the stream; close the decoder's input once
+        /// `input` drains.
+        input_ended: bool,
+        feed: PcmFeed,
+    },
+    /// Decoded complete audio, played like incremental PCM.
+    Decoded(PcmFeed),
+}
+
+impl Sink {
+    fn feed(&mut self) -> Option<&mut PcmFeed> {
+        match self {
+            Self::Pcm(feed) | Self::Decoded(feed) | Self::Encoded { feed, .. } => Some(feed),
+            Self::Complete { .. } => None,
+        }
+    }
+}
+
+/// One accepted `synthesis.start`, from the request until its audio is
+/// handed to playback.
+struct Synthesis {
+    request_id: String,
+    playback_id: Uuid,
+    /// Until playback starts, which takes it.
+    completion: Option<CompletionNotifier>,
+    gain: f32,
+    target: OutputTarget,
+    delivery: AudioDelivery,
+    stream: Option<u32>,
+    sink: Option<Sink>,
+    received: u64,
+    /// Credit the provider still has on this stream.
+    credit_left: u64,
+    /// Consumed bytes whose credit is not yet returned.
+    credit_owed: u64,
+    /// Received bytes consumed so far (their credit owed or returned).
+    consumed: u64,
+    /// `END` arrived.
+    ended: bool,
+    /// The provider's terminal response arrived: its slot is free.
+    terminal: bool,
+    /// Stopped by the host: its audio is dropped and its credit returned.
+    stopped: bool,
+    /// Progress is overdue after this, unless the provider waits for credit.
+    deadline: Instant,
+    timeout: Duration,
+}
+
+impl Synthesis {
+    fn holds_slot(&self) -> bool {
+        !self.terminal
+    }
+
+    /// `bytes` of received audio left this worker's buffers.
+    fn consume(&mut self, bytes: u64) {
+        self.credit_owed += bytes;
+        self.consumed += bytes;
+    }
+}
+
+/// A `synthesis.cancel` awaiting its response, and what it must agree with.
+struct Cancellation {
+    request_id: String,
+    accepted: Option<bool>,
+    /// The original request's terminal: `Some(true)` when it was `cancelled`.
+    terminal: Option<bool>,
+    deadline: Instant,
+}
+
 struct Worker {
     slug: String,
     executable: PathBuf,
@@ -235,16 +405,15 @@ struct Worker {
     cache: PathBuf,
     tts: TtsConfig,
     commands: Receiver<WorkerCommand>,
-    /// Speech that arrived while another utterance was being synthesized:
-    /// it runs next, in order (one synthesis at a time, but several devices
-    /// may each start speech at once).
-    deferred: VecDeque<WorkerCommand>,
+    /// Speech waiting for a synthesis slot, first come, first served.
+    queue: VecDeque<Speech>,
+    active: Vec<Synthesis>,
+    cancellations: Vec<(String, Cancellation)>,
+    /// The provider's newest stream; streams count upward (SPEC-V2 §5.1).
+    last_stream: u32,
     client: Option<Client>,
     audio: RodioAudio,
     restart_used: bool,
-    active_request_id: Option<String>,
-    active_playback_id: Option<Uuid>,
-    shutdown_requested: Option<Sender<Result<(), PlaybackError>>>,
     maximum_audio_seconds: u64,
     expected_initialization: Option<super::client::RuntimeInitialization>,
 }
@@ -254,6 +423,18 @@ struct WorkerLocation {
     executable: PathBuf,
     data: PathBuf,
     cache: PathBuf,
+}
+
+enum Flow {
+    Continue,
+    Exit,
+}
+
+/// What woke the worker.
+enum Wake {
+    Command(Option<WorkerCommand>),
+    Frame(Result<Frame, ProviderError>),
+    Tick,
 }
 
 impl Worker {
@@ -271,13 +452,13 @@ impl Worker {
             cache: location.cache,
             tts,
             commands,
-            deferred: VecDeque::new(),
+            queue: VecDeque::new(),
+            active: Vec::new(),
+            cancellations: Vec::new(),
+            last_stream: 0,
             client: None,
             audio,
             restart_used: false,
-            active_request_id: None,
-            active_playback_id: None,
-            shutdown_requested: None,
             maximum_audio_seconds,
             expected_initialization: None,
         }
@@ -305,101 +486,794 @@ impl Worker {
             .is_some_and(|expected| expected != &initialization)
         {
             return Err(ProviderError::Protocol(
-                "restarted provider changed its audio deliveries or utterance schema".into(),
+                "restarted provider changed its audio deliveries, slots, or utterance schema"
+                    .into(),
             ));
         }
         self.expected_initialization = Some(initialization.clone());
         self.client = Some(client);
+        self.last_stream = 0;
         Ok(initialization)
     }
 
     fn run(&mut self) {
+        let ticker = crossbeam_channel::tick(PUMP_INTERVAL);
         loop {
-            let command = match self.deferred.pop_front() {
-                Some(command) => command,
-                None => match self.commands.recv() {
-                    Ok(command) => command,
-                    Err(_) => break,
-                },
+            self.dispatch();
+            let frames = self
+                .client
+                .as_ref()
+                .map_or_else(crossbeam_channel::never, |client| client.frames.clone());
+            let tick = if self.active.is_empty() && self.cancellations.is_empty() {
+                crossbeam_channel::never()
+            } else {
+                ticker.clone()
             };
-            match command {
-                WorkerCommand::Speak {
-                    text,
-                    utterance_options,
-                    gain,
-                    target,
-                    completion,
-                } => {
-                    if let Err(error) = self.ensure_client_for_speech() {
-                        completion.fail(error);
-                        continue;
-                    }
-                    if let Err(error) =
-                        self.synthesize(text, utterance_options, gain, target, completion)
-                    {
-                        tracing::warn!(provider = %self.slug, %error, "UtterPipe synthesis failed");
-                    }
-                    if let Some(response) = self.shutdown_requested.take() {
-                        self.fail_deferred();
-                        let audio_result = self.audio.shutdown();
-                        let provider_result = self
-                            .client
-                            .take()
-                            .map(Client::shutdown)
-                            .transpose()
-                            .map_err(playback_error);
-                        let _ = response.send(audio_result.and(provider_result.map(|_| ())));
-                        break;
-                    }
-                }
-                WorkerCommand::Stop {
-                    playback_id,
-                    response,
-                } => {
-                    if self.stop_deferred(playback_id) {
-                        let _ = response.send(Ok(()));
-                    } else {
-                        let _ = response.send(self.audio.stop(playback_id));
-                    }
-                }
-                WorkerCommand::Finished(playback_id) => self.audio.finished(playback_id),
-                WorkerCommand::Shutdown(response) => {
-                    self.fail_deferred();
-                    let audio_result = self.audio.shutdown();
-                    let provider_result = self
-                        .client
-                        .take()
-                        .map(Client::shutdown)
-                        .transpose()
-                        .map_err(playback_error);
-                    let _ = response.send(audio_result.and(provider_result.map(|_| ())));
-                    break;
-                }
+            let event = select! {
+                recv(self.commands) -> command => Wake::Command(command.ok()),
+                recv(frames) -> frame => Wake::Frame(frame.map_err(|_| {
+                    ProviderError::Process("provider frame reader stopped".into())
+                }).and_then(|frame| frame)),
+                recv(tick) -> _ => Wake::Tick,
+            };
+            let outcome = match event {
+                Wake::Command(None) => break,
+                Wake::Command(Some(command)) => match self.command(command) {
+                    Flow::Exit => break,
+                    Flow::Continue => Ok(()),
+                },
+                Wake::Frame(frame) => frame.and_then(|frame| self.frame(frame)),
+                Wake::Tick => self.pump(),
+            };
+            if let Err(error) = outcome {
+                self.provider_failed(&error);
             }
         }
     }
 
-    /// Speech still waiting when the worker shuts down never plays.
-    fn fail_deferred(&mut self) {
-        for command in self.deferred.drain(..) {
-            if let WorkerCommand::Speak { completion, .. } = command {
-                completion.fail("Agent Speak is shutting down");
+    fn command(&mut self, command: WorkerCommand) -> Flow {
+        match command {
+            WorkerCommand::Speak {
+                text,
+                utterance_options,
+                gain,
+                target,
+                completion,
+            } => self.queue.push_back(Speech {
+                text,
+                utterance_options,
+                gain,
+                target,
+                completion,
+            }),
+            WorkerCommand::Stop {
+                playback_id,
+                response,
+            } => {
+                let result = self.stop(playback_id);
+                let _ = response.send(result);
+            }
+            WorkerCommand::Finished(playback_id) => self.audio.finished(playback_id),
+            WorkerCommand::Shutdown(response) => {
+                let _ = response.send(self.shutdown());
+                return Flow::Exit;
+            }
+        }
+        Flow::Continue
+    }
+
+    /// Starts queued speech while synthesis slots are free.
+    fn dispatch(&mut self) {
+        while !self.queue.is_empty() {
+            if self.client.is_none()
+                && let Err(error) = self.ensure_client_for_speech()
+            {
+                for speech in self.queue.drain(..) {
+                    speech.completion.fail(error.clone());
+                }
+                return;
+            }
+            let slots = self
+                .client
+                .as_ref()
+                .and_then(|client| client.runtime_initialization.as_ref())
+                .map_or(1, |initialization| initialization.synthesis_slots);
+            if self.active.iter().filter(|item| item.holds_slot()).count() >= slots {
+                return;
+            }
+            let speech = self.queue.pop_front().expect("queue is not empty");
+            if let Err(error) = self.start(speech) {
+                self.provider_failed(&error);
             }
         }
     }
 
-    /// Stop speech that's waiting its turn: it leaves the queue, and the
-    /// stop's answer is its end (as for stopping audio that's playing).
-    fn stop_deferred(&mut self, playback_id: Uuid) -> bool {
-        let Some(index) = self.deferred.iter().position(|command| {
-            matches!(command, WorkerCommand::Speak { completion, .. } if completion.playback_id() == playback_id)
-        }) else {
-            return false;
+    fn start(&mut self, speech: Speech) -> Result<(), ProviderError> {
+        let client = self.client.as_mut().expect("client checked");
+        let initialization = client.runtime_initialization.as_ref().ok_or_else(|| {
+            ProviderError::Protocol("runtime has no initialized delivery set".into())
+        })?;
+        let delivery = initialization
+            .audio_deliveries
+            .first()
+            .cloned()
+            .ok_or_else(|| ProviderError::Protocol("runtime has no usable delivery".into()))?;
+        let effective_options = merge_utterance_options(
+            &initialization.configured_utterance_options,
+            speech.utterance_options,
+        );
+        if let Err(error) = super::schema::validate_request(
+            &effective_options,
+            Some(&initialization.utterance_options_schema),
+        ) {
+            speech.completion.fail(error);
+            return Ok(());
+        }
+        let timeout = Duration::from_secs((15 + speech.text.chars().count() as u64 / 10).min(120));
+        let request_id = client.next_request_id();
+        write_request(
+            client.writer()?,
+            &request_id,
+            "synthesis.start",
+            json!({
+                "text": speech.text,
+                "audio_delivery": delivery,
+                "utterance_options": effective_options,
+            }),
+        )?;
+        self.active.push(Synthesis {
+            request_id,
+            playback_id: speech.completion.playback_id(),
+            completion: Some(speech.completion),
+            gain: speech.gain,
+            target: speech.target,
+            delivery,
+            stream: None,
+            sink: None,
+            received: 0,
+            credit_left: INITIAL_STREAM_WINDOW_BYTES,
+            credit_owed: 0,
+            consumed: 0,
+            ended: false,
+            terminal: false,
+            stopped: false,
+            deadline: Instant::now() + timeout,
+            timeout,
+        });
+        Ok(())
+    }
+
+    /// Stop one speech: queued, being synthesized, or already playing.
+    fn stop(&mut self, playback_id: Uuid) -> Result<(), PlaybackError> {
+        if let Some(index) = self
+            .queue
+            .iter()
+            .position(|speech| speech.completion.playback_id() == playback_id)
+        {
+            // The stop's answer is its end, as for stopped playback.
+            let speech = self.queue.remove(index).expect("index is in range");
+            speech.completion.discard();
+            return Ok(());
+        }
+        let Some(index) = self
+            .active
+            .iter()
+            .position(|item| item.playback_id == playback_id && !item.stopped)
+        else {
+            return self.audio.stop(playback_id);
         };
-        if let Some(WorkerCommand::Speak { completion, .. }) = self.deferred.remove(index) {
+        let _ = self.audio.stop(playback_id);
+        if let Some(completion) = self.active[index].completion.take() {
             completion.discard();
         }
-        true
+        self.abandon(index, None)
+            .map_err(|error| PlaybackError::Backend(playback_error_string(&error)))
+    }
+
+    /// Drops a synthesis's audio; while the provider still works on it,
+    /// asks it to cancel. `failure` ends a completion still held.
+    fn abandon(&mut self, index: usize, failure: Option<String>) -> Result<(), ProviderError> {
+        let item = &mut self.active[index];
+        if let (Some(completion), Some(message)) = (item.completion.take(), failure) {
+            completion.fail(message);
+        }
+        let _ = self.audio.stop(item.playback_id);
+        item.stopped = true;
+        item.sink = None;
+        // Credit for everything buffered, so the provider can finish.
+        let buffered = item.received - item.consumed;
+        item.consume(buffered);
+        if item.terminal {
+            self.active.remove(index);
+            return Ok(());
+        }
+        let request_id = item.request_id.clone();
+        let client = self
+            .client
+            .as_mut()
+            .expect("an active synthesis has a client");
+        if !client.info.capabilities.cancellation {
+            // It runs to its end; its audio is dropped as it arrives.
+            return Ok(());
+        }
+        let cancel_id = client.next_request_id();
+        write_request(
+            client.writer()?,
+            &cancel_id,
+            "synthesis.cancel",
+            json!({"request_id": request_id}),
+        )?;
+        self.cancellations.push((
+            cancel_id,
+            Cancellation {
+                request_id,
+                accepted: None,
+                terminal: None,
+                deadline: Instant::now() + Duration::from_millis(CANCELLATION_GRACE_MS),
+            },
+        ));
+        Ok(())
+    }
+
+    fn frame(&mut self, frame: Frame) -> Result<(), ProviderError> {
+        match frame {
+            Frame::Data {
+                stream,
+                flags,
+                bytes,
+            } => self.data(stream, flags, bytes),
+            Frame::Control(value) => match value.get("kind").and_then(Value::as_str) {
+                Some("event") => self.event(&value),
+                Some("response") => self.response(&value),
+                _ => Err(ProviderError::Protocol("invalid control envelope".into())),
+            },
+        }
+    }
+
+    fn event(&mut self, value: &Value) -> Result<(), ProviderError> {
+        let name = event_name(value)?;
+        if name != "stream.open" {
+            // Advisory events are ignored (v1 §6).
+            return Ok(());
+        }
+        let params = &value["params"];
+        let stream = params["stream"]
+            .as_u64()
+            .and_then(|stream| u32::try_from(stream).ok())
+            .filter(|stream| stream % 2 == 1 && *stream > self.last_stream)
+            .ok_or_else(|| ProviderError::Protocol("stream.open number is invalid".into()))?;
+        self.last_stream = stream;
+        let request_id = params["request_id"].as_str().unwrap_or_default();
+        let maximum_audio_seconds = self.maximum_audio_seconds;
+        let item = self
+            .active
+            .iter_mut()
+            .find(|item| item.request_id == request_id && !item.terminal)
+            .ok_or_else(|| {
+                ProviderError::Protocol("stream.open names no active synthesis".into())
+            })?;
+        if item.stream.replace(stream).is_some() {
+            return Err(ProviderError::Protocol(
+                "a synthesis opened a second stream".into(),
+            ));
+        }
+        let content = &params["content"];
+        let sink = open_sink(content, &item.delivery, maximum_audio_seconds)?;
+        if !item.stopped {
+            item.sink = Some(sink);
+        }
+        Ok(())
+    }
+
+    fn data(&mut self, stream: u32, flags: u8, bytes: Vec<u8>) -> Result<(), ProviderError> {
+        let maximum_audio_seconds = self.maximum_audio_seconds;
+        let accepted_cancel = |request_id: &str| {
+            self.cancellations
+                .iter()
+                .any(|(_, cancel)| cancel.request_id == request_id && cancel.accepted == Some(true))
+        };
+        let index = self
+            .active
+            .iter()
+            .position(|item| item.stream == Some(stream) && !item.ended)
+            .ok_or_else(|| ProviderError::Protocol("data on a stream that is not open".into()))?;
+        if !bytes.is_empty() && accepted_cancel(&self.active[index].request_id) {
+            return Err(ProviderError::Protocol(
+                "provider sent audio after accepting cancellation".into(),
+            ));
+        }
+        let item = &mut self.active[index];
+        let length = bytes.len() as u64;
+        if length > item.credit_left {
+            return Err(ProviderError::Protocol(
+                "provider sent more audio than its credit".into(),
+            ));
+        }
+        item.credit_left -= length;
+        item.received += length;
+        if item.received > MAX_AUDIO_BYTES {
+            return Err(ProviderError::Protocol(
+                "audio exceeds negotiated bound".into(),
+            ));
+        }
+        item.deadline = Instant::now() + item.timeout;
+        if flags & (END | ABORT) != 0 {
+            item.ended = true;
+        }
+        if item.stopped {
+            item.consume(length);
+            return Ok(());
+        }
+        if flags & ABORT != 0 {
+            // The error response follows; nothing of this stream plays.
+            item.sink = None;
+            return Ok(());
+        }
+        match item.sink.as_mut() {
+            Some(Sink::Complete {
+                bytes: payload,
+                byte_length,
+                ..
+            }) => {
+                if payload.len() as u64 + length > *byte_length {
+                    return Err(ProviderError::Protocol(
+                        "complete audio exceeds its announced length".into(),
+                    ));
+                }
+                payload.extend_from_slice(&bytes);
+                // Complete audio is needed whole: its credit returns at once.
+                item.consume(length);
+            }
+            Some(Sink::Pcm(feed)) => feed.push(&bytes, maximum_audio_seconds)?,
+            Some(Sink::Encoded {
+                input, input_ended, ..
+            }) => {
+                if !bytes.is_empty() {
+                    input.push_back(bytes);
+                }
+                *input_ended |= flags & END != 0;
+            }
+            Some(Sink::Decoded(_)) | None => {
+                return Err(ProviderError::Protocol(
+                    "data arrived for a stream without a sink".into(),
+                ));
+            }
+        }
+        self.flush_credit(index)
+    }
+
+    fn response(&mut self, value: &Value) -> Result<(), ProviderError> {
+        let id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+        if let Some(position) = self
+            .cancellations
+            .iter()
+            .position(|(cancel_id, _)| cancel_id == id)
+        {
+            return self.cancel_response(position, value);
+        }
+        let index = self
+            .active
+            .iter()
+            .position(|item| item.request_id == id && !item.terminal)
+            .ok_or_else(|| ProviderError::Protocol("response names no active request".into()))?;
+        self.active[index].terminal = true;
+        let outcome = response_result(value);
+        let cancelled =
+            matches!(&outcome, Err(ProviderError::Remote { code, .. }) if code == "cancelled");
+        if let Some((_, cancel)) = self
+            .cancellations
+            .iter_mut()
+            .find(|(_, cancel)| cancel.request_id == id)
+        {
+            match cancel.accepted {
+                Some(true) if cancelled => {
+                    self.cancellations
+                        .retain(|(_, cancel)| cancel.request_id != id);
+                }
+                Some(true) => {
+                    return Err(ProviderError::Protocol(
+                        "accepted cancellation did not end with a cancelled error".into(),
+                    ));
+                }
+                _ => cancel.terminal = Some(cancelled),
+            }
+        }
+        if self.active[index].stopped {
+            self.active.remove(index);
+            return Ok(());
+        }
+        let result = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                let message = playback_error_string(&error);
+                if let Some(completion) = self.active[index].completion.take() {
+                    completion.fail(message);
+                }
+                let item = self.active.remove(index);
+                let _ = self.audio.stop(item.playback_id);
+                return if matches!(error, ProviderError::Remote { .. }) {
+                    Ok(())
+                } else {
+                    Err(error)
+                };
+            }
+        };
+        let stream = result
+            .get("audio")
+            .and_then(|audio| audio.get("stream"))
+            .and_then(Value::as_u64);
+        let item = &mut self.active[index];
+        if item.stream.map(u64::from) != stream || !item.ended {
+            return Err(ProviderError::Protocol(
+                "synthesis result does not name its ended audio stream".into(),
+            ));
+        }
+        let finished = match item.sink.as_mut() {
+            Some(Sink::Complete {
+                content,
+                bytes,
+                byte_length,
+            }) => {
+                if bytes.len() as u64 != *byte_length {
+                    return Err(ProviderError::Protocol(
+                        "complete audio length does not match its stream".into(),
+                    ));
+                }
+                Some((content.clone(), std::mem::take(bytes)))
+            }
+            Some(Sink::Pcm(feed)) => {
+                feed.finish()?;
+                None
+            }
+            Some(Sink::Encoded { input_ended, .. }) => {
+                *input_ended = true;
+                None
+            }
+            Some(Sink::Decoded(_)) | None => {
+                return Err(ProviderError::Protocol(
+                    "synthesis ended without audio".into(),
+                ));
+            }
+        };
+        if let Some((content, bytes)) = finished
+            && self.play_complete(index, &content, bytes)?
+        {
+            return Ok(());
+        }
+        self.pump_one(index).map(|_| ())
+    }
+
+    /// Complete audio: WAV plays directly (`true`: the synthesis is done);
+    /// encoded audio is decoded, then fed like incremental PCM.
+    fn play_complete(
+        &mut self,
+        index: usize,
+        content: &Value,
+        bytes: Vec<u8>,
+    ) -> Result<bool, ProviderError> {
+        let format = content["format"].as_str().unwrap_or_default();
+        let item = &mut self.active[index];
+        if format == WAV_FORMAT {
+            validate_pcm_wav(&bytes, content)?;
+            let prepared = PreparedAudio::from_memory(bytes).map_err(|error| {
+                ProviderError::Protocol(format!("provider returned invalid PCM WAV: {error}"))
+            })?;
+            if self.maximum_audio_seconds != 0
+                && prepared.info().duration > Duration::from_secs(self.maximum_audio_seconds)
+            {
+                return Err(ProviderError::Protocol(
+                    "complete audio exceeds the configured duration limit".into(),
+                ));
+            }
+            let completion = item.completion.take().expect("completion is held");
+            self.audio
+                .play_to(prepared, item.gain, &item.target, completion)
+                .map_err(|error| ProviderError::Process(error.to_string()))?;
+            self.active.remove(index);
+            return Ok(true);
+        }
+        let encoded = EncodedFormat::parse(format).ok_or_else(|| {
+            ProviderError::Protocol("complete audio format is unsupported".into())
+        })?;
+        let (sample_rate_hz, channels, chunks) = decode_complete(
+            encoded,
+            bytes,
+            self.maximum_audio_seconds,
+            Instant::now() + item.timeout,
+        )?;
+        let mut feed = PcmFeed::with_format(sample_rate_hz, channels);
+        for chunk in chunks {
+            feed.push(&chunk, 0)?;
+        }
+        feed.finish()?;
+        item.sink = Some(Sink::Decoded(feed));
+        Ok(false)
+    }
+
+    /// Periodic work: decoding, feeding playback, credit, and deadlines.
+    fn pump(&mut self) -> Result<(), ProviderError> {
+        let now = Instant::now();
+        if self
+            .cancellations
+            .iter()
+            .any(|(_, cancel)| now >= cancel.deadline)
+        {
+            return Err(ProviderError::Process(
+                "provider did not settle a cancellation in time".into(),
+            ));
+        }
+        let mut index = 0;
+        while index < self.active.len() {
+            if self.pump_one(index)? {
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// One synthesis's step; `false` when it was removed.
+    fn pump_one(&mut self, index: usize) -> Result<bool, ProviderError> {
+        let item = &mut self.active[index];
+        if item.stopped {
+            if item.terminal {
+                self.active.remove(index);
+                return Ok(false);
+            }
+            self.flush_credit(index)?;
+            return Ok(true);
+        }
+        // Overdue only while the provider has credit to make progress with.
+        if !item.terminal && item.credit_left > 0 && Instant::now() >= item.deadline {
+            tracing::warn!(provider = %self.slug, "UtterPipe synthesis timed out");
+            self.abandon(index, Some("UtterPipe synthesis timed out".into()))?;
+            return Ok(true);
+        }
+        let failure = match self.feed(index) {
+            Ok(done) if done => {
+                self.active.remove(index);
+                return Ok(false);
+            }
+            Ok(_) => None,
+            Err(error @ (ProviderError::Protocol(_) | ProviderError::Remote { .. })) => {
+                Some(playback_error_string(&error))
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(message) = failure {
+            tracing::warn!(provider = %self.slug, %message, "UtterPipe audio failed");
+            self.abandon(index, Some(message))?;
+            return Ok(true);
+        }
+        self.flush_credit(index)?;
+        Ok(true)
+    }
+
+    /// Moves decoded and received PCM into playback. `true` once all of it
+    /// is there and playback was told the stream ended.
+    fn feed(&mut self, index: usize) -> Result<bool, ProviderError> {
+        let item = &mut self.active[index];
+        if let Some(Sink::Encoded {
+            decoder,
+            input,
+            input_ended,
+            feed,
+        }) = item.sink.as_mut()
+        {
+            while let Some(bytes) = input.pop_front() {
+                let length = bytes.len() as u64;
+                let sender = decoder.input.as_ref().expect("decoder input is open");
+                match sender.try_send(bytes) {
+                    Ok(()) => {
+                        item.credit_owed += length;
+                        item.consumed += length;
+                    }
+                    Err(crossbeam_channel::TrySendError::Full(bytes)) => {
+                        input.push_front(bytes);
+                        break;
+                    }
+                    Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                        return Err(ProviderError::Protocol(
+                            "encoded decoder stopped before consuming the stream".into(),
+                        ));
+                    }
+                }
+            }
+            if input.is_empty() && *input_ended && item.terminal && decoder.input.is_some() {
+                decoder.finish_input();
+            }
+            // Decoded audio waits in `feed`; stop taking more past the
+            // playback queue's worth, so the decoder (and credit) wait too.
+            while feed.pending.len() < MAX_DECODED_PENDING {
+                match decoder.output.try_recv() {
+                    Ok(DecodedMessage::Pcm {
+                        sample_rate_hz,
+                        channels,
+                        bytes,
+                    }) => {
+                        validate_pcm(sample_rate_hz, channels)?;
+                        if feed
+                            .format
+                            .is_some_and(|format| format != (sample_rate_hz, channels))
+                        {
+                            return Err(ProviderError::Protocol(
+                                "decoded audio changes sample format mid-stream".into(),
+                            ));
+                        }
+                        feed.format = Some((sample_rate_hz, channels));
+                        feed.push(&bytes, 0)?;
+                    }
+                    Ok(DecodedMessage::Complete) => {
+                        feed.finish()?;
+                        break;
+                    }
+                    Ok(DecodedMessage::Failed(error)) => {
+                        return Err(ProviderError::Protocol(format!(
+                            "provider returned invalid encoded audio: {error}"
+                        )));
+                    }
+                    Err(crossbeam_channel::TryRecvError::Empty) => break,
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                        return Err(ProviderError::Protocol(
+                            "encoded decoder stopped without a terminal result".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        let raw_pcm = matches!(item.sink, Some(Sink::Pcm(_)));
+        let Some(feed) = item.sink.as_mut().and_then(Sink::feed) else {
+            return Ok(false);
+        };
+        let Some((sample_rate_hz, channels)) = feed.format else {
+            return Ok(false);
+        };
+        if !feed.started {
+            if !feed.prebuffered() {
+                return Ok(false);
+            }
+            let completion = item.completion.take().expect("completion is held");
+            self.audio
+                .start_incremental(
+                    sample_rate_hz,
+                    channels,
+                    item.gain,
+                    &item.target,
+                    completion,
+                )
+                .map_err(|error| ProviderError::Process(error.to_string()))?;
+            feed.started = true;
+        }
+        let bytes_per_second = u64::from(sample_rate_hz) * u64::from(channels) * 2;
+        let alignment = usize::from(channels) * 2;
+        let segment_bytes = ((bytes_per_second / 10) as usize / alignment).max(1) * alignment;
+        let room = (MAX_QUEUED_MS / QUEUED_SEGMENT_MS) as usize;
+        let mut appended = 0_u64;
+        while let Some(chunk) = feed.pending.front_mut() {
+            if self
+                .audio
+                .incremental_queue_len(item.playback_id)
+                .map_err(|error| ProviderError::Process(error.to_string()))?
+                >= room
+            {
+                break;
+            }
+            let length = chunk.len().min(segment_bytes);
+            let segment: Vec<u8> = chunk.drain(..length).collect();
+            if chunk.is_empty() {
+                feed.pending.pop_front();
+            }
+            feed.pending_bytes -= length as u64;
+            self.audio
+                .append_incremental(item.playback_id, sample_rate_hz, channels, &segment)
+                .map_err(|error| ProviderError::Process(error.to_string()))?;
+            appended += length as u64;
+        }
+        let done = feed.finished && feed.pending.is_empty();
+        if raw_pcm {
+            item.consume(appended);
+        }
+        if done && item.terminal {
+            self.audio
+                .finish_incremental(item.playback_id)
+                .map_err(|error| ProviderError::Process(error.to_string()))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Returns owed credit in batches; nothing for an ended stream.
+    fn flush_credit(&mut self, index: usize) -> Result<(), ProviderError> {
+        let item = &mut self.active[index];
+        let Some(stream) = item.stream else {
+            return Ok(());
+        };
+        if item.ended {
+            item.credit_owed = 0;
+            return Ok(());
+        }
+        // Small grants are batched, unless the provider is out of credit.
+        if item.credit_owed == 0 || item.credit_owed < CREDIT_BATCH_BYTES && item.credit_left > 0 {
+            return Ok(());
+        }
+        let grant = item.credit_owed.min(MAX_CREDIT_GRANT_BYTES);
+        item.credit_owed -= grant;
+        item.credit_left += grant;
+        let client = self
+            .client
+            .as_ref()
+            .expect("an active synthesis has a client");
+        write_credit(client.writer()?, stream, grant)
+    }
+
+    fn cancel_response(&mut self, position: usize, value: &Value) -> Result<(), ProviderError> {
+        let accepted = response_result(value)?
+            .get("accepted")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                ProviderError::Protocol("cancellation response omitted accepted".into())
+            })?;
+        let cancel = &mut self.cancellations[position].1;
+        match (accepted, cancel.terminal) {
+            (true, Some(_)) => Err(ProviderError::Protocol(
+                "provider accepted cancellation after the synthesis terminal response".into(),
+            )),
+            (false, None) => Err(ProviderError::Protocol(
+                "provider rejected cancellation before the synthesis terminal response".into(),
+            )),
+            (false, Some(_)) => {
+                self.cancellations.remove(position);
+                Ok(())
+            }
+            (true, None) => {
+                cancel.accepted = Some(true);
+                Ok(())
+            }
+        }
+    }
+
+    /// The provider broke the protocol or died: end everything it held and
+    /// drop it. The next speech restarts it (once).
+    fn provider_failed(&mut self, error: &ProviderError) {
+        tracing::warn!(provider = %self.slug, %error, "UtterPipe provider failed");
+        let message = playback_error_string(error);
+        for mut item in self.active.drain(..) {
+            let _ = self.audio.stop(item.playback_id);
+            if let Some(completion) = item.completion.take() {
+                completion.fail(message.clone());
+            }
+        }
+        self.cancellations.clear();
+        if let Some(mut client) = self.client.take() {
+            client.terminate();
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), PlaybackError> {
+        for speech in self.queue.drain(..) {
+            speech.completion.fail("Agent Speak is shutting down");
+        }
+        let mut pending: std::collections::HashSet<String> = self
+            .cancellations
+            .drain(..)
+            .map(|(cancel_id, _)| cancel_id)
+            .collect();
+        for mut item in self.active.drain(..) {
+            let _ = self.audio.stop(item.playback_id);
+            if let Some(completion) = item.completion.take() {
+                completion.fail("Agent Speak is shutting down");
+            }
+            if !item.terminal {
+                pending.insert(item.request_id);
+            }
+        }
+        let audio_result = self.audio.shutdown();
+        let provider_result = self
+            .client
+            .take()
+            .map(|client| client.shutdown_with_active(&pending))
+            .transpose()
+            .map_err(playback_error);
+        audio_result.and(provider_result.map(|_| ()))
     }
 
     fn ensure_client_for_speech(&mut self) -> Result<(), String> {
@@ -414,924 +1288,82 @@ impl Worker {
             .map(|_| ())
             .map_err(|error| playback_error(error).to_string())
     }
+}
 
-    fn synthesize(
-        &mut self,
-        text: String,
-        utterance_options: Map<String, Value>,
-        gain: f32,
-        target: OutputTarget,
-        completion: CompletionNotifier,
-    ) -> Result<(), ProviderError> {
-        let playback_id = completion.playback_id();
-        let timeout_seconds = (15 + text.chars().count() as u64 / 10).min(120);
-        let client = self.client.as_mut().expect("client checked");
-        let initialization = client.runtime_initialization.as_ref().ok_or_else(|| {
-            ProviderError::Protocol("runtime has no initialized delivery set".into())
-        })?;
-        let delivery = initialization
-            .audio_deliveries
-            .first()
-            .cloned()
-            .ok_or_else(|| ProviderError::Protocol("runtime has no usable delivery".into()))?;
-        let effective_options = merge_utterance_options(
-            &initialization.configured_utterance_options,
-            utterance_options,
-        );
-        super::schema::validate_request(
-            &effective_options,
-            Some(&initialization.utterance_options_schema),
-        )
-        .map_err(ProviderError::Configuration)?;
-        client.select_audio_delivery(&delivery);
-        let request_id = client.next_request_id();
-        write_request(
-            client.writer()?,
-            &request_id,
-            "synthesis.start",
-            json!({
-                "text": text,
-                "audio_delivery": delivery,
-                "utterance_options": effective_options,
-            }),
-        )?;
-        let mode = delivery.mode;
-        let format = delivery.format;
-        self.active_request_id = Some(request_id.clone());
-        self.active_playback_id = Some(playback_id);
-        let mut completion = Some(completion);
-        let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
-        let result = match mode {
-            super::DeliveryMode::Complete => self.receive_complete(
-                &request_id,
-                &format,
-                deadline,
-                gain,
-                &target,
-                &mut completion,
-            ),
-            super::DeliveryMode::Incremental => self.receive_incremental(
-                &request_id,
-                &format,
-                deadline,
-                gain,
-                &target,
-                &mut completion,
-            ),
-        };
-        self.active_request_id = None;
-        self.active_playback_id = None;
-        if let Err(error) = &result {
-            // A terminal incremental failure must immediately silence and discard
-            // samples already queued locally. This is harmless before playback starts.
-            let _ = self.audio.stop(playback_id);
-            if !matches!(error, ProviderError::Remote { code, .. } if code == "cancelled")
-                && let Some(completion) = completion.take()
-            {
-                completion.fail(playback_error_string(error));
-            }
-            if matches!(
-                error,
-                ProviderError::Process(_) | ProviderError::Protocol(_) | ProviderError::Timeout
-            ) {
-                if let Some(client) = self.client.as_mut() {
-                    client.terminate();
-                }
-                self.client = None;
-            }
-        }
-        result
+/// The sink a `stream.open` content description calls for (SPEC-V2 §5.2).
+fn open_sink(
+    content: &Value,
+    delivery: &AudioDelivery,
+    maximum_audio_seconds: u64,
+) -> Result<Sink, ProviderError> {
+    let mode = match delivery.mode {
+        DeliveryMode::Complete => "complete",
+        DeliveryMode::Incremental => "incremental",
+    };
+    if content.get("type").and_then(Value::as_str) != Some("audio")
+        || content.get("mode").and_then(Value::as_str) != Some(mode)
+        || content.get("format").and_then(Value::as_str) != Some(delivery.format.as_str())
+    {
+        return Err(ProviderError::Protocol(
+            "stream content does not match the selected audio delivery".into(),
+        ));
     }
-
-    fn receive_complete(
-        &mut self,
-        request_id: &str,
-        expected_format: &str,
-        deadline: Instant,
-        gain: f32,
-        target: &OutputTarget,
-        completion: &mut Option<CompletionNotifier>,
-    ) -> Result<(), ProviderError> {
-        let value = self.wait_synthesis_control(request_id, deadline)?;
-        let audio = response_result_for(&value, request_id)?
-            .get("audio")
-            .cloned()
-            .ok_or_else(|| {
-                ProviderError::Protocol("synthesis response omitted audio metadata".into())
-            })?;
-        validate_audio_metadata(&audio, expected_format)?;
-        if audio.get("frame_count").is_some() {
-            return Err(ProviderError::Protocol(
-                "complete audio metadata must omit frame_count".into(),
-            ));
-        }
-        let declared = audio
-            .get("byte_length")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| ProviderError::Protocol("audio byte_length is invalid".into()))?;
-        if declared == 0 || declared > MAX_AUDIO_BYTES {
-            return Err(ProviderError::Protocol(
-                "complete audio length exceeds bounds".into(),
-            ));
-        }
-        let frame = self.wait_frame_or_control(deadline)?;
-        let Frame::Audio(bytes) = frame else {
-            return Err(ProviderError::Protocol(
-                "complete synthesis response was not immediately followed by audio".into(),
-            ));
-        };
-        if bytes.len() as u64 != declared {
-            return Err(ProviderError::Protocol(
-                "complete audio length does not match metadata".into(),
-            ));
-        }
-        if expected_format == "audio/wav;codec=pcm_s16le" {
-            validate_pcm_wav(&bytes, &audio)?;
-            let prepared = PreparedAudio::from_memory(bytes).map_err(|error| {
-                ProviderError::Protocol(format!("provider returned invalid PCM WAV: {error}"))
-            })?;
-            if self.maximum_audio_seconds != 0
-                && prepared.info().duration > Duration::from_secs(self.maximum_audio_seconds)
-            {
-                return Err(ProviderError::Protocol(
-                    "complete audio exceeds the configured duration limit".into(),
-                ));
-            }
-            let owned = completion.take().expect("completion is installed once");
-            return self
-                .audio
-                .play_to(prepared, gain, target, owned)
-                .map_err(|error| ProviderError::Process(error.to_string()));
-        }
-
-        let encoded_format = EncodedFormat::parse(expected_format).ok_or_else(|| {
-            ProviderError::Protocol("complete audio format is unsupported".into())
-        })?;
-        let (sample_rate, channels, chunks) =
-            decode_complete(encoded_format, bytes, self.maximum_audio_seconds, deadline)?;
-        let owned = completion.take().expect("completion is installed once");
-        self.audio
-            .start_incremental(sample_rate, channels, gain, target, owned)
-            .map_err(|error| ProviderError::Process(error.to_string()))?;
-        for chunk in chunks {
-            self.append_bounded_pcm(request_id, sample_rate, channels, &chunk, deadline)?;
-        }
-        let playback_id = self.current_playback_id()?;
-        self.audio
-            .finish_incremental(playback_id)
-            .map_err(|error| ProviderError::Process(error.to_string()))
-    }
-
-    fn receive_incremental(
-        &mut self,
-        request_id: &str,
-        expected_format: &str,
-        deadline: Instant,
-        gain: f32,
-        target: &OutputTarget,
-        completion: &mut Option<CompletionNotifier>,
-    ) -> Result<(), ProviderError> {
-        let begin = self.wait_synthesis_control(request_id, deadline)?;
-        if begin.get("kind").and_then(Value::as_str) != Some("event")
-            || begin.get("event").and_then(Value::as_str) != Some("synthesis.audio_begin")
-        {
-            if begin.get("kind").and_then(Value::as_str) == Some("response") {
-                // Preserve a well-formed engine/cancellation error. A successful
-                // complete response still violates the negotiated delivery mode.
-                response_result_for(&begin, request_id)?;
-                return Err(ProviderError::Protocol(
-                    "runtime delivery selection did not match provider output".into(),
-                ));
-            }
-            return Err(ProviderError::Protocol(
-                "incremental synthesis omitted audio_begin".into(),
-            ));
-        }
-        let params = begin
-            .get("params")
-            .ok_or_else(|| ProviderError::Protocol("audio_begin omitted params".into()))?;
-        if params.get("request_id").and_then(Value::as_str) != Some(request_id) {
-            return Err(ProviderError::Protocol(
-                "audio_begin request ID mismatch".into(),
-            ));
-        }
-        if params.get("format").and_then(Value::as_str) != Some(expected_format) {
-            return Err(ProviderError::Protocol(
-                "audio_begin format does not match negotiated audio format".into(),
-            ));
-        }
-        if let Some(encoded_format) = EncodedFormat::parse(expected_format) {
-            validate_encoded_sample_metadata(params)?;
-            return self.receive_incremental_encoded(
-                request_id,
-                expected_format,
-                encoded_format,
-                deadline,
-                gain,
-                target,
-                completion,
-            );
-        }
-        if expected_format != "audio/pcm;codec=pcm_s16le" {
-            return Err(ProviderError::Protocol(
-                "negotiated incremental audio format is unsupported".into(),
-            ));
-        }
-        let sample_rate = params
+    let encoded = EncodedFormat::parse(&delivery.format);
+    let sample_format = if encoded.is_some() {
+        validate_encoded_sample_metadata(content)?;
+        None
+    } else {
+        let sample_rate_hz = content
             .get("sample_rate_hz")
             .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| ProviderError::Protocol("audio_begin sample rate is invalid".into()))?;
-        let channels = params
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| ProviderError::Protocol("audio sample rate is invalid".into()))?;
+        let channels = content
             .get("channels")
             .and_then(Value::as_u64)
-            .and_then(|v| u16::try_from(v).ok())
-            .ok_or_else(|| ProviderError::Protocol("audio_begin channels are invalid".into()))?;
-        validate_pcm(sample_rate, channels)?;
-
-        let mut pending = Vec::<Vec<u8>>::new();
-        let mut total = 0_u64;
-        let mut frame_count = 0_u64;
-        let prebuffer_bytes =
-            u64::from(sample_rate) * u64::from(channels) * 2 * PREBUFFER_MS / 1000;
-        let mut started = false;
-        loop {
-            match self.wait_frame_or_control(deadline)? {
-                Frame::Audio(bytes) => {
-                    let alignment = usize::from(channels) * 2;
-                    if bytes.is_empty() || bytes.len() > 1024 * 1024 || bytes.len() % alignment != 0
-                    {
-                        return Err(ProviderError::Protocol(
-                            "incremental PCM frame is misaligned or oversized".into(),
-                        ));
-                    }
-                    total = total.checked_add(bytes.len() as u64).ok_or_else(|| {
-                        ProviderError::Protocol("incremental byte count overflow".into())
-                    })?;
-                    if total > MAX_AUDIO_BYTES {
-                        return Err(ProviderError::Protocol(
-                            "incremental audio exceeds negotiated bound".into(),
-                        ));
-                    }
-                    let bytes_per_second = u128::from(sample_rate) * u128::from(channels) * 2;
-                    if self.maximum_audio_seconds != 0
-                        && u128::from(total)
-                            > bytes_per_second * u128::from(self.maximum_audio_seconds)
-                    {
-                        return Err(ProviderError::Protocol(
-                            "incremental audio exceeds the configured duration limit".into(),
-                        ));
-                    }
-                    frame_count += 1;
-                    if started {
-                        self.append_bounded_pcm(
-                            request_id,
-                            sample_rate,
-                            channels,
-                            &bytes,
-                            deadline,
-                        )?;
-                    } else {
-                        pending.push(bytes);
-                        if total >= prebuffer_bytes {
-                            let owned = completion.take().expect("completion is installed once");
-                            self.audio
-                                .start_incremental(sample_rate, channels, gain, target, owned)
-                                .map_err(|error| ProviderError::Process(error.to_string()))?;
-                            for chunk in pending.drain(..) {
-                                self.append_bounded_pcm(
-                                    request_id,
-                                    sample_rate,
-                                    channels,
-                                    &chunk,
-                                    deadline,
-                                )?;
-                            }
-                            started = true;
-                        }
-                    }
-                }
-                Frame::Control(value) => {
-                    if frame_count > 0 && ignorable_runtime_event(&value)? {
-                        continue;
-                    }
-                    let result = response_result_for(&value, request_id)?;
-                    let audio = result.get("audio").ok_or_else(|| {
-                        ProviderError::Protocol(
-                            "terminal synthesis response omitted audio metadata".into(),
-                        )
-                    })?;
-                    validate_audio_metadata(audio, "audio/pcm;codec=pcm_s16le")?;
-                    if audio.get("sample_rate_hz").and_then(Value::as_u64)
-                        != Some(u64::from(sample_rate))
-                        || audio.get("channels").and_then(Value::as_u64)
-                            != Some(u64::from(channels))
-                    {
-                        return Err(ProviderError::Protocol(
-                            "incremental terminal format differs from audio_begin".into(),
-                        ));
-                    }
-                    if audio.get("byte_length").and_then(Value::as_u64) != Some(total)
-                        || audio.get("frame_count").and_then(Value::as_u64) != Some(frame_count)
-                    {
-                        return Err(ProviderError::Protocol(
-                            "incremental terminal counts do not match received audio".into(),
-                        ));
-                    }
-                    if !started {
-                        if pending.is_empty() {
-                            return Err(ProviderError::Protocol(
-                                "incremental synthesis produced no audio".into(),
-                            ));
-                        }
-                        let owned = completion.take().expect("completion is installed once");
-                        self.audio
-                            .start_incremental(sample_rate, channels, gain, target, owned)
-                            .map_err(|error| ProviderError::Process(error.to_string()))?;
-                        for chunk in pending.drain(..) {
-                            self.append_bounded_pcm(
-                                request_id,
-                                sample_rate,
-                                channels,
-                                &chunk,
-                                deadline,
-                            )?;
-                        }
-                    }
-                    let playback_id = self.current_playback_id()?;
-                    self.audio
-                        .finish_incremental(playback_id)
-                        .map_err(|error| ProviderError::Process(error.to_string()))?;
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    fn append_bounded_pcm(
-        &mut self,
-        request_id: &str,
-        sample_rate: u32,
-        channels: u16,
-        bytes: &[u8],
-        deadline: Instant,
-    ) -> Result<(), ProviderError> {
-        let playback_id = self.current_playback_id()?;
-        let bytes_per_second = u64::from(sample_rate) * u64::from(channels) * 2;
-        let alignment = usize::from(channels) * 2;
-        let segment_bytes = ((bytes_per_second / 10) as usize / alignment).max(1) * alignment;
-        for segment in bytes.chunks(segment_bytes) {
-            while self
-                .audio
-                .incremental_queue_len(playback_id)
-                .map_err(|error| ProviderError::Process(error.to_string()))?
-                >= (MAX_QUEUED_MS / QUEUED_SEGMENT_MS) as usize
-            {
-                if Instant::now() >= deadline {
-                    return Err(ProviderError::Timeout);
-                }
-                if self.handle_waiting_command(request_id)? {
-                    return Err(cancelled_error());
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            self.audio
-                .append_incremental(playback_id, sample_rate, channels, segment)
-                .map_err(|error| ProviderError::Process(error.to_string()))?;
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn receive_incremental_encoded(
-        &mut self,
-        request_id: &str,
-        expected_format: &str,
-        encoded_format: EncodedFormat,
-        deadline: Instant,
-        gain: f32,
-        target: &OutputTarget,
-        completion: &mut Option<CompletionNotifier>,
-    ) -> Result<(), ProviderError> {
-        let mut decoder = EncodedDecoder::spawn(encoded_format, self.maximum_audio_seconds)
-            .map_err(ProviderError::Process)?;
-        let mut playback = EncodedPlaybackState::default();
-        let mut total = 0_u64;
-        let mut frame_count = 0_u64;
-
-        loop {
-            match self.wait_encoded_event(deadline, &decoder.output)? {
-                EncodedEvent::Decoder(message) => {
-                    if self.consume_decoded_message(
-                        request_id,
-                        message,
-                        gain,
-                        target,
-                        completion,
-                        &mut playback,
-                        deadline,
-                    )? {
-                        return Err(ProviderError::Protocol(
-                            "encoded decoder ended before terminal metadata".into(),
-                        ));
-                    }
-                }
-                EncodedEvent::Provider(Frame::Audio(bytes)) => {
-                    if bytes.is_empty() || bytes.len() > 1024 * 1024 {
-                        return Err(ProviderError::Protocol(
-                            "incremental encoded frame is empty or oversized".into(),
-                        ));
-                    }
-                    total = total.checked_add(bytes.len() as u64).ok_or_else(|| {
-                        ProviderError::Protocol("incremental byte count overflow".into())
-                    })?;
-                    if total > MAX_AUDIO_BYTES {
-                        return Err(ProviderError::Protocol(
-                            "incremental audio exceeds negotiated bound".into(),
-                        ));
-                    }
-                    frame_count += 1;
-                    let sender = decoder
-                        .input
-                        .as_ref()
-                        .expect("decoder input is open")
-                        .clone();
-                    let mut pending = bytes;
-                    loop {
-                        match sender.send_timeout(pending, Duration::from_millis(5)) {
-                            Ok(()) => break,
-                            Err(crossbeam_channel::SendTimeoutError::Timeout(bytes)) => {
-                                pending = bytes;
-                                while let Ok(message) = decoder.output.try_recv() {
-                                    if self.consume_decoded_message(
-                                        request_id,
-                                        message,
-                                        gain,
-                                        target,
-                                        completion,
-                                        &mut playback,
-                                        deadline,
-                                    )? {
-                                        return Err(ProviderError::Protocol(
-                                            "encoded decoder ended before terminal metadata".into(),
-                                        ));
-                                    }
-                                }
-                                if Instant::now() >= deadline {
-                                    return Err(ProviderError::Timeout);
-                                }
-                                if self.handle_waiting_command(request_id)? {
-                                    return Err(cancelled_error());
-                                }
-                            }
-                            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
-                                return Err(ProviderError::Protocol(
-                                    "encoded decoder stopped before consuming the stream".into(),
-                                ));
-                            }
-                        }
-                    }
-                }
-                EncodedEvent::Provider(Frame::Control(value)) => {
-                    if frame_count > 0 && ignorable_runtime_event(&value)? {
-                        continue;
-                    }
-                    let result = response_result_for(&value, request_id)?;
-                    let audio = result.get("audio").ok_or_else(|| {
-                        ProviderError::Protocol(
-                            "terminal synthesis response omitted audio metadata".into(),
-                        )
-                    })?;
-                    validate_audio_metadata(audio, expected_format)?;
-                    if audio.get("byte_length").and_then(Value::as_u64) != Some(total)
-                        || audio.get("frame_count").and_then(Value::as_u64) != Some(frame_count)
-                    {
-                        return Err(ProviderError::Protocol(
-                            "incremental terminal counts do not match received audio".into(),
-                        ));
-                    }
-                    if total == 0 || frame_count == 0 {
-                        return Err(ProviderError::Protocol(
-                            "incremental synthesis produced no audio".into(),
-                        ));
-                    }
-                    decoder.finish_input();
-                    loop {
-                        match self.wait_encoded_event(deadline, &decoder.output)? {
-                            EncodedEvent::Decoder(message) => {
-                                if self.consume_decoded_message(
-                                    request_id,
-                                    message,
-                                    gain,
-                                    target,
-                                    completion,
-                                    &mut playback,
-                                    deadline,
-                                )? {
-                                    return Ok(());
-                                }
-                            }
-                            EncodedEvent::Provider(Frame::Control(value))
-                                if ignorable_runtime_event(&value)? => {}
-                            EncodedEvent::Provider(_) => {
-                                return Err(ProviderError::Protocol(
-                                    "provider sent a frame after terminal synthesis metadata"
-                                        .into(),
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn consume_decoded_message(
-        &mut self,
-        request_id: &str,
-        message: DecodedMessage,
-        gain: f32,
-        target: &OutputTarget,
-        completion: &mut Option<CompletionNotifier>,
-        state: &mut EncodedPlaybackState,
-        deadline: Instant,
-    ) -> Result<bool, ProviderError> {
-        match message {
-            DecodedMessage::Pcm {
-                sample_rate_hz,
-                channels,
-                bytes,
-            } => {
-                validate_pcm(sample_rate_hz, channels)?;
-                if state
-                    .sample_rate_hz
-                    .is_some_and(|value| value != sample_rate_hz)
-                    || state.channels.is_some_and(|value| value != channels)
-                {
-                    return Err(ProviderError::Protocol(
-                        "decoded audio changes sample format mid-stream".into(),
-                    ));
-                }
-                state.sample_rate_hz = Some(sample_rate_hz);
-                state.channels = Some(channels);
-                let alignment = usize::from(channels) * 2;
-                if bytes.is_empty() || !bytes.len().is_multiple_of(alignment) {
-                    return Err(ProviderError::Protocol(
-                        "decoder returned invalid PCM samples".into(),
-                    ));
-                }
-                if state.started {
-                    self.append_bounded_pcm(
-                        request_id,
-                        sample_rate_hz,
-                        channels,
-                        &bytes,
-                        deadline,
-                    )?;
-                } else {
-                    state.pending_frames += (bytes.len() / alignment) as u64;
-                    state.pending.push(bytes);
-                    if state.pending_frames * 1_000 >= u64::from(sample_rate_hz) * PREBUFFER_MS {
-                        self.start_decoded_playback(
-                            request_id, gain, target, completion, state, deadline,
-                        )?;
-                    }
-                }
-                Ok(false)
-            }
-            DecodedMessage::Complete => {
-                if state.sample_rate_hz.is_none() || state.pending.is_empty() && !state.started {
-                    return Err(ProviderError::Protocol(
-                        "encoded audio contains no decodable samples".into(),
-                    ));
-                }
-                if !state.started {
-                    self.start_decoded_playback(
-                        request_id, gain, target, completion, state, deadline,
-                    )?;
-                }
-                let playback_id = self.current_playback_id()?;
-                self.audio
-                    .finish_incremental(playback_id)
-                    .map_err(|error| ProviderError::Process(error.to_string()))?;
-                Ok(true)
-            }
-            DecodedMessage::Failed(error) => Err(ProviderError::Protocol(format!(
-                "provider returned invalid encoded audio: {error}"
-            ))),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn start_decoded_playback(
-        &mut self,
-        request_id: &str,
-        gain: f32,
-        target: &OutputTarget,
-        completion: &mut Option<CompletionNotifier>,
-        state: &mut EncodedPlaybackState,
-        deadline: Instant,
-    ) -> Result<(), ProviderError> {
-        let sample_rate = state.sample_rate_hz.expect("decoded format exists");
-        let channels = state.channels.expect("decoded format exists");
-        let owned = completion.take().expect("completion is installed once");
-        self.audio
-            .start_incremental(sample_rate, channels, gain, target, owned)
-            .map_err(|error| ProviderError::Process(error.to_string()))?;
-        for chunk in state.pending.drain(..) {
-            self.append_bounded_pcm(request_id, sample_rate, channels, &chunk, deadline)?;
-        }
-        state.started = true;
-        Ok(())
-    }
-
-    fn wait_encoded_event(
-        &mut self,
-        deadline: Instant,
-        decoded: &Receiver<DecodedMessage>,
-    ) -> Result<EncodedEvent, ProviderError> {
-        loop {
-            let frames = self.client.as_ref().expect("client present").frames.clone();
-            let timeout =
-                crossbeam_channel::after(deadline.saturating_duration_since(Instant::now()));
-            select! {
-                recv(self.commands) -> command => match command {
-                    Ok(WorkerCommand::Stop { playback_id, response }) if self.stop_deferred(playback_id) => {
-                        let _ = response.send(Ok(()));
-                    }
-                    Ok(WorkerCommand::Stop { playback_id, response }) => {
-                        let result = self.cancel_active(playback_id);
-                        if result.is_err()
-                            && let Some(client) = self.client.as_mut()
-                        {
-                            client.terminate();
-                            self.client = None;
-                        }
-                        let _ = response.send(result.as_ref().map(|_| ()).map_err(|error| PlaybackError::Backend(playback_error_string(error))));
-                        return Err(cancelled_error());
-                    }
-                    Ok(WorkerCommand::Shutdown(response)) => {
-                        let result = self.cancel_current();
-                        self.shutdown_requested = Some(response);
-                        result?;
-                        return Err(cancelled_error());
-                    }
-                    Ok(WorkerCommand::Finished(playback_id)) => self.audio.finished(playback_id),
-                    Ok(command @ WorkerCommand::Speak { .. }) => self.deferred.push_back(command),
-                    Err(_) => return Err(ProviderError::Process("runtime worker command channel closed".into())),
-                },
-                recv(frames) -> frame => {
-                    let frame = frame.map_err(|_| ProviderError::Process("provider frame reader stopped".into()))??;
-                    return Ok(EncodedEvent::Provider(frame));
-                },
-                recv(decoded) -> message => {
-                    return message.map(EncodedEvent::Decoder).map_err(|_| ProviderError::Process("encoded decoder stopped without a terminal result".into()));
-                },
-                recv(timeout) -> _ => return Err(ProviderError::Timeout),
-            }
-        }
-    }
-
-    fn wait_synthesis_control(
-        &mut self,
-        request_id: &str,
-        deadline: Instant,
-    ) -> Result<Value, ProviderError> {
-        loop {
-            match self.wait_frame_or_control(deadline)? {
-                Frame::Control(value) if ignorable_runtime_event(&value)? => {}
-                Frame::Control(value) => return Ok(value),
-                Frame::Audio(_) => {
-                    return Err(ProviderError::Protocol(format!(
-                        "audio arrived before metadata for {request_id}"
-                    )));
-                }
-            }
-        }
-    }
-
-    fn wait_frame_or_control(&mut self, deadline: Instant) -> Result<Frame, ProviderError> {
-        loop {
-            let frames = self.client.as_ref().expect("client present").frames.clone();
-            let timeout =
-                crossbeam_channel::after(deadline.saturating_duration_since(Instant::now()));
-            select! {
-                recv(self.commands) -> command => match command {
-                Ok(WorkerCommand::Stop { playback_id, response }) if self.stop_deferred(playback_id) => {
-                    let _ = response.send(Ok(()));
-                }
-                Ok(WorkerCommand::Stop { playback_id, response }) => {
-                    let result = self.cancel_active(playback_id);
-                    if result.is_err()
-                        && let Some(client) = self.client.as_mut()
-                    {
-                        client.terminate();
-                        self.client = None;
-                    }
-                        let _ = response.send(result.as_ref().map(|_| ()).map_err(|error| PlaybackError::Backend(playback_error_string(error))));
-                        return Err(cancelled_error());
-                    }
-                    Ok(WorkerCommand::Shutdown(response)) => {
-                        let result = self.cancel_current();
-                        self.shutdown_requested = Some(response);
-                        result?;
-                        return Err(cancelled_error());
-                    }
-                    Ok(WorkerCommand::Finished(playback_id)) => self.audio.finished(playback_id),
-                    Ok(command @ WorkerCommand::Speak { .. }) => self.deferred.push_back(command),
-                    Err(_) => return Err(ProviderError::Process("runtime worker command channel closed".into())),
-                },
-                recv(frames) -> frame => return frame.map_err(|_| ProviderError::Process("provider frame reader stopped".into()))?,
-                recv(timeout) -> _ => return Err(ProviderError::Timeout),
-            }
-        }
-    }
-
-    fn handle_waiting_command(&mut self, request_id: &str) -> Result<bool, ProviderError> {
-        match self.commands.try_recv() {
-            Ok(WorkerCommand::Stop {
-                playback_id,
-                response,
-            }) if self.stop_deferred(playback_id) => {
-                let _ = response.send(Ok(()));
-                Ok(false)
-            }
-            Ok(WorkerCommand::Stop {
-                playback_id,
-                response,
-            }) => {
-                let result = self.cancel_active(playback_id);
-                if result.is_err()
-                    && let Some(client) = self.client.as_mut()
-                {
-                    client.terminate();
-                    self.client = None;
-                }
-                let _ = response.send(
-                    result
-                        .as_ref()
-                        .map(|_| ())
-                        .map_err(|error| PlaybackError::Backend(playback_error_string(error))),
-                );
-                Ok(true)
-            }
-            Ok(WorkerCommand::Shutdown(response)) => {
-                let result = self.cancel_current();
-                self.shutdown_requested = Some(response);
-                result.map(|_| true)
-            }
-            Ok(WorkerCommand::Finished(playback_id)) => {
-                self.audio.finished(playback_id);
-                Ok(false)
-            }
-            Ok(command @ WorkerCommand::Speak { .. }) => {
-                self.deferred.push_back(command);
-                Ok(false)
-            }
-            Err(crossbeam_channel::TryRecvError::Empty) => Ok(false),
-            Err(_) => Err(ProviderError::Process(format!(
-                "runtime worker command channel closed during {request_id}"
-            ))),
-        }
-    }
-
-    fn cancel_current(&mut self) -> Result<(), ProviderError> {
-        let playback_id = self.current_playback_id()?;
-        self.cancel_active(playback_id)
-    }
-
-    fn current_playback_id(&self) -> Result<Uuid, ProviderError> {
-        self.active_playback_id
-            .ok_or_else(|| ProviderError::Protocol("active playback ID is unavailable".into()))
-    }
-
-    fn cancel_active(&mut self, playback_id: Uuid) -> Result<(), ProviderError> {
-        if self.active_playback_id != Some(playback_id) {
+            .and_then(|value| u16::try_from(value).ok())
+            .ok_or_else(|| ProviderError::Protocol("audio channels are invalid".into()))?;
+        validate_pcm(sample_rate_hz, channels)?;
+        Some((sample_rate_hz, channels))
+    };
+    if delivery.mode == DeliveryMode::Complete {
+        let byte_length = content
+            .get("byte_length")
+            .and_then(Value::as_u64)
+            .filter(|length| (1..=MAX_AUDIO_BYTES).contains(length))
+            .ok_or_else(|| {
+                ProviderError::Protocol("complete audio byte_length is invalid".into())
+            })?;
+        if encoded.is_none() && delivery.format != WAV_FORMAT {
             return Err(ProviderError::Protocol(
-                "requested playback ID is not the active synthesis".into(),
+                "complete audio format is unsupported".into(),
             ));
         }
-        let _ = self.audio.stop(playback_id);
-        let client = self.client.as_mut().expect("client present");
-        if !client.info.capabilities.cancellation {
-            client.terminate();
-            self.client = None;
-            return Ok(());
+        return Ok(Sink::Complete {
+            content: content.clone(),
+            bytes: Vec::new(),
+            byte_length,
+        });
+    }
+    if content.get("byte_length").is_some() {
+        return Err(ProviderError::Protocol(
+            "incremental audio must not announce a length".into(),
+        ));
+    }
+    match (encoded, sample_format) {
+        (Some(format), _) => Ok(Sink::Encoded {
+            decoder: EncodedDecoder::spawn(format, maximum_audio_seconds)
+                .map_err(ProviderError::Process)?,
+            input: VecDeque::new(),
+            input_ended: false,
+            feed: PcmFeed::default(),
+        }),
+        (None, Some((sample_rate_hz, channels))) if delivery.format == PCM_FORMAT => {
+            Ok(Sink::Pcm(PcmFeed::with_format(sample_rate_hz, channels)))
         }
-        let request_id = self
-            .active_request_id
-            .as_deref()
-            .ok_or_else(|| ProviderError::Protocol("active synthesis ID is unavailable".into()))?;
-        let cancel_id = client.next_request_id();
-        write_request(
-            client.writer()?,
-            &cancel_id,
-            "synthesis.cancel",
-            json!({"request_id":request_id}),
-        )?;
-        let deadline = Instant::now() + Duration::from_millis(CANCELLATION_GRACE_MS);
-        let mut cancel_result = None;
-        let mut original_terminal = None;
-        while Instant::now() < deadline {
-            match client
-                .frames
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
-                Ok(Ok(Frame::Audio(_))) if cancel_result == Some(true) => {
-                    return Err(ProviderError::Protocol(
-                        "provider sent audio after accepting cancellation".into(),
-                    ));
-                }
-                Ok(Ok(Frame::Audio(_))) => {}
-                Ok(Ok(Frame::Control(value))) => {
-                    if ignorable_runtime_event(&value)? {
-                        continue;
-                    }
-                    let id = value.get("id").and_then(Value::as_str);
-                    if id == Some(cancel_id.as_str()) {
-                        let result = response_result(&value)?;
-                        let accepted =
-                            result
-                                .get("accepted")
-                                .and_then(Value::as_bool)
-                                .ok_or_else(|| {
-                                    ProviderError::Protocol(
-                                        "cancellation response omitted accepted".into(),
-                                    )
-                                })?;
-                        if cancel_result.replace(accepted).is_some() {
-                            return Err(ProviderError::Protocol(
-                                "provider sent duplicate cancellation responses".into(),
-                            ));
-                        }
-                        match (accepted, original_terminal) {
-                            (true, Some(_)) => {
-                                return Err(ProviderError::Protocol(
-                                    "provider accepted cancellation after the synthesis terminal response"
-                                        .into(),
-                                ));
-                            }
-                            (false, Some(_)) => return Ok(()),
-                            (false, None) => {
-                                return Err(ProviderError::Protocol(
-                                    "provider rejected cancellation before the synthesis terminal response"
-                                        .into(),
-                                ));
-                            }
-                            (true, None) => {}
-                        }
-                    } else if id == Some(request_id) {
-                        let cancelled = match (value.get("result"), value.get("error")) {
-                            (Some(result), None) if result.is_object() => false,
-                            (None, Some(error)) => match remote_error(error) {
-                                ProviderError::Remote { code, .. } => code == "cancelled",
-                                error => return Err(error),
-                            },
-                            (Some(_), None) => {
-                                return Err(ProviderError::Protocol(
-                                    "synthesis terminal result must be an object".into(),
-                                ));
-                            }
-                            _ => {
-                                return Err(ProviderError::Protocol(
-                                    "synthesis terminal response is malformed".into(),
-                                ));
-                            }
-                        };
-                        if original_terminal.replace(cancelled).is_some() {
-                            return Err(ProviderError::Protocol(
-                                "provider sent duplicate synthesis terminal responses".into(),
-                            ));
-                        }
-                        match cancel_result {
-                            Some(true) if cancelled => return Ok(()),
-                            Some(true) => {
-                                return Err(ProviderError::Protocol(
-                                    "accepted cancellation did not end with a cancelled error"
-                                        .into(),
-                                ));
-                            }
-                            Some(false) => {
-                                return Err(ProviderError::Protocol(
-                                    "provider rejected cancellation after its response".into(),
-                                ));
-                            }
-                            None => {}
-                        }
-                    } else {
-                        return Err(ProviderError::Protocol(
-                            "unexpected response while cancelling synthesis".into(),
-                        ));
-                    }
-                }
-                Ok(Err(error)) => return Err(error),
-                Err(_) => break,
-            }
-        }
-        client.terminate();
-        self.client = None;
-        Ok(())
+        _ => Err(ProviderError::Protocol(
+            "incremental audio format is unsupported".into(),
+        )),
     }
 }
 
@@ -1351,28 +1383,6 @@ fn validate_pcm(sample_rate: u32, channels: u16) -> Result<(), ProviderError> {
         ));
     }
     Ok(())
-}
-
-fn validate_audio_metadata(audio: &Value, expected_format: &str) -> Result<(), ProviderError> {
-    if audio.get("format").and_then(Value::as_str) != Some(expected_format) {
-        return Err(ProviderError::Protocol(
-            "audio format does not match negotiated format".into(),
-        ));
-    }
-    if EncodedFormat::parse(expected_format).is_some() {
-        return validate_encoded_sample_metadata(audio);
-    }
-    let sample_rate = audio
-        .get("sample_rate_hz")
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| ProviderError::Protocol("audio sample rate is invalid".into()))?;
-    let channels = audio
-        .get("channels")
-        .and_then(Value::as_u64)
-        .and_then(|value| u16::try_from(value).ok())
-        .ok_or_else(|| ProviderError::Protocol("audio channels are invalid".into()))?;
-    validate_pcm(sample_rate, channels)
 }
 
 fn validate_encoded_sample_metadata(metadata: &Value) -> Result<(), ProviderError> {
@@ -1561,10 +1571,8 @@ fn response_result(value: &Value) -> Result<&Value, ProviderError> {
     }
 }
 
-fn ignorable_runtime_event(value: &Value) -> Result<bool, ProviderError> {
-    if value.get("kind").and_then(Value::as_str) != Some("event") {
-        return Ok(false);
-    }
+/// A validated event envelope's name (v1 §6).
+fn event_name(value: &Value) -> Result<&str, ProviderError> {
     let event = value.get("event").and_then(Value::as_str).ok_or_else(|| {
         ProviderError::Protocol("provider event omitted a string event name".into())
     })?;
@@ -1577,27 +1585,9 @@ fn ignorable_runtime_event(value: &Value) -> Result<bool, ProviderError> {
             "provider event envelope is malformed".into(),
         ));
     }
-    Ok(!matches!(
-        event,
-        "synthesis.audio_begin" | "operation.progress"
-    ))
+    Ok(event)
 }
 
-fn response_result_for<'a>(value: &'a Value, id: &str) -> Result<&'a Value, ProviderError> {
-    if value.get("id").and_then(Value::as_str) != Some(id) {
-        return Err(ProviderError::Protocol(
-            "synthesis response ID mismatch".into(),
-        ));
-    }
-    response_result(value)
-}
-
-fn cancelled_error() -> ProviderError {
-    ProviderError::Remote {
-        code: "cancelled".into(),
-        message: "synthesis was cancelled".into(),
-    }
-}
 fn playback_error(error: ProviderError) -> PlaybackError {
     PlaybackError::Backend(playback_error_string(&error))
 }
@@ -1632,6 +1622,10 @@ mod tests {
 
     #[cfg(unix)]
     const FAKE_RUNTIME_PROVIDER: &str = r#"#!__PYTHON__
+# A protocol major 2 runtime provider for the worker's tests. The text picks
+# the behaviour: "hold..." streams one frame and waits for cancellation,
+# "fail" ends with an error, "cancel-audio-after" and "cancel-original-first"
+# break the cancellation order. Grants up to two synthesis slots.
 import hashlib, json, os, struct, sys
 
 MODE = "__MODE__"
@@ -1639,114 +1633,121 @@ MODE = "__MODE__"
 with open(os.path.join(os.path.dirname(__file__), 'starts'), 'a') as output:
     output.write(str(os.getpid()) + '\n')
 
+def read_exact(size):
+    data = b''
+    while len(data) < size:
+        chunk = sys.stdin.buffer.read(size - len(data))
+        if not chunk:
+            return None
+        data += chunk
+    return data
+
+def read_hello():
+    header = read_exact(12)
+    assert header[:4] == b'UTP1' and header[4] == 1
+    return json.loads(read_exact(struct.unpack('>I', header[8:12])[0]))
+
 def read_frame():
-    header = sys.stdin.buffer.read(12)
-    if not header:
+    header = read_exact(16)
+    if header is None:
         return None
-    assert len(header) == 12 and header[:4] == b'UTP1' and header[4] == 1
-    size = struct.unpack('>I', header[8:12])[0]
-    return json.loads(sys.stdin.buffer.read(size))
+    assert header[:4] == b'UTP2' and header[4] == 1, header
+    return json.loads(read_exact(struct.unpack('>I', header[12:16])[0]))
 
-def write_control(value):
-    payload = json.dumps(value, separators=(',', ':')).encode()
-    sys.stdout.buffer.write(b'UTP1' + bytes([1, 0, 0, 0]) + struct.pack('>I', len(payload)) + payload)
+def write(kind, flags, stream, payload):
+    sys.stdout.buffer.write(b'UTP2' + bytes([kind, flags, 0, 0]) + struct.pack('>II', stream, len(payload)) + payload)
     sys.stdout.buffer.flush()
 
-def write_audio(payload):
-    sys.stdout.buffer.write(b'UTP1' + bytes([2, 0, 0, 0]) + struct.pack('>I', len(payload)) + payload)
-    sys.stdout.buffer.flush()
+def control(value):
+    write(1, 0, 0, json.dumps(value, separators=(',', ':')).encode())
 
-pcm = b'\0\0' * 80
+def data(stream, payload, flags=0):
+    write(2, flags, stream, payload)
+
+pcm = b'\1\0' * 800
 wav = (b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' +
        struct.pack('<IHHIIHH', 16, 1, 1, 8000, 16000, 2, 16) +
        b'data' + struct.pack('<I', len(pcm)) + pcm)
+audio_format = 'audio/wav;codec=pcm_s16le' if MODE == 'complete' else 'audio/pcm;codec=pcm_s16le'
 
+hello = read_hello()
+fixed_schema = {'$schema':'https://json-schema.org/draft/2020-12/schema','type':'object','additionalProperties':False,'properties':{}}
+version = 1 if MODE == 'v1' else 2
+payload = json.dumps({'kind': 'response', 'id': hello['id'], 'result': {
+    'protocol': 'utterpipe.tts', 'version': version, 'framing': 'UTP%d' % version,
+    'provider': {'slug': 'fake', 'name': 'Runtime Fake', 'vendor': 'Tests', 'version': '0.1.0'},
+    'capabilities': ['synthesis', 'synthesis.cancel'],
+    'audio_deliveries': [{'mode':'complete','format':'audio/wav;codec=pcm_s16le'},
+                         {'mode':'incremental','format':'audio/pcm;codec=pcm_s16le'}],
+    'utterance_schema_profile':'utterpipe.utterance-options/1',
+    'provider_options_schema':fixed_schema, 'management_options_schema':fixed_schema,
+    'catalogs':[], 'import_kinds':[],
+    'extensions': [], 'required_extensions': [], 'max_slots': {'synthesis': 2}
+}}, separators=(',', ':')).encode()
+sys.stdout.buffer.write(b'UTP1' + bytes([1, 0, 0, 0]) + struct.pack('>I', len(payload)) + payload)
+sys.stdout.buffer.flush()
+
+next_stream = 1
+held = {}
 while True:
-    request = read_frame()
-    if request is None:
+    message = read_frame()
+    if message is None:
         break
-    method = request['method']
-    request_id = request['id']
-    if method == 'protocol.hello':
-        fixed_schema = {'$schema':'https://json-schema.org/draft/2020-12/schema','type':'object','additionalProperties':False,'properties':{}}
-        audio_deliveries = [{'mode':'complete','format':'audio/wav;codec=pcm_s16le'}]
-        if MODE == 'incremental':
-            audio_deliveries.append({'mode':'incremental','format':'audio/pcm;codec=pcm_s16le'})
-        result = {
-            'protocol': 'utterpipe.tts', 'version': 1, 'framing': 'UTP1',
-            'provider': {'slug': 'fake', 'name': 'Runtime Fake', 'vendor': 'Tests', 'version': '0.1.0'},
-            'capabilities': ['synthesis', 'synthesis.cancel'],
-            'audio_deliveries': audio_deliveries,
-            'utterance_schema_profile':'utterpipe.utterance-options/1',
-            'provider_options_schema':fixed_schema,
-            'management_options_schema':fixed_schema,
-            'catalogs':[], 'import_kinds':[]
-        }
-        write_control({'kind': 'response', 'id': request_id, 'result': result})
-    elif method == 'session.initialize':
-        audio_format = ('audio/wav;codec=pcm_s16le' if MODE == 'complete'
-                        else 'audio/pcm;codec=pcm_s16le')
+    if message['kind'] == 'event':
+        continue
+    method, request_id = message['method'], message['id']
+    if method == 'session.initialize':
         utterance_schema = {'$schema':'https://json-schema.org/draft/2020-12/schema',
                             'type':'object','additionalProperties':False,
                             'maxProperties':64,'properties':{}}
         canonical = json.dumps(utterance_schema, sort_keys=True, separators=(',', ':')).encode()
-        write_control({'kind': 'response', 'id': request_id, 'result': {
-            'ready': True, 'audio_deliveries': [{'mode':MODE,'format':audio_format}],
-            'utterance_options_schema':utterance_schema,
-            'utterance_options_schema_digest':'sha256:' + hashlib.sha256(canonical).hexdigest()
+        control({'kind': 'response', 'id': request_id, 'result': {
+            'ready': True, 'audio_deliveries': [{'mode': MODE, 'format': audio_format}],
+            'utterance_options_schema': utterance_schema,
+            'utterance_options_schema_digest': 'sha256:' + hashlib.sha256(canonical).hexdigest(),
+            'slots': {'synthesis': min(2, message['params']['slots']['synthesis'])}
         }})
     elif method == 'synthesis.start':
-        text = request['params']['text']
-        if text == 'wrong-correlation':
-            if MODE == 'complete':
-                write_control({'kind': 'response', 'id': 'wrong-id', 'result': {}})
-            else:
-                write_control({'kind': 'event', 'event': 'synthesis.audio_begin', 'params': {
-                    'request_id': 'wrong-id', 'format': 'audio/pcm;codec=pcm_s16le',
-                    'sample_rate_hz': 8000, 'channels': 1
-                }})
+        text = message['params']['text']
+        if text == 'fail':
+            control({'kind': 'response', 'id': request_id, 'error': {'code': 'synthesis_failed', 'message': 'no'}})
             continue
+        stream, next_stream = next_stream, next_stream + 2
+        content = {'type': 'audio', 'mode': MODE, 'format': audio_format, 'sample_rate_hz': 8000, 'channels': 1}
         if MODE == 'complete':
-            write_control({'kind': 'response', 'id': request_id, 'result': {'audio': {
-                'format': 'audio/wav;codec=pcm_s16le', 'sample_rate_hz': 8000,
-                'channels': 1, 'byte_length': len(wav)
-            }}})
-            write_audio(wav)
+            content['byte_length'] = len(wav)
+        control({'kind': 'event', 'event': 'stream.open', 'params': {
+            'stream': stream, 'request_id': request_id, 'content': content}})
+        body = wav if MODE == 'complete' else pcm
+        if text.startswith('hold') or text.startswith('cancel'):
+            data(stream, body[:401])
+            held[request_id] = (stream, text, body[401:])
+            continue
+        data(stream, body[:401])
+        data(stream, body[401:], 1)
+        control({'kind': 'response', 'id': request_id, 'result': {'audio': {'stream': stream}}})
+    elif method == 'synthesis.cancel':
+        target = message['params']['request_id']
+        if target not in held:
+            control({'kind': 'response', 'id': request_id, 'result': {'accepted': False}})
+            continue
+        stream, text, rest = held.pop(target)
+        if text == 'cancel-original-first':
+            data(stream, rest, 1)
+            control({'kind': 'response', 'id': target, 'result': {'audio': {'stream': stream}}})
+            control({'kind': 'response', 'id': request_id, 'result': {'accepted': True}})
+        elif text == 'cancel-audio-after':
+            control({'kind': 'response', 'id': request_id, 'result': {'accepted': True}})
+            data(stream, rest)
         else:
-            write_control({'kind': 'event', 'event': 'synthesis.audio_begin', 'params': {
-                'request_id': request_id, 'format': 'audio/pcm;codec=pcm_s16le',
-                'sample_rate_hz': 8000, 'channels': 1
-            }})
-            if text == 'cancel-terminal-first':
-                write_control({'kind': 'response', 'id': request_id,
-                               'error': {'code': 'upstream_failed', 'message': 'upstream failed'}})
-                cancel = read_frame()
-                assert cancel['method'] == 'synthesis.cancel'
-                write_control({'kind': 'response', 'id': cancel['id'], 'result': {'accepted': False}})
-            elif text.startswith('cancel'):
-                cancel = read_frame()
-                assert cancel['method'] == 'synthesis.cancel'
-                assert cancel['params']['request_id'] == request_id
-                if text == 'cancel-original-first':
-                    write_control({'kind': 'response', 'id': request_id,
-                                   'error': {'code': 'cancelled', 'message': 'synthesis was cancelled'}})
-                    write_control({'kind': 'response', 'id': cancel['id'], 'result': {'accepted': True}})
-                else:
-                    write_control({'kind': 'response', 'id': cancel['id'], 'result': {'accepted': True}})
-                    if text == 'cancel-audio-after':
-                        write_audio(pcm)
-                    write_control({'kind': 'response', 'id': request_id,
-                                   'error': {'code': 'cancelled', 'message': 'synthesis was cancelled'}})
-            else:
-                write_audio(pcm)
-                write_audio(pcm)
-                write_control({'kind': 'response', 'id': request_id, 'result': {'audio': {
-                    'format': 'audio/pcm;codec=pcm_s16le', 'sample_rate_hz': 8000,
-                    'channels': 1, 'byte_length': len(pcm) * 2, 'frame_count': 2
-                }}})
+            data(stream, b'', 2)
+            control({'kind': 'response', 'id': request_id, 'result': {'accepted': True}})
+            control({'kind': 'response', 'id': target, 'error': {'code': 'cancelled', 'message': 'cancelled'}})
     elif method == 'session.shutdown':
-        write_control({'kind': 'response', 'id': request_id, 'result': {'accepted': True}})
-        assert read_frame() is None
+        for target, (stream, _, _) in held.items():
+            data(stream, b'', 2)
+            control({'kind': 'response', 'id': target, 'error': {'code': 'cancelled', 'message': 'shutdown'}})
+        control({'kind': 'response', 'id': request_id, 'result': {'accepted': True}})
         break
     else:
         raise AssertionError('unexpected method: ' + method)
@@ -1794,53 +1795,252 @@ while True:
     }
 
     #[test]
-    fn encoded_metadata_is_self_describing_and_strict() {
-        validate_audio_metadata(&json!({"format":"audio/mpeg"}), "audio/mpeg").unwrap();
-        validate_audio_metadata(
-            &json!({"format":"audio/ogg;codecs=opus"}),
-            "audio/ogg;codecs=opus",
-        )
-        .unwrap();
+    fn stream_content_must_match_the_selected_delivery() {
+        let delivery = |mode, format: &str| AudioDelivery {
+            mode,
+            format: format.into(),
+        };
+        let pcm = delivery(DeliveryMode::Incremental, PCM_FORMAT);
+        let content = json!({"type":"audio","mode":"incremental","format":PCM_FORMAT,
+                             "sample_rate_hz":24000,"channels":1});
+        assert!(matches!(open_sink(&content, &pcm, 0), Ok(Sink::Pcm(_))));
+        let mut sized = content.clone();
+        sized["byte_length"] = json!(10);
         assert!(
-            validate_audio_metadata(
-                &json!({"format":"audio/mpeg","sample_rate_hz":24000}),
-                "audio/mpeg"
-            )
-            .is_err()
+            open_sink(&sized, &pcm, 0).is_err(),
+            "incremental with a length"
         );
+        let mut wrong = content.clone();
+        wrong["mode"] = json!("complete");
+        assert!(open_sink(&wrong, &pcm, 0).is_err(), "mode mismatch");
+
+        let mp3 = delivery(DeliveryMode::Complete, "audio/mpeg");
+        let encoded =
+            json!({"type":"audio","mode":"complete","format":"audio/mpeg","byte_length":3});
+        assert!(matches!(
+            open_sink(&encoded, &mp3, 0),
+            Ok(Sink::Complete { .. })
+        ));
+        let mut described = encoded.clone();
+        described["sample_rate_hz"] = json!(24000);
         assert!(
-            validate_audio_metadata(
-                &json!({"format":"audio/ogg;codecs=opus","channels":null}),
-                "audio/ogg;codecs=opus"
-            )
-            .is_err()
+            open_sink(&described, &mp3, 0).is_err(),
+            "encoded audio describes itself"
+        );
+        let mut unsized_ = encoded;
+        unsized_.as_object_mut().unwrap().remove("byte_length");
+        assert!(
+            open_sink(&unsized_, &mp3, 0).is_err(),
+            "complete without a length"
         );
     }
 
     #[test]
-    fn incremental_start_preserves_remote_errors() {
-        let error = json!({
-            "kind": "response",
-            "id": "synth",
-            "error": {"code": "assets_missing", "message": "prepare the selected model"}
-        });
+    fn pcm_feeds_carry_split_samples_and_require_whole_ones() {
+        let mut feed = PcmFeed::with_format(8_000, 2);
+        feed.push(&[1, 2, 3], 0).unwrap();
+        assert_eq!(feed.pending_bytes, 0, "a partial frame waits");
+        feed.push(&[4, 5], 0).unwrap();
+        assert_eq!(feed.pending_bytes, 4);
+        assert!(feed.finish().is_err(), "ends inside a frame");
+        feed.push(&[6, 7, 8], 0).unwrap();
+        feed.finish().unwrap();
+        assert_eq!(feed.total_bytes, 8);
+        assert!(PcmFeed::with_format(8_000, 1).finish().is_err(), "no audio");
+    }
+
+    #[test]
+    fn responses_keep_remote_errors_and_reject_malformed_ones() {
+        let error = json!({"kind":"response","id":"synth",
+                           "error":{"code":"assets_missing","message":"prepare the selected model"}});
         assert!(matches!(
-            response_result_for(&error, "synth"),
+            response_result(&error),
             Err(ProviderError::Remote { code, .. }) if code == "assets_missing"
         ));
-
-        let both = json!({
-            "kind": "response", "id": "synth", "result": {},
-            "error": {"code": "internal", "message": "bad"}
-        });
+        let both = json!({"kind":"response","id":"synth","result":{},
+                          "error":{"code":"internal","message":"bad"}});
         assert!(matches!(
-            response_result_for(&both, "synth"),
+            response_result(&both),
             Err(ProviderError::Protocol(_))
         ));
-        let scalar = json!({"kind": "response", "id": "synth", "result": true});
+        let scalar = json!({"kind":"response","id":"synth","result":true});
         assert!(matches!(
-            response_result_for(&scalar, "synth"),
+            response_result(&scalar),
             Err(ProviderError::Protocol(_))
+        ));
+    }
+
+    /// Drives the worker by hand until `done` holds.
+    #[cfg(unix)]
+    fn drive(worker: &mut Worker, done: impl Fn(&Worker) -> bool) -> Result<(), ProviderError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(worker) {
+            assert!(Instant::now() < deadline, "worker made no progress");
+            worker.dispatch();
+            let Some(client) = worker.client.as_ref() else {
+                return Ok(());
+            };
+            match client.frames.recv_timeout(Duration::from_millis(20)) {
+                Ok(frame) => worker.frame(frame?)?,
+                Err(_) => worker.pump()?,
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn speak(worker: &mut Worker, text: &str) -> (Uuid, crate::playback::NotifierProbe) {
+        let id = Uuid::new_v4();
+        let (completion, probe) = CompletionNotifier::for_test(id);
+        let _ = worker.command(WorkerCommand::Speak {
+            text: text.into(),
+            utterance_options: Map::new(),
+            gain: 0.5,
+            target: OutputTarget::Browser(1),
+            completion,
+        });
+        (id, probe)
+    }
+
+    #[cfg(unix)]
+    fn started_worker(mode: &str) -> Option<(tempfile::TempDir, Worker)> {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = write_runtime_provider(directory.path(), mode)?;
+        let (mut worker, _commands) = runtime_worker(executable, directory.path());
+        let initialization = worker.start_client().unwrap();
+        assert_eq!(initialization.synthesis_slots, 2);
+        Some((directory, worker))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_v1_only_provider_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let Some(executable) = write_runtime_provider(directory.path(), "v1") else {
+            return;
+        };
+        let (mut worker, _commands) = runtime_worker(executable, directory.path());
+        assert!(matches!(
+            worker.start_client(),
+            Err(ProviderError::Protocol(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn complete_and_incremental_speech_reach_playback_and_free_their_slots() {
+        for mode in ["complete", "incremental"] {
+            let Some((_directory, mut worker)) = started_worker(mode) else {
+                return;
+            };
+            let (_, probe) = speak(&mut worker, "Hello");
+            drive(&mut worker, |worker| {
+                worker.queue.is_empty() && worker.active.is_empty()
+            })
+            .unwrap();
+            assert_eq!(
+                probe.outcome(),
+                None,
+                "{mode}: playback holds the completion"
+            );
+            assert!(worker.client.is_some());
+            worker.shutdown().unwrap();
+        }
+    }
+
+    /// Slots bound what runs at once; the rest waits in order, and stopping
+    /// one frees its slot for the next.
+    #[cfg(unix)]
+    #[test]
+    fn speech_beyond_the_slots_waits_and_a_stop_frees_a_slot() {
+        let Some((_directory, mut worker)) = started_worker("incremental") else {
+            return;
+        };
+        let (first, first_probe) = speak(&mut worker, "hold-1");
+        let (_, _second_probe) = speak(&mut worker, "hold-2");
+        let (_, _third_probe) = speak(&mut worker, "hold-3");
+        drive(&mut worker, |worker| {
+            worker.active.len() == 2 && worker.active.iter().all(|item| item.received > 0)
+        })
+        .unwrap();
+        assert_eq!(worker.queue.len(), 1, "the third waits for a slot");
+
+        worker.stop(first).unwrap();
+        assert_eq!(first_probe.outcome(), None, "the stop's answer is its end");
+        drive(&mut worker, |worker| {
+            worker.queue.is_empty()
+                && worker.cancellations.is_empty()
+                && worker.active.len() == 2
+                && worker.active.iter().all(|item| item.playback_id != first)
+        })
+        .unwrap();
+        // Shutdown ends both held syntheses through the provider.
+        worker.shutdown().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_remote_error_fails_only_its_speech() {
+        use crate::playback::BackendCompletion;
+        let Some((_directory, mut worker)) = started_worker("complete") else {
+            return;
+        };
+        let (_, failed) = speak(&mut worker, "fail");
+        let (_, fine) = speak(&mut worker, "Hello");
+        drive(&mut worker, |worker| {
+            worker.queue.is_empty() && worker.active.is_empty()
+        })
+        .unwrap();
+        assert!(matches!(
+            failed.outcome(),
+            Some(BackendCompletion::Failed(_))
+        ));
+        assert_eq!(fine.outcome(), None);
+        assert!(worker.client.is_some(), "the provider stays up");
+        worker.shutdown().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_order_violations_are_provider_failures() {
+        for (text, expected) in [
+            ("cancel-audio-after", "audio after accepting"),
+            ("cancel-original-first", "after the synthesis terminal"),
+        ] {
+            let Some((_directory, mut worker)) = started_worker("incremental") else {
+                return;
+            };
+            let (id, _probe) = speak(&mut worker, text);
+            drive(&mut worker, |worker| {
+                worker.active.first().is_some_and(|item| item.received > 0)
+            })
+            .unwrap();
+            worker.stop(id).unwrap();
+            let error = drive(&mut worker, |_| false).unwrap_err();
+            assert!(error.to_string().contains(expected), "{text}: {error}");
+            worker.client.take().unwrap().terminate();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_speech_stops_quietly_and_shutdown_fails_the_rest() {
+        use crate::playback::BackendCompletion;
+        let directory = tempfile::tempdir().unwrap();
+        let Some(executable) = write_runtime_provider(directory.path(), "complete") else {
+            return;
+        };
+        let (mut worker, _commands) = runtime_worker(executable, directory.path());
+        let (first, first_probe) = speak(&mut worker, "Hello");
+        let (_, second_probe) = speak(&mut worker, "Hello");
+        assert_eq!(worker.queue.len(), 2);
+        worker.stop(first).unwrap();
+        assert_eq!(worker.queue.len(), 1);
+        assert_eq!(first_probe.outcome(), None, "no second terminal event");
+        worker.shutdown().unwrap();
+        assert!(matches!(
+            second_probe.outcome(),
+            Some(BackendCompletion::Failed(_))
         ));
     }
 
@@ -1886,57 +2086,6 @@ while True:
     }
 
     #[cfg(unix)]
-    fn runtime_client(
-        executable: &Path,
-        directory: &Path,
-        mode: super::super::DeliveryMode,
-    ) -> Client {
-        let mut client = Client::spawn(executable, "fake", SessionKind::Runtime, &[]).unwrap();
-        let selected = client
-            .initialize(
-                &runtime_tts(),
-                &directory.join("data"),
-                &directory.join("cache"),
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(selected.audio_deliveries[0].mode, mode);
-        client
-    }
-
-    #[cfg(unix)]
-    fn next_provider_frame(client: &Client) -> Frame {
-        client
-            .frames
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap()
-    }
-
-    #[cfg(unix)]
-    fn begin_synthesis(client: &mut Client, text: &str) -> String {
-        let audio_delivery = client
-            .runtime_initialization
-            .as_ref()
-            .unwrap()
-            .audio_deliveries[0]
-            .clone();
-        let request_id = client.next_request_id();
-        write_request(
-            client.writer().unwrap(),
-            &request_id,
-            "synthesis.start",
-            json!({
-                "text": text,
-                "audio_delivery": audio_delivery,
-                "utterance_options": {},
-            }),
-        )
-        .unwrap();
-        request_id
-    }
-
-    #[cfg(unix)]
     fn runtime_worker(executable: PathBuf, directory: &Path) -> (Worker, Sender<WorkerCommand>) {
         let (commands, receiver) = crossbeam_channel::bounded(4);
         (
@@ -1954,241 +2103,6 @@ while True:
             ),
             commands,
         )
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fake_runtime_complete_frames_are_response_then_correlated_wav() {
-        let directory = tempfile::tempdir().unwrap();
-        let Some(executable) = write_runtime_provider(directory.path(), "complete") else {
-            return;
-        };
-        let mut client = runtime_client(
-            &executable,
-            directory.path(),
-            super::super::DeliveryMode::Complete,
-        );
-        let request_id = begin_synthesis(&mut client, "complete");
-
-        let Frame::Control(response) = next_provider_frame(&client) else {
-            panic!("complete audio arrived before its response metadata");
-        };
-        let audio = response_result_for(&response, &request_id).unwrap()["audio"].clone();
-        validate_audio_metadata(&audio, "audio/wav;codec=pcm_s16le").unwrap();
-        let Frame::Audio(wav) = next_provider_frame(&client) else {
-            panic!("complete response was not followed by audio");
-        };
-        assert_eq!(audio["byte_length"].as_u64(), Some(wav.len() as u64));
-        validate_pcm_wav(&wav, &audio).unwrap();
-        client.shutdown().unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fake_runtime_incremental_frames_are_begin_pcm_then_correlated_terminal() {
-        let directory = tempfile::tempdir().unwrap();
-        let Some(executable) = write_runtime_provider(directory.path(), "incremental") else {
-            return;
-        };
-        let mut client = runtime_client(
-            &executable,
-            directory.path(),
-            super::super::DeliveryMode::Incremental,
-        );
-        let request_id = begin_synthesis(&mut client, "incremental");
-
-        let Frame::Control(begin) = next_provider_frame(&client) else {
-            panic!("incremental audio arrived before audio_begin");
-        };
-        assert_eq!(begin["kind"], "event");
-        assert_eq!(begin["event"], "synthesis.audio_begin");
-        assert_eq!(begin["params"]["request_id"], request_id);
-        assert_eq!(begin["params"]["sample_rate_hz"], 8_000);
-        assert_eq!(begin["params"]["channels"], 1);
-
-        let mut bytes = 0_u64;
-        for _ in 0..2 {
-            let Frame::Audio(pcm) = next_provider_frame(&client) else {
-                panic!("incremental PCM frame was replaced by control data");
-            };
-            assert!(!pcm.is_empty() && pcm.len().is_multiple_of(2));
-            bytes += pcm.len() as u64;
-        }
-        let Frame::Control(terminal) = next_provider_frame(&client) else {
-            panic!("incremental stream omitted its terminal response");
-        };
-        let audio = &response_result_for(&terminal, &request_id).unwrap()["audio"];
-        validate_audio_metadata(audio, "audio/pcm;codec=pcm_s16le").unwrap();
-        assert_eq!(audio["byte_length"].as_u64(), Some(bytes));
-        assert_eq!(audio["frame_count"].as_u64(), Some(2));
-        client.shutdown().unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fake_runtime_rejects_incremental_request_correlation_mismatch() {
-        let directory = tempfile::tempdir().unwrap();
-        let Some(executable) = write_runtime_provider(directory.path(), "incremental") else {
-            return;
-        };
-        let (mut worker, _commands) = runtime_worker(executable, directory.path());
-        worker.start_client().unwrap();
-        let request_id = begin_synthesis(worker.client.as_mut().unwrap(), "wrong-correlation");
-        let mut completion = None;
-        let error = worker
-            .receive_incremental(
-                &request_id,
-                "audio/pcm;codec=pcm_s16le",
-                Instant::now() + Duration::from_secs(2),
-                1.0,
-                &OutputTarget::SystemDefault,
-                &mut completion,
-            )
-            .unwrap_err();
-        assert!(
-            matches!(error, ProviderError::Protocol(message) if message.contains("request ID mismatch"))
-        );
-        let mut client = worker.client.take().unwrap();
-        client.terminate();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn fake_runtime_cancellation_correlates_both_terminal_responses() {
-        let directory = tempfile::tempdir().unwrap();
-        let Some(executable) = write_runtime_provider(directory.path(), "incremental") else {
-            return;
-        };
-        let (mut worker, _commands) = runtime_worker(executable, directory.path());
-        worker.start_client().unwrap();
-        let request_id = begin_synthesis(worker.client.as_mut().unwrap(), "cancel");
-        worker.active_request_id = Some(request_id.clone());
-        worker.active_playback_id = Some(Uuid::new_v4());
-        let Frame::Control(begin) = next_provider_frame(worker.client.as_ref().unwrap()) else {
-            panic!("cancellable synthesis omitted audio_begin");
-        };
-        assert_eq!(begin["params"]["request_id"], request_id);
-
-        worker.cancel_current().unwrap();
-        assert!(
-            worker.client.is_some(),
-            "successful cancellation killed the client"
-        );
-        worker.active_request_id = None;
-        worker.active_playback_id = None;
-        worker.client.take().unwrap().shutdown().unwrap();
-    }
-
-    #[cfg(unix)]
-    fn cancellation_worker(text: &str) -> Option<(Worker, String)> {
-        let directory = tempfile::tempdir().unwrap();
-        let executable = write_runtime_provider(directory.path(), "incremental")?;
-        let (mut worker, _commands) = runtime_worker(executable, directory.path());
-        worker.start_client().unwrap();
-        let request_id = begin_synthesis(worker.client.as_mut().unwrap(), text);
-        worker.active_request_id = Some(request_id.clone());
-        worker.active_playback_id = Some(Uuid::new_v4());
-        let Frame::Control(begin) = next_provider_frame(worker.client.as_ref().unwrap()) else {
-            panic!("cancellable synthesis omitted audio_begin");
-        };
-        assert_eq!(begin["params"]["request_id"], request_id);
-        Some((worker, request_id))
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cancellation_lost_race_requires_terminal_before_false_response() {
-        let Some((mut worker, _request_id)) = cancellation_worker("cancel-terminal-first") else {
-            return;
-        };
-        worker.cancel_current().unwrap();
-        worker.active_request_id = None;
-        worker.active_playback_id = None;
-        worker.client.take().unwrap().shutdown().unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cancellation_rejects_audio_after_acceptance() {
-        let Some((mut worker, _request_id)) = cancellation_worker("cancel-audio-after") else {
-            return;
-        };
-        let error = worker.cancel_current().unwrap_err();
-        assert!(
-            matches!(error, ProviderError::Protocol(message) if message.contains("audio after accepting"))
-        );
-        worker.client.as_mut().unwrap().terminate();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cancellation_rejects_acceptance_after_original_terminal() {
-        let Some((mut worker, _request_id)) = cancellation_worker("cancel-original-first") else {
-            return;
-        };
-        let error = worker.cancel_current().unwrap_err();
-        assert!(
-            matches!(error, ProviderError::Protocol(message) if message.contains("after the synthesis terminal"))
-        );
-        worker.client.as_mut().unwrap().terminate();
-    }
-
-    /// Several devices can start speech at once (Play test: every device that
-    /// can play). The provider synthesizes one utterance at a time, so speech
-    /// arriving meanwhile waits its turn instead of failing.
-    #[cfg(unix)]
-    #[test]
-    fn speech_arriving_during_synthesis_waits_its_turn() {
-        use crate::playback::BackendCompletion;
-        let directory = tempfile::tempdir().unwrap();
-        let Some(executable) = write_runtime_provider(directory.path(), "complete") else {
-            return;
-        };
-        let (mut worker, commands) = runtime_worker(executable, directory.path());
-        let speak = |id: Uuid| {
-            let (completion, probe) = CompletionNotifier::for_test(id);
-            let command = WorkerCommand::Speak {
-                text: "Hello".into(),
-                utterance_options: Map::new(),
-                gain: 0.5,
-                target: OutputTarget::Browser(1),
-                completion,
-            };
-            (command, probe)
-        };
-
-        // Arrives mid-synthesis: queued, not failed.
-        let (first, first_probe) = speak(Uuid::new_v4());
-        let (second, second_probe) = speak(Uuid::new_v4());
-        commands.send(first).unwrap();
-        commands.send(second).unwrap();
-        assert!(!worker.handle_waiting_command("active").unwrap());
-        assert!(!worker.handle_waiting_command("active").unwrap());
-        assert_eq!(worker.deferred.len(), 2);
-        assert_eq!(first_probe.outcome(), None);
-        assert_eq!(second_probe.outcome(), None);
-
-        // Stopping a queued one removes it; the stop's answer is its end.
-        let first_id = match &worker.deferred[0] {
-            WorkerCommand::Speak { completion, .. } => completion.playback_id(),
-            _ => unreachable!(),
-        };
-        let (response, answer) = crossbeam_channel::bounded(1);
-        commands
-            .send(WorkerCommand::Stop {
-                playback_id: first_id,
-                response,
-            })
-            .unwrap();
-        assert!(!worker.handle_waiting_command("active").unwrap());
-        assert!(answer.try_recv().unwrap().is_ok());
-        assert_eq!(worker.deferred.len(), 1);
-        assert_eq!(first_probe.outcome(), None, "no second terminal event");
-
-        // Shutting down fails what's still waiting.
-        worker.fail_deferred();
-        assert!(worker.deferred.is_empty());
-        assert!(matches!(second_probe.outcome(), Some(BackendCompletion::Failed(_))));
     }
 
     #[cfg(unix)]

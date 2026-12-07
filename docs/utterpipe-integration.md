@@ -1,12 +1,15 @@
-# Agent Speak UtterPipe v1 integration
+# Agent Speak UtterPipe integration
 
 - Status: implemented host contract
 - Agent Speak profile schema: `1`
-- UtterPipe protocol: `utterpipe.tts/1` over `UTP1` framing
+- UtterPipe protocol: `utterpipe.tts/2` only: a `UTP1` hello, then `UTP2`
+  framing
 - Utterance schema profile: `utterpipe.utterance-options/1`
 
-The [UtterPipe v1 specification](https://github.com/4piu/utterpipe/blob/master/docs/SPEC.md)
-is normative for the wire protocol. This document records Agent Speak's host
+The [UtterPipe v2 specification](https://github.com/4piu/utterpipe/blob/master/docs/SPEC-V2.md),
+with the [v1 specification](https://github.com/4piu/utterpipe/blob/master/docs/SPEC.md)
+for what v2 keeps, is normative for the wire protocol. A provider that
+implements only protocol major 1 is refused at the hello. This document records Agent Speak's host
 policy and implementation boundary. Provider repositories separately specify
 their engine-specific options, catalogs, assets, and upstream behavior.
 
@@ -140,17 +143,21 @@ publication.
 
 ## Handshake and initialization
 
-Every process begins with `protocol.hello`, offering only protocol major 1 and
-`utterpipe.utterance-options/1`. Agent Speak verifies:
+Every process begins with `protocol.hello`, offering only protocol major 2, no
+extensions, and `utterpipe.utterance-options/1`. Agent Speak verifies:
 
-- protocol, framing, provider identity, and SemVer;
+- protocol major 2, `UTP2` framing, provider identity, and SemVer;
+- `max_slots` with at least one synthesis slot, and no extension it did not
+  offer;
 - capability promises and generic catalog/import descriptors;
 - bounded closed fixed-configuration schemas;
 - a registered complete delivery and all known exact audio pairs;
 - forward-compatible unknown capabilities and well-formed future audio pairs.
 
-Runtime initialization sends the opaque `provider_options`, paths, effective
-limits, and an ordered intersection of pairs both sides advertised. A configured
+Runtime initialization asks for up to eight synthesis slots (fewer when the
+provider's `max_slots` is lower), sets a 2 MiB initial stream window, and
+sends the opaque `provider_options`, paths, effective limits, and an ordered
+intersection of pairs both sides advertised. A configured
 `audio_deliveries` list supplies the host order; otherwise Agent Speak prefers
 incremental Ogg Opus, MP3, then raw PCM16, followed by complete Ogg Opus, MP3,
 and PCM16 WAV. It does not offer AAC or FLAC because its playback path does not
@@ -188,28 +195,41 @@ provider option namespace.
 
 ## Runtime and recovery
 
-`serve` starts one provider worker and keeps its process warm for sequential
-synthesis. The playback actor sends text, frozen per-request options, gain,
-output target, and completion notification to that worker without blocking
-queue control.
+`serve` starts one provider worker and keeps its process warm. The playback
+actor sends text, frozen per-request options, gain, output target, and
+completion notification to that worker without blocking queue control.
 
-Only one synthesis is active. During work, interruption or shutdown remains
-responsive. Agent Speak never retries an active or partly audible utterance. If
+Speech waits in one first-come, first-served queue and starts while the
+provider has a free synthesis slot, so several syntheses run at once. Each
+gets its own audio stream and credit: a long utterance never holds up a short
+one. Whether speeches for one device overlap is the playback concurrency mode
+of each call (`enqueue`, `interrupt`, or `mix` up to
+`playback.maximum_mix_streams`); the worker imposes no order of its own.
+
+Stopping a synthesis sends `synthesis.cancel`. Agent Speak checks the provider
+keeps SPEC-V2's cancellation order (stream end or abort, then the cancel
+response, then the synthesis's terminal response); a violation, an unknown
+stream, or an unanswered cancel past the one-second grace is a provider failure.
+A provider failure fails every active synthesis. During work, interruption or
+shutdown remains responsive. Agent Speak never retries an active or partly audible utterance. If
 the process crashes, the active job fails; before later speech, the worker may
 start one clean replacement. The replacement must return the exact startup
 audio delivery set, schema, digest, and configured defaults or speech fails closed. A second failure
 leaves provider TTS unavailable.
 
-Normal shutdown sends `session.shutdown`, closes stdin, waits three seconds,
+Normal shutdown first cancels active syntheses, then sends `session.shutdown`,
+closes stdin, waits three seconds,
 then terminates the dedicated Unix process group or Windows kill-on-close Job
 Object and reaps the child. Cancellation has a one-second grace; unsupported or
 stuck cancellation terminates the process.
 
 ## Audio and backpressure
 
-Agent Speak enforces a 256 MiB cumulative transport ceiling and sets the
-reader's pre-allocation limit before each request: 1 MiB per incremental frame
-or the full bounded complete-result ceiling.
+Agent Speak enforces a 256 MiB cumulative ceiling per synthesis and 1 MiB per
+data frame. Credit returns in batches of at least 64 KiB as audio leaves the
+host's hands: complete audio on receipt, raw PCM as it enters playback, encoded
+audio as the decoder takes it. A provider that sends past its credit, or
+stalls past the synthesis timeout while it holds credit, fails.
 
 - Complete PCM16 WAV is container-validated and decoder-preflighted before
   playback. Complete MP3/Ogg Opus is decoded through the same bounded path used
@@ -220,8 +240,8 @@ or the full bounded complete-result ceiling.
   boundaries and validates the actual encoded stream while decoding.
 - Playback starts at a 200 ms target prebuffer, or after successful generation
   for shorter audio. At most two seconds of decoded samples and four bounded
-  encoded/decoded handoff items are queued; pipe backpressure slows the
-  producer.
+  encoded/decoded handoff items are queued per synthesis; withheld credit
+  slows that synthesis only.
 - Provider generation completion and audible playback completion remain
   distinct. Queue acceptance never claims the speech was heard.
 
