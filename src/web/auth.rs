@@ -38,8 +38,6 @@ pub const SESSION_IDLE: i64 = 30 * 24 * 60 * 60;
 /// The cookie outlives any server-side session (400 days is the browser
 /// cap); the server decides when a session ends.
 const COOKIE_MAX_AGE: i64 = 400 * 24 * 60 * 60;
-/// Sensitive actions need a password entered this recently (security-model.md §6.1).
-pub const FRESH_SIGN_IN: i64 = 15 * 60;
 
 const COOKIE: &str = "ask_session";
 const SECURE_COOKIE: &str = "__Host-ask_session";
@@ -119,11 +117,6 @@ impl AuthState {
             .ok()?
             .ok()?
     }
-}
-
-/// Whether a session's password was entered recently enough for a sensitive action.
-pub fn is_fresh(session: &Session, now: i64) -> bool {
-    now - session.created_at < FRESH_SIGN_IN
 }
 
 fn session_cookie(headers: &HeaderMap) -> Option<String> {
@@ -461,19 +454,5 @@ mod tests {
             "theme=dark; ask_session=ask_session_abc".parse().unwrap(),
         );
         assert_eq!(session_cookie(&headers).as_deref(), Some("ask_session_abc"));
-    }
-
-    #[test]
-    fn freshness_is_measured_from_the_password_entry() {
-        let session = Session {
-            user: crate::store::User {
-                id: crate::store::UserId::for_tests(1),
-                name: "admin".into(),
-                is_admin: true,
-            },
-            created_at: 1_000,
-        };
-        assert!(is_fresh(&session, 1_000 + FRESH_SIGN_IN - 1));
-        assert!(!is_fresh(&session, 1_000 + FRESH_SIGN_IN));
     }
 }

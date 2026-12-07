@@ -351,13 +351,6 @@ impl WorkspaceId {
     }
 }
 
-#[cfg(test)]
-impl UserId {
-    pub(crate) fn for_tests(id: i64) -> Self {
-        Self(id)
-    }
-}
-
 /// The hardware ID that stands for the operating system's default output.
 pub const SYSTEM_DEFAULT_HARDWARE_ID: &str = "system-default";
 
@@ -726,20 +719,6 @@ impl Store {
             )?;
         }
         Ok(identity)
-    }
-
-    /// Whether a token is still live; checked by open MCP sessions so that
-    /// revoking a token ends them.
-    pub fn agent_token_is_live(&self, token_id: i64) -> Result<bool> {
-        Ok(self
-            .lock()
-            .query_row(
-                "SELECT revoked_at IS NULL FROM agent_tokens WHERE id = ?1",
-                params![token_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(false))
     }
 
     /// A user and their password hash, for sign-in.
@@ -1684,10 +1663,12 @@ mod tests {
         let (store, alice, _) = store_with_two_users();
         let workspace = store.user(alice.id).workspace(DEFAULT_WORKSPACE).unwrap();
         let secret = workspace.create_token("ci", "cli").unwrap();
-        let identity = store
-            .authenticate_agent(secret.expose(), None)
-            .unwrap()
-            .unwrap();
+        assert!(
+            store
+                .authenticate_agent(secret.expose(), None)
+                .unwrap()
+                .is_some()
+        );
         workspace.revoke_token("ci", "cli").unwrap();
         assert!(
             store
@@ -1695,7 +1676,6 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(!store.agent_token_is_live(identity.token_id).unwrap());
         assert!(workspace.tokens().unwrap().is_empty());
         workspace.create_token("ci", "cli").unwrap();
         assert!(matches!(
