@@ -33,7 +33,6 @@
 <dl class="facts">
 <div><dt>Connection</dt><dd><span class="fact-icon" id="connection-icon">{{ crate::web::pages::icon("signal", 16)|safe }}</span><span id="connection">Connecting</span></dd></div>
 <div><dt>Data today</dt><dd id="data">0 KB</dd></div>
-<div><dt>Background play</dt><dd id="background">On</dd></div>
 <div><dt>Sound goes to</dt><dd>Chosen on the device</dd></div>
 </dl>
 </div>
@@ -58,19 +57,6 @@
 </header>
 <section class="phone-card rows">
 <div class="setting"><span class="text"><strong id="set-text">Show what's said</strong><span>Live only, never on the lock screen.</span></span><button class="switch" type="button" role="switch" aria-checked="true" aria-labelledby="set-text" id="show-text"></button></div>
-<details class="setting fold">
-<summary><span class="text"><strong>Keep playing in the background</strong><span id="background-summary">On</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
-<div class="fold-body tight">
-<label class="field-label" for="keep-level">Keep-alive level (Android)</label>
-<select class="phone-input" id="keep-level">
-<option value="-66">−66 dBFS (recommended)</option>
-<option value="-60">−60 dBFS</option>
-<option value="-46">−46 dBFS (may be faintly audible)</option>
-<option value="off">Off</option>
-</select>
-<span class="hint">An inaudible tone keeps the page awake.</span>
-</div>
-</details>
 </section>
 <section class="phone-card rows">
 <details class="setting fold" id="diagnostics">

@@ -84,6 +84,8 @@ pub fn routes(auth: AuthState, setup: ListenSetup) -> Router {
     Router::new()
         .route("/listen", get(listen_page))
         .route("/listen/device", post(listen_here))
+        .route("/listen/whoami", get(whoami))
+        .route("/listen/this-browser", post(this_browser))
         .route("/listen/code", post(use_code))
         .route("/listen/events", get(events))
         .route("/listen/forget", post(forget))
@@ -162,14 +164,14 @@ impl ListenState {
         .ok()?
     }
 
-    /// Register a browser device for `user`; on success, the response that
-    /// hands this browser its credential.
+    /// Register a browser device for `user`; on success, the device and the
+    /// cookie that hands this browser its credential.
     async fn register(
         &self,
         user: UserId,
         form: &DeviceForm,
         https: bool,
-    ) -> Result<Response, String> {
+    ) -> Result<(crate::store::Device, HeaderValue), String> {
         // What was typed is the display name; the ID is made from it
         // ("Kitchen iPad" → `kitchen-ipad`), unique among the user's devices.
         let label = crate::store::clean_label(&form.name).map_err(|error| error.to_string())?;
@@ -192,14 +194,7 @@ impl ListenState {
         .await
         .map_err(|_| "the device wasn't saved".to_owned())?;
         match created {
-            Ok((_, credential)) => {
-                let mut response = Redirect::to("/listen").into_response();
-                response.headers_mut().insert(
-                    header::SET_COOKIE,
-                    set_device_cookie(credential.expose(), https),
-                );
-                Ok(response)
-            }
+            Ok((device, credential)) => Ok((device, set_device_cookie(credential.expose(), https))),
             Err(error @ (StoreError::AlreadyExists(_) | StoreError::InvalidName(_) | StoreError::InvalidLabel)) => {
                 Err(error.to_string())
             }
@@ -374,7 +369,7 @@ async fn listen_here(
     };
     let user = session.user.id;
     match state.register(user, &form, client.https).await {
-        Ok(response) => response,
+        Ok((_, cookie)) => with_cookie(Redirect::to("/listen").into_response(), cookie),
         Err(message) => {
             let mut view = ListenPage::form(true, &form.name, Some(message));
             view.known_tags = state.known_tags(user).await;
@@ -427,8 +422,98 @@ async fn use_code(
         tags: Vec::new(),
     };
     match state.register(user, &untagged, client.https).await {
-        Ok(response) => response,
+        Ok((_, cookie)) => with_cookie(Redirect::to("/listen").into_response(), cookie),
         Err(message) => failed(format!("{message}. Ask for a new code.")),
+    }
+}
+
+fn with_cookie(mut response: Response, cookie: HeaderValue) -> Response {
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    response
+}
+
+/// This browser as the signed-in pages see it (`GET /listen/whoami`). The
+/// device cookie reaches only `/listen/*`, so the shell's script asks here.
+#[derive(serde::Serialize)]
+struct Whoami {
+    /// The ID agents use.
+    id: String,
+    /// The store's key, for Devices' `/browsers/{key}`.
+    key: i64,
+    name: String,
+    enabled: bool,
+}
+
+impl Whoami {
+    fn of(device: crate::store::Device) -> Self {
+        Self {
+            name: device.label.clone().unwrap_or_else(|| device.name.clone()),
+            key: device.id,
+            id: device.name,
+            enabled: device.enabled,
+        }
+    }
+}
+
+fn json(status: StatusCode, body: &impl serde::Serialize) -> Response {
+    let mut response = (status, serde_json::to_string(body).unwrap_or_default()).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// 200 with the device; 204 when this browser isn't one.
+async fn whoami(State(state): State<ListenState>, headers: HeaderMap) -> Response {
+    match state.device_with_tags(&headers).await {
+        Some((_, device)) => json(StatusCode::OK, &Whoami::of(device)),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+/// `POST /listen/this-browser`: Devices' "This browser" switch, the first
+/// time. Signed in, the browser becomes a device at once, named after the
+/// browser ("Firefox on Linux"); switching it on again later is an ordinary
+/// device switch.
+async fn this_browser(
+    State(state): State<ListenState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match state
+        .auth
+        .require_session(&headers, client.https, "/devices")
+        .await
+    {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if let Some((_, device)) = state.device_with_tags(&headers).await {
+        return json(StatusCode::OK, &Whoami::of(device));
+    }
+    let user = session.user.id;
+    let base = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(browser_label)
+        .unwrap_or_else(|| "This browser".into());
+    let (ids, labels) = state.names_in_use(user).await;
+    let taken = |label: &str| {
+        let wanted = label.to_lowercase();
+        labels.contains(&wanted) || ids.iter().any(|id| id.to_lowercase() == wanted)
+    };
+    let label = (1..)
+        .map(|number| if number == 1 { base.clone() } else { format!("{base} {number}") })
+        .find(|label| !taken(label))
+        .expect("a free name");
+    let form = DeviceForm {
+        name: label,
+        code: String::new(),
+        tags: Vec::new(),
+    };
+    match state.register(user, &form, client.https).await {
+        Ok((device, cookie)) => with_cookie(json(StatusCode::CREATED, &Whoami::of(device)), cookie),
+        Err(message) => plain(StatusCode::UNPROCESSABLE_ENTITY, &format!("{message}\n")),
     }
 }
 

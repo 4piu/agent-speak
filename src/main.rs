@@ -194,7 +194,7 @@ async fn run_transports(
             // Settings changed in the web UI (design.md §9).
             let settings = agent_speak::web::settings::SettingsFile::new(&data_dir);
             match settings.load() {
-                Ok(saved) => saved.apply(server.activity()),
+                Ok(saved) => saved.apply(server.activity(), server.devices().groups()),
                 Err(error) => eprintln!(
                     "web settings {}: {error}; using the defaults until Settings is changed",
                     settings.path().display()

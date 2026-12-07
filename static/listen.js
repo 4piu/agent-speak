@@ -43,28 +43,16 @@ function listen(root) {
     });
   }
 
-  // Settings: show what's said; the keep-alive level.
+  // Settings: show what's said.
   let showText = stored.get("show-text", "1") === "1";
-  let level = stored.get("keepalive", "-66");
   const textSwitch = $("show-text");
-  const levelField = $("keep-level");
   textSwitch.setAttribute("aria-checked", String(showText));
-  levelField.value = level;
   textSwitch.addEventListener("click", () => {
     showText = !showText;
     stored.set("show-text", showText ? "1" : "0");
     textSwitch.setAttribute("aria-checked", String(showText));
     if (!showText) { lastLine = null; $("now-line").textContent = "What's said isn't shown on this device."; }
     follow();
-  });
-  levelField.addEventListener("change", () => {
-    level = levelField.value;
-    stored.set("keepalive", level);
-    note("keep-alive level: " + level);
-    keepalive.pause();
-    keepalive.removeAttribute("src");
-    if (wanted && level !== "off") { keepalive.src = keepAliveWav(); play("keep-alive level"); }
-    show();
   });
 
   // "Added 12 Nov": the device's own date, in this browser's language.
@@ -179,9 +167,12 @@ function listen(root) {
   // level was audible). 10 s is exactly 150 cycles starting and ending at
   // zero, so the loop has no seam.
   // A sine of amplitude A has mean power A²/2 (of full scale²).
+  // The keep-alive tone's level: −66 dBFS, tested on Android (poc-findings.md
+  // round 4: 23 min hidden and locked, no freeze, nothing heard).
+  const LEVEL_DBFS = -66;
   function keepAliveWav() {
     const rate = 8000, samples = rate * 10, hz = 15;
-    const dbfs = Number(level) || -66;
+    const dbfs = LEVEL_DBFS;
     const amplitude = Math.sqrt(2 * Math.pow(10, dbfs / 10)) * 32767;
     const buffer = new ArrayBuffer(44 + samples * 2), view = new DataView(buffer);
     const text = (offset, value) => [...value].forEach((ch, i) => view.setUint8(offset + i, ch.charCodeAt(0)));
@@ -244,9 +235,6 @@ function listen(root) {
     $("state").textContent = state;
     $("connection").textContent = !pc ? "Not connected" : connected ? "Good"
       : pc.connectionState === "failed" ? "Lost" : pc.connectionState === "disconnected" ? "Reconnecting" : "Connecting";
-    const background = level === "off" ? "Off" : "On";
-    $("background").textContent = background;
-    $("background-summary").textContent = background;
     if (wanted && pageState() !== reported) report(false);
     meta();
   }
@@ -254,7 +242,6 @@ function listen(root) {
   function play(why) {
     if (pausedByUser) return;
     for (const [element, name] of [[speech, "speech"], [keepalive, "keep-alive"]]) {
-      if (element === keepalive && level === "off") continue;
       if (!wanted || !element.paused) continue;
       if (!(element.srcObject || element.getAttribute("src"))) continue;
       element.play().then(() => { playRefused = false; show(); }).catch((error) => {
@@ -280,6 +267,9 @@ function listen(root) {
       note("connection: " + peer.connectionState);
       show();
       clearTimeout(disconnectTimer);
+      // A new connection starts as Ready on the server; say how this page
+      // really is (it may already need a tap).
+      if (peer.connectionState === "connected") { reported = null; report(false); }
       if (peer.connectionState === "failed") reconnect();
       // Disconnected can recover by itself; rebuild if it doesn't in 8 s.
       if (peer.connectionState === "disconnected") disconnectTimer = setTimeout(reconnect, 8000);
@@ -341,7 +331,7 @@ function listen(root) {
     wanted = true;
     note("listen tapped");
     sentinel();
-    if (level !== "off") keepalive.src = keepAliveWav();
+    keepalive.src = keepAliveWav();
     // Start both elements on the tap itself, so they're unlocked.
     speech.srcObject = new MediaStream();
     play("tap");

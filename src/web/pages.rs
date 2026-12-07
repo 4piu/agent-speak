@@ -82,11 +82,12 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         started: OffsetDateTime::now_utc(),
     };
     Router::new()
-        .route("/", get(home))
+        .route("/", get(activity))
         .route("/history", get(history))
         .route("/devices", get(devices))
         .route("/outputs/{key}", post(change_output))
         .route("/browsers/{id}", post(change_browser))
+        .route("/devices/groups", post(set_group))
         .route("/agents", get(agents).post(connect_agent))
         .route("/agents/guests", post(set_guests))
         .route("/agents/{name}/remove", post(remove_agent))
@@ -94,9 +95,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/settings/history", post(save_history_settings))
         .route("/settings/reach", post(save_reach))
         .route("/events", get(events))
-        .route("/fragments/now", get(now_fragment))
-        .route("/fragments/devices", get(devices_fragment))
-        .route("/fragments/earlier", get(earlier_fragment))
+        .route("/fragments/activity", get(activity_fragment))
         .route("/fragments/stop", get(stop_fragment))
         .route("/stop", post(stop))
         .route("/test", post(test_sentence))
@@ -104,6 +103,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/static/htmx.js", get(htmx_js))
         .route("/static/htmx-sse.js", get(htmx_sse_js))
         .route("/static/app.js", get(app_js))
+        .route("/static/player.js", get(player_js))
         .route("/static/fonts/{file}", get(font))
         .with_state(state)
 }
@@ -137,6 +137,10 @@ async fn htmx_sse_js() -> Response {
 
 async fn app_js() -> Response {
     script(include_str!("../../static/app.js"), "no-cache")
+}
+
+async fn player_js() -> Response {
+    script(include_str!("../../static/player.js"), "no-cache")
 }
 
 /// Inter, Space Grotesk and JetBrains Mono (SIL Open Font License 1.1),
@@ -316,6 +320,13 @@ pub fn icon(name: &str, size: u32) -> String {
             r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>"#
         }
         "moon" => r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#,
+        "sun-moon" => {
+            r#"<path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.3 17.7-1.4 1.4"/><path d="m19.1 4.9-1.4 1.4"/>"#
+        }
+        "log-out" => {
+            r#"<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>"#
+        }
+        "info" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#,
         _ => "",
     };
     let stroke = if name == "stop" { "2.6" } else { "2" };
@@ -477,6 +488,13 @@ fn browser_icon(browser: Option<&str>) -> &'static str {
     }
 }
 
+/// A device an item went to: its ID (for marking "this browser") and its
+/// display name.
+pub struct Target {
+    pub id: String,
+    pub label: String,
+}
+
 /// One activity item as the pages show it.
 pub struct ItemRow {
     pub id: String,
@@ -489,6 +507,10 @@ pub struct ItemRow {
     pub text: Option<String>,
     pub speech: bool,
     pub devices: String,
+    /// The devices it went to, for Activity's chips.
+    pub targets: Vec<Target>,
+    /// "tag phones" when sent to a tag.
+    pub target: String,
     pub sent_to: String,
     pub result: &'static str,
     pub problem: bool,
@@ -530,7 +552,11 @@ fn agent_label(agent: &AgentRef, tokens: &HashMap<i64, String>) -> String {
     }
 }
 
-fn item_row(item: &ActivityItem, tokens: &HashMap<i64, String>) -> ItemRow {
+fn item_row(
+    item: &ActivityItem,
+    tokens: &HashMap<i64, String>,
+    labels: &HashMap<String, String>,
+) -> ItemRow {
     let (result, problem) = match item.state {
         PlaybackState::Accepted => ("Waiting", false),
         PlaybackState::Playing => ("Playing", false),
@@ -551,7 +577,12 @@ fn item_row(item: &ActivityItem, tokens: &HashMap<i64, String>) -> ItemRow {
         }
         ActivityKind::Audio => ("audio file".to_owned(), "Audio file".to_owned()),
     };
-    let devices = item.devices.join(", ");
+    let names: Vec<String> = item
+        .devices
+        .iter()
+        .map(|name| labels.get(&name.to_string()).cloned().unwrap_or_else(|| name.to_string()))
+        .collect();
+    let devices = names.join(", ");
     let reached = if devices.is_empty() {
         "nothing listening".to_owned()
     } else {
@@ -570,6 +601,16 @@ fn item_row(item: &ActivityItem, tokens: &HashMap<i64, String>) -> ItemRow {
         text: item.text.clone(),
         speech: item.kind == ActivityKind::Speech,
         devices,
+        targets: item
+            .devices
+            .iter()
+            .zip(names)
+            .map(|(id, label)| Target { id: id.to_string(), label })
+            .collect(),
+        target: match &item.tag {
+            Some(tag) => format!("tag {tag}"),
+            None => String::new(),
+        },
         sent_to,
         result,
         problem,
@@ -596,13 +637,32 @@ impl AppState {
         self.auth.needs_password().await
     }
 
-    fn anything_playing(&self) -> bool {
-        self.setup
-            .server
-            .activity()
-            .live(None)
-            .iter()
-            .any(|item| item.state == PlaybackState::Playing)
+    /// Save Settings and the device groups as they are now; false if the
+    /// file couldn't be written (the change still holds until a restart).
+    async fn save_settings(&self) -> bool {
+        let file = self.setup.settings.clone();
+        let wanted = crate::web::settings::WebSettings::current(
+            self.setup.server.activity(),
+            self.setup.server.devices().groups(),
+        );
+        matches!(
+            tokio::task::spawn_blocking(move || file.save(&wanted)).await,
+            Ok(Ok(()))
+        )
+    }
+
+    /// Items playing or waiting: Stop all's badge.
+    fn live_count(&self) -> usize {
+        self.setup.server.activity().live(None).len()
+    }
+
+    /// Every device's display name by its ID, for activity lines.
+    async fn device_labels(&self, user: UserId) -> HashMap<String, String> {
+        self.device_rows(user)
+            .await
+            .into_iter()
+            .map(|row| (row.name, row.label))
+            .collect()
     }
 
     /// Every device with its state now: server outputs, then browsers.
@@ -670,7 +730,9 @@ impl AppState {
                     let client = streams.client_info(device.id);
                     let connected = streams.is_connected(device.id);
                     let page_state = report.as_ref().map(|report| report.state);
-                    let status = if !connected {
+                    let status = if !device.enabled {
+                        Status::Off
+                    } else if !connected {
                         Status::Offline
                     } else {
                         match page_state {
@@ -681,7 +743,7 @@ impl AppState {
                         }
                     };
                     let connection = match (status, client.route) {
-                        (Status::Offline, _) => "—".to_owned(),
+                        (Status::Offline | Status::Off, _) => "—".to_owned(),
                         (Status::NeedsTap, _) => "Paused by the browser".to_owned(),
                         (Status::Paused, _) => "Paused on the device".to_owned(),
                         (_, Some("tcp")) => "Connected (backup route, TCP)".to_owned(),
@@ -696,7 +758,7 @@ impl AppState {
                         tags: device.tags,
                         hardware: String::new(),
                         system_default: false,
-                        enabled: true,
+                        enabled: device.enabled,
                         hidden: false,
                         browser: client.browser.unwrap_or_else(|| "—".into()),
                         output: if connected {
@@ -722,27 +784,47 @@ impl AppState {
         rows
     }
 
-    fn items(&self, items: &[ActivityItem], tokens: &HashMap<i64, String>) -> Vec<ItemRow> {
-        items.iter().map(|item| item_row(item, tokens)).collect()
-    }
-
-    fn earlier(&self, tokens: &HashMap<i64, String>) -> EarlierFragment {
-        let ended: Vec<ActivityItem> = self
-            .setup
-            .server
-            .activity()
-            .recent(None, 50)
+    /// Activity's live part: what plays, what waits, what needs a tap, and
+    /// the last few that ended.
+    async fn activity_view(&self, user: UserId) -> ActivityView {
+        let tokens = self.token_names(user).await;
+        let rows = self.device_rows(user).await;
+        let labels: HashMap<String, String> = rows
+            .iter()
+            .map(|row| (row.name.clone(), row.label.clone()))
+            .collect();
+        let activity = self.setup.server.activity();
+        let live: Vec<ItemRow> = activity
+            .live(None)
+            .iter()
+            .map(|item| item_row(item, &tokens, &labels))
+            .collect();
+        let (mut playing, mut waiting): (Vec<_>, Vec<_>) =
+            live.into_iter().partition(|item| item.playing);
+        if playing.is_empty() && !waiting.is_empty() {
+            playing.push(waiting.remove(0));
+        }
+        let groups = self.setup.server.devices().groups();
+        let attention = rows
             .into_iter()
+            .filter(|row| {
+                row.status == Status::NeedsTap
+                    && if row.server { groups.this_computer() } else { groups.browsers() }
+            })
+            .collect();
+        let recent = activity
+            .recent(None, 50)
+            .iter()
             .filter(|item| item.state.is_terminal())
             .take(3)
+            .map(|item| item_row(item, &tokens, &labels))
             .collect();
-        EarlierFragment {
-            items: self.items(&ended, tokens),
+        ActivityView {
+            playing,
+            waiting,
+            attention,
+            recent,
         }
-    }
-
-    fn now(&self, tokens: &HashMap<i64, String>) -> NowFragment {
-        NowFragment::from(self.items(&self.setup.server.activity().live(None), tokens))
     }
 }
 
@@ -751,49 +833,28 @@ impl AppState {
 #[derive(Template)]
 #[template(path = "fragments/stop.html")]
 struct StopButton {
-    playing: bool,
+    live: usize,
 }
 
-/// Home's "Now playing": each playing item a card; waiting ones folded
-/// under the first.
-#[derive(Template)]
-#[template(path = "fragments/now.html")]
-struct NowFragment {
-    playing: Vec<ItemRow>,
-    waiting: Vec<ItemRow>,
-}
-
-impl NowFragment {
-    fn from(items: Vec<ItemRow>) -> Self {
-        let (mut playing, mut waiting): (Vec<_>, Vec<_>) =
-            items.into_iter().partition(|item| item.playing);
-        if playing.is_empty() && !waiting.is_empty() {
-            playing.push(waiting.remove(0));
-        }
-        Self { playing, waiting }
-    }
+pub struct ActivityView {
+    pub playing: Vec<ItemRow>,
+    pub waiting: Vec<ItemRow>,
+    /// Devices that need a tap on the device itself.
+    pub attention: Vec<DeviceRow>,
+    pub recent: Vec<ItemRow>,
 }
 
 #[derive(Template)]
-#[template(path = "fragments/device_lines.html")]
-struct DeviceLines {
-    rows: Vec<DeviceRow>,
+#[template(path = "fragments/activity.html")]
+struct ActivityFragment {
+    view: ActivityView,
 }
 
-#[derive(Template)]
-#[template(path = "fragments/earlier.html")]
-struct EarlierFragment {
-    items: Vec<ItemRow>,
-}
-
-// ---- Home -----------------------------------------------------------------
+// ---- Activity -------------------------------------------------------------
 
 pub struct Step {
     pub number: u8,
     pub title: &'static str,
-    pub text: &'static str,
-    pub action: &'static str,
-    pub href: &'static str,
     pub done: bool,
     pub active: bool,
 }
@@ -803,22 +864,20 @@ pub struct Step {
 struct WelcomePage {
     nav: &'static str,
     can_sign_out: bool,
-    playing: bool,
+    live: usize,
     steps: Vec<Step>,
 }
 
 #[derive(Template)]
-#[template(path = "home.html")]
-struct HomePage {
+#[template(path = "activity.html")]
+struct ActivityPage {
     nav: &'static str,
     can_sign_out: bool,
-    playing: bool,
-    now: NowFragment,
-    devices: DeviceLines,
-    earlier: EarlierFragment,
+    live: usize,
+    view: ActivityView,
 }
 
-async fn home(
+async fn activity(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
     headers: HeaderMap,
@@ -827,9 +886,14 @@ async fn home(
     let user = session.user.id;
     let tokens = state.token_names(user).await;
     let rows = state.device_rows(user).await;
-    let has_browser = rows.iter().any(|row| !row.server);
+    let groups = state.setup.server.devices().groups();
+    let has_device = rows.iter().any(|row| {
+        row.enabled
+            && !row.hidden
+            && if row.server { groups.this_computer() } else { groups.browsers() }
+    });
     let has_agent = !tokens.is_empty();
-    // Activity from agents (not Home's own test) also ends the first run.
+    // Activity from agents (not the page's own test) also ends the first run.
     let agents_spoke = state
         .setup
         .server
@@ -837,83 +901,52 @@ async fn home(
         .recent(None, 50)
         .iter()
         .any(|item| item.agent != AgentRef::Client(Some(Arc::from("Web UI"))));
-    if !(has_browser && has_agent) && !agents_spoke {
+    if !(has_device && has_agent) && !agents_spoke {
         let steps = vec![
             Step {
                 number: 1,
-                title: "Hear it on your phone",
-                text: "Sign in on your phone, then tap Listen.",
-                action: "Add phone",
-                href: "/devices",
-                done: has_browser,
-                active: !has_browser,
+                title: "Choose where to hear it",
+                done: has_device,
+                active: !has_device,
             },
             Step {
                 number: 2,
                 title: "Connect an agent",
-                text: "One command for Claude Code or Codex.",
-                action: "Connect agent",
-                href: "/agents",
                 done: has_agent,
-                active: has_browser && !has_agent,
+                active: has_device && !has_agent,
             },
         ];
         return page(
             StatusCode::OK,
             WelcomePage {
-                nav: "home",
+                nav: "activity",
                 can_sign_out: state.can_sign_out().await,
-                playing: state.anything_playing(),
+                live: state.live_count(),
                 steps,
             },
         );
     }
     page(
         StatusCode::OK,
-        HomePage {
-            nav: "home",
+        ActivityPage {
+            nav: "activity",
             can_sign_out: state.can_sign_out().await,
-            playing: state.anything_playing(),
-            now: state.now(&tokens),
-            devices: DeviceLines {
-                rows: rows.into_iter().filter(|row| !row.hidden).collect(),
-            },
-            earlier: state.earlier(&tokens),
+            live: state.live_count(),
+            view: state.activity_view(user).await,
         },
     )
 }
 
-async fn now_fragment(
+async fn activity_fragment(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/");
-    let tokens = state.token_names(session.user.id).await;
-    page(StatusCode::OK, state.now(&tokens))
-}
-
-async fn earlier_fragment(
-    State(state): State<AppState>,
-    Extension(client): Extension<Client>,
-    headers: HeaderMap,
-) -> Response {
-    let session = signed_in!(state, client, headers, "/");
-    let tokens = state.token_names(session.user.id).await;
-    page(StatusCode::OK, state.earlier(&tokens))
-}
-
-async fn devices_fragment(
-    State(state): State<AppState>,
-    Extension(client): Extension<Client>,
-    headers: HeaderMap,
-) -> Response {
-    let session = signed_in!(state, client, headers, "/");
-    let rows = state.device_rows(session.user.id).await;
     page(
         StatusCode::OK,
-        DeviceLines {
-            rows: rows.into_iter().filter(|row| !row.hidden).collect(),
+        ActivityFragment {
+            view: state.activity_view(session.user.id).await,
         },
     )
 }
@@ -927,7 +960,7 @@ async fn stop_fragment(
     page(
         StatusCode::OK,
         StopButton {
-            playing: state.anything_playing(),
+            live: state.live_count(),
         },
     )
 }
@@ -964,13 +997,28 @@ async fn test_sentence(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
-    let _ = signed_in!(state, client, headers, "/");
-    state
+    let session = signed_in!(state, client, headers, "/");
+    let ids = state
         .setup
         .server
         .speak_from_web("Hello from Agent Speak.")
         .await;
-    done(&headers, "/")
+    if !headers.contains_key("hx-request") {
+        return back("/");
+    }
+    let labels = state.device_labels(session.user.id).await;
+    let devices: Vec<String> = ids
+        .iter()
+        .map(|id| labels.get(id).cloned().unwrap_or_else(|| id.clone()))
+        .collect();
+    page(StatusCode::OK, TestResult { devices: devices.join(", ") })
+}
+
+/// Play test's answer, beside the button.
+#[derive(Template)]
+#[template(path = "fragments/test_result.html")]
+struct TestResult {
+    devices: String,
 }
 
 /// The live feed: `activity` when items change (coalesced), `tick` every
@@ -1032,7 +1080,7 @@ where
 struct HistoryPage {
     nav: &'static str,
     can_sign_out: bool,
-    playing: bool,
+    live: usize,
     items: Vec<ItemRow>,
     only_problems: bool,
     keep_text: bool,
@@ -1057,20 +1105,21 @@ async fn history(
         .map_or("/history", |path| path.as_str());
     let session = signed_in!(state, client, headers, here);
     let tokens = state.token_names(session.user.id).await;
+    let labels = state.device_labels(session.user.id).await;
     let only_problems = query.show == "not-played";
     let activity = state.setup.server.activity();
     let items = activity
         .recent(None, 1_000)
         .iter()
         .filter(|item| !only_problems || item.state == PlaybackState::Failed)
-        .map(|item| item_row(item, &tokens))
+        .map(|item| item_row(item, &tokens, &labels))
         .collect();
     page(
         StatusCode::OK,
         HistoryPage {
-            nav: "home",
+            nav: "activity",
             can_sign_out: state.can_sign_out().await,
-            playing: state.anything_playing(),
+            live: state.live_count(),
             items,
             only_problems,
             keep_text: activity.keep_text(),
@@ -1085,7 +1134,9 @@ async fn history(
 struct DevicesPage {
     nav: &'static str,
     can_sign_out: bool,
-    playing: bool,
+    live: usize,
+    this_computer_on: bool,
+    browsers_on: bool,
     filters: Vec<(String, usize)>,
     filter: String,
     outputs: Vec<DeviceRow>,
@@ -1196,6 +1247,7 @@ async fn devices(
             "That name can't be used: it's another device's name or ID, or longer than 64 characters."
                 .to_owned(),
         ),
+        "save" => Some("Changed, but not saved: it resets when the server restarts.".to_owned()),
         _ => Some("That didn't work.".to_owned()),
     };
     page(
@@ -1203,7 +1255,9 @@ async fn devices(
         DevicesPage {
             nav: "devices",
             can_sign_out: state.can_sign_out().await,
-            playing: state.anything_playing(),
+            live: state.live_count(),
+            this_computer_on: state.setup.server.devices().groups().this_computer(),
+            browsers_on: state.setup.server.devices().groups().browsers(),
             filters: counts.into_iter().collect(),
             filter: query.tag,
             outputs,
@@ -1452,7 +1506,7 @@ async fn change_output(
     }
 }
 
-/// A browser device: rename, tags.
+/// A browser device: on/off, rename, tags.
 async fn change_browser(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
@@ -1475,6 +1529,13 @@ async fn change_browser(
     };
     let open = anchor("browser", &id.to_string());
     let result = match change.action.as_str() {
+        "on" | "off" => {
+            let enabled = change.action == "on";
+            blocking(&state.store, move |store| {
+                store.user(user).set_device_enabled(&device.name, enabled)
+            })
+            .await
+        }
         "rename" => {
             let new_id = change
                 .id
@@ -1521,6 +1582,45 @@ async fn change_browser(
     }
 }
 
+#[derive(Deserialize)]
+struct GroupForm {
+    /// `this-computer` or `browsers`.
+    group: String,
+    /// `on` or `off`.
+    action: String,
+}
+
+/// A group's switch on Devices: off, its devices are hidden and out of
+/// agents' reach. Kept over a restart, with Settings.
+async fn set_group(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<GroupForm>,
+) -> Response {
+    let _ = signed_in!(state, client, headers, "/devices");
+    let on = match form.action.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => return (StatusCode::BAD_REQUEST, "unknown change\n").into_response(),
+    };
+    let groups = state.setup.server.devices().groups();
+    let (this_computer, browsers) = (groups.this_computer(), groups.browsers());
+    match form.group.as_str() {
+        "this-computer" => groups.set(on, browsers),
+        "browsers" => groups.set(this_computer, on),
+        _ => return (StatusCode::BAD_REQUEST, "unknown group\n").into_response(),
+    }
+    if !state.save_settings().await {
+        tracing::warn!(
+            path = %state.setup.settings.path().display(),
+            "device group switches weren't saved"
+        );
+        return back("/devices?error=save");
+    }
+    back("/devices")
+}
+
 // ---- Agents ---------------------------------------------------------------
 
 pub struct AgentRow {
@@ -1541,7 +1641,7 @@ pub struct Command {
 struct AgentsPage {
     nav: &'static str,
     can_sign_out: bool,
-    playing: bool,
+    live: usize,
     agents: Vec<AgentRow>,
     guests: bool,
     /// Shown once, right after connecting.
@@ -1608,7 +1708,7 @@ async fn agents_page(
         AgentsPage {
             nav: "agents",
             can_sign_out: state.can_sign_out().await,
-            playing: state.anything_playing(),
+            live: state.live_count(),
             agents: tokens
                 .into_iter()
                 .map(|token| AgentRow {
@@ -1764,7 +1864,7 @@ pub struct AuditRow {
 struct SettingsPage {
     nav: &'static str,
     can_sign_out: bool,
-    playing: bool,
+    live: usize,
     open: String,
     addresses: Vec<Address>,
     audio: String,
@@ -1872,6 +1972,9 @@ fn audit_text(entry: &AuditEntry) -> String {
             None => format!("Renamed device {detail}"),
         },
         "device.tags" => format!("Changed the tags of {detail}"),
+        "device.label" => format!("Renamed device {detail}"),
+        "device.on" => format!("Switched on {detail}"),
+        "device.off" => format!("Switched off {detail}"),
         "output.save" => format!("Changed output {detail}"),
         "token.create" => format!("Connected agent {detail}"),
         "token.revoke" => format!("Removed agent {detail}"),
@@ -1947,7 +2050,7 @@ async fn settings(
             not_saved: query.error == "save",
             nav: "settings",
             can_sign_out: state.can_sign_out().await,
-            playing: state.anything_playing(),
+            live: state.live_count(),
             open: query.open,
             addresses: reachable(&network.http),
             audio,
@@ -2020,10 +2123,7 @@ async fn save_history_settings(
     {
         activity.set_retention_seconds(seconds);
     }
-    let settings = state.setup.settings.clone();
-    let wanted = crate::web::settings::WebSettings::from_activity(activity);
-    let saved = tokio::task::spawn_blocking(move || settings.save(&wanted)).await;
-    if !matches!(saved, Ok(Ok(()))) {
+    if !state.save_settings().await {
         // In effect now, but not kept over a restart.
         tracing::warn!(
             path = %state.setup.settings.path().display(),

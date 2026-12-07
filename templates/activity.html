@@ -1,0 +1,8 @@
+{% extends "app.html" %}
+{% block title %}Activity · Agent Speak{% endblock %}
+{% block main %}
+<main class="page activity">
+<h1>Activity</h1>
+<div id="activity" class="activity-live" hx-get="/fragments/activity" hx-trigger="sse:activity, sse:tick" hx-target="this" hx-select="unset" hx-swap="innerHTML">{% include "fragments/activity.html" %}</div>
+</main>
+{% endblock %}

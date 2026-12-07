@@ -45,6 +45,29 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 document.addEventListener("htmx:afterSwap", (event) => refresh(event.target));
 
+// One app: links and forms swap only <main>. The header's tab follows the
+// address; a link starts at the top, a change (a switch, a rename) stays put.
+function markTab() {
+  const path = location.pathname;
+  const tab = path === "/" || path.startsWith("/history") ? "/" : "/" + path.split("/")[1];
+  for (const link of document.querySelectorAll(".app-nav a")) {
+    if (link.getAttribute("href") === tab) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+let keepScroll = null;
+document.addEventListener("htmx:beforeRequest", (event) => {
+  const source = event.detail.elt;
+  keepScroll = source && source.tagName === "FORM" ? scrollY : null;
+});
+document.addEventListener("htmx:afterSettle", (event) => {
+  if (!event.detail.target || event.detail.target.id !== "app-main") return;
+  markTab();
+  scrollTo(0, keepScroll ?? 0);
+  keepScroll = null;
+});
+document.addEventListener("htmx:historyRestore", () => { markTab(); refresh(document); });
+
 document.addEventListener("click", (event) => {
   const target = event.target;
 

@@ -546,6 +546,43 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     );
     let phone = cookie_from(&head).unwrap();
     assert!(phone.starts_with("ask_device="));
+
+    // The signed-in pages ask which device this browser is (its credential
+    // reaches only /listen).
+    let (status, head, body) = get("/listen/whoami", &phone);
+    assert_eq!(status, 200, "{head}");
+    assert!(head.contains("cache-control: no-store"), "{head}");
+    assert!(body.contains(r#""id":"phone""#) && body.contains(r#""enabled":true"#), "{body}");
+    assert_eq!(get("/listen/whoami", &session).0, 204, "not a device");
+    let key: i64 = body
+        .split(r#""key":"#)
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|key| key.parse().ok())
+        .unwrap();
+    // Its switch on Devices: off, then on again.
+    let both = format!("{session}; {phone}");
+    assert_eq!(post(&format!("/browsers/{key}"), &form(&both), "action=off").0, 303);
+    assert!(get("/listen/whoami", &phone).2.contains(r#""enabled":false"#));
+    assert_eq!(post(&format!("/browsers/{key}"), &form(&both), "action=on").0, 303);
+    assert!(get("/listen/whoami", &phone).2.contains(r#""enabled":true"#));
+
+    // "This browser", switched on from Devices: a device at once, named
+    // after the browser; asking again changes nothing.
+    let mut firefox = form(&session);
+    firefox.push(("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0".into()));
+    let (status, head, body) = post("/listen/this-browser", &firefox, "");
+    assert_eq!(status, 201, "{head}");
+    assert!(body.contains(r#""name":"Firefox on Linux""#) && body.contains(r#""id":"firefox-on-linux""#), "{body}");
+    let laptop = cookie_from(&head).unwrap();
+    assert!(head.contains("path=/listen; httponly"), "{head}");
+    let (status, _, again) = post("/listen/this-browser", &form(&format!("{session}; {laptop}")), "");
+    assert_eq!(status, 200);
+    assert!(again.contains(r#""id":"firefox-on-linux""#), "{again}");
+    let (status, _, body) = post("/listen/this-browser", &firefox, "");
+    assert_eq!(status, 201);
+    assert!(body.contains(r#""name":"Firefox on Linux 2""#), "a second one gets its own name: {body}");
+    assert_eq!(post("/listen/this-browser", &form(""), "").0, 303, "sign in first");
     let (_, _, page) = get("/listen", &phone);
     assert!(page.contains("data-device=\"phone\""), "{page}");
     assert!(page.contains(">tag: pocket<") && page.contains("Start listening"), "{page}");
@@ -786,16 +823,15 @@ fn the_web_ui_pages_and_their_actions() {
     };
 
     // Every page renders, with no inline script or style (the CSP forbids
-    // them). Home starts with the first-run steps.
+    // them). Activity starts with the first-run steps.
     for (path, expected) in [
         ("/", "Let's get your agents talking"),
         ("/history", "What was said isn't kept"),
         ("/devices", "This computer"),
         ("/agents", "Accept agents without a key"),
         ("/settings", "What agents can reach"),
-        ("/fragments/devices", "Built-in Audio"),
-        ("/fragments/earlier", "Nothing yet"),
-        ("/fragments/stop", "Stop speaking"),
+        ("/fragments/activity", "Nothing playing"),
+        ("/fragments/stop", "Stop all, nothing playing"),
     ] {
         let (status, _, page) = get(path);
         assert_eq!(status, 200, "{path}");
@@ -803,8 +839,15 @@ fn the_web_ui_pages_and_their_actions() {
         assert!(!page.contains("<script>"), "{path} has inline script");
         assert!(!page.contains(" style="), "{path} has inline style");
     }
-    // The admin pages and the listening page link to each other.
-    assert!(get("/").2.contains(r#"href="/listen">Listen</a>"#));
+    // One app: every page has the shell (boosted navigation that swaps only
+    // #app-main, the player and its audio elements, Stop all); the phone
+    // page still links back.
+    let (_, _, page) = get("/devices");
+    assert!(page.contains(r##"hx-select="#app-main""##) && page.contains(r#"id="app-main""#), "{page}");
+    assert!(page.contains("/static/player.js") && page.contains(r#"<audio id="speech""#));
+    assert!(page.contains(r#"class="stop-all""#) && page.contains(" disabled"), "{page}");
+    assert!(!page.contains(r#"href="/listen""#), "no separate listening page to go to");
+    assert_eq!(get("/static/player.js").0, 200);
     assert!(get("/listen").2.contains(r#"class="manage-link" href="/""#));
     // The pages' fonts are served from the binary.
     let (status, head, _) = get("/static/fonts/inter.woff2");
@@ -857,11 +900,10 @@ fn the_web_ui_pages_and_their_actions() {
     // starts on while no output has settings; other hardware starts off.
     let (_, _, page) = get("/devices");
     assert_eq!(page.matches("System default").count(), 1, "{page}");
-    assert!(!page.contains("this-computer"));
-    let lines = get("/fragments/devices").2;
+    assert!(!page.contains(">this-computer<"), "no System default device");
     // Shown by display name (the OS's name until one is given), with the ID
     // agents use beside it.
-    assert!(lines.contains("Built-in Audio") && lines.contains("HDMI Output"));
+    assert!(page.contains("Built-in Audio") && page.contains("HDMI Output"));
     assert!(page.contains("<span class=\"device-id\">built-in-audio</span>"), "{page}");
 
     // Server outputs: tag, rename, switch off, hide.
@@ -910,7 +952,7 @@ fn the_web_ui_pages_and_their_actions() {
     );
     assert!(get("/devices").2.contains(">Desk<"));
     assert_eq!(post("/outputs/builtin", "action=off").0, 303);
-    assert!(get("/fragments/devices").2.contains("Off"));
+    assert!(get("/devices").2.contains("Off"));
     assert_eq!(post("/outputs/builtin", "action=hide").0, 303);
     let (_, _, page) = get("/devices");
     assert!(page.contains("1 hidden") && !page.contains("desk-speakers"));
@@ -918,6 +960,40 @@ fn the_web_ui_pages_and_their_actions() {
     assert_eq!(post("/outputs/builtin", "action=on").0, 303);
     assert!(!get("/devices").2.contains("1 hidden"), "on also unhides");
     assert_eq!(post("/outputs/nope", "action=on").0, 404);
+
+    // Each group has a switch; off hides its devices, and it's kept with
+    // Settings.
+    assert_eq!(post("/devices/groups", "group=this-computer&action=off").0, 303);
+    let (_, _, page) = get("/devices");
+    assert!(!page.contains("Built-in Audio") && page.contains("Add phone"), "{page}");
+    let saved = std::fs::read_to_string(data.join("settings.toml")).unwrap();
+    assert!(saved.contains("this_computer = false"), "{saved}");
+    assert_eq!(post("/devices/groups", "group=browsers&action=off").0, 303);
+    assert!(!get("/devices").2.contains("Add phone"));
+    // Play test answers where it plays; with both groups off, nowhere.
+    let play_test = || {
+        exchange(
+            port,
+            "POST",
+            "/test",
+            &[
+                ("Cookie", session.as_str()),
+                ("Origin", origin.as_str()),
+                ("HX-Request", "true"),
+            ],
+            "",
+        )
+    };
+    let (status, _, body) = play_test();
+    assert_eq!(status, 200);
+    assert!(body.contains("No device ready") && body.contains(r#"href="/devices""#), "{body}");
+    assert_eq!(post("/test", "").0, 303, "without htmx, back to Activity");
+    assert_eq!(post("/devices/groups", "group=kitchen&action=off").0, 400);
+    assert_eq!(post("/devices/groups", "group=this-computer&action=on").0, 303);
+    assert_eq!(post("/devices/groups", "group=browsers&action=on").0, 303);
+    assert!(get("/devices").2.contains("Built-in Audio"));
+    let (_, _, body) = play_test();
+    assert!(body.contains("Playing on Desk"), "by display name: {body}");
 
     // Settings: history (a switch and a choice), what agents can reach.
     assert_eq!(post("/settings/history", "keep_text=1").0, 303);

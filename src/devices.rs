@@ -16,7 +16,10 @@
 use std::{
     collections::HashSet,
     fmt,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -338,8 +341,40 @@ type Discover = dyn Fn() -> Vec<OutputDevice> + Send + Sync;
 /// The last look at the host's outputs, and when it was taken.
 type Discovered = Arc<Mutex<Option<(Instant, Arc<[OutputDevice]>)>>>;
 
+/// The two device groups' switches on Devices (design.md §8): off, a
+/// group's devices are out of agents' reach. Both start on.
+#[derive(Debug)]
+pub struct DeviceGroups {
+    this_computer: AtomicBool,
+    browsers: AtomicBool,
+}
+
+impl Default for DeviceGroups {
+    fn default() -> Self {
+        Self {
+            this_computer: AtomicBool::new(true),
+            browsers: AtomicBool::new(true),
+        }
+    }
+}
+
+impl DeviceGroups {
+    pub fn this_computer(&self) -> bool {
+        self.this_computer.load(Ordering::Relaxed)
+    }
+
+    pub fn browsers(&self) -> bool {
+        self.browsers.load(Ordering::Relaxed)
+    }
+
+    pub fn set(&self, this_computer: bool, browsers: bool) {
+        self.this_computer.store(this_computer, Ordering::Relaxed);
+        self.browsers.store(browsers, Ordering::Relaxed);
+    }
+}
+
 /// Every device an agent could address: the host's outputs that are
-/// switched on, then, in web mode, the user's browser devices.
+/// switched on, then, in web mode, the user's browser devices that are.
 #[derive(Clone)]
 pub struct DeviceDirectory {
     profile: Arc<[OutputOverride]>,
@@ -347,6 +382,7 @@ pub struct DeviceDirectory {
     streams: DeviceStreams,
     discover: Arc<Discover>,
     discovered: Discovered,
+    groups: Arc<DeviceGroups>,
 }
 
 impl DeviceDirectory {
@@ -389,7 +425,13 @@ impl DeviceDirectory {
             streams,
             discover: Arc::new(discover),
             discovered: Arc::default(),
+            groups: Arc::default(),
         }
+    }
+
+    /// The group switches (web mode's Devices page).
+    pub fn groups(&self) -> &DeviceGroups {
+        &self.groups
     }
 
     /// Web mode: output settings, browser devices and workspace limits come
@@ -473,9 +515,10 @@ impl DeviceDirectory {
     pub async fn snapshot(&self, caller: Option<(UserId, WorkspaceId)>) -> (Vec<Device>, Allowed) {
         let Some(store) = self.store.get().cloned() else {
             let outputs = self.server_outputs(None).await;
+            let this_computer = self.groups.this_computer();
             let devices = outputs
                 .iter()
-                .filter(|output| output.enabled)
+                .filter(|output| this_computer && output.enabled)
                 .map(ServerOutput::device)
                 .collect();
             return (devices, Allowed::all());
@@ -508,15 +551,19 @@ impl DeviceDirectory {
         .await;
         match found {
             Ok(Ok((outputs, stored, (names, tags)))) => {
+                let this_computer = self.groups.this_computer();
+                let browsers = self.groups.browsers();
                 let mut devices: Vec<Device> = outputs
                     .iter()
-                    .filter(|output| output.enabled)
+                    .filter(|output| this_computer && output.enabled)
                     .map(ServerOutput::device)
                     .collect();
                 devices.extend(
                     stored
                         .into_iter()
-                        .filter(|device| device.kind == DeviceKind::Browser)
+                        .filter(|device| {
+                            browsers && device.kind == DeviceKind::Browser && device.enabled
+                        })
                         .map(|device| Device {
                             label: device.label.unwrap_or_else(|| device.name.clone()),
                             name: device.name,
@@ -916,6 +963,45 @@ mod tests {
                 .map(|device| device.id.as_str())
                 .collect::<Vec<_>>(),
             ["speakers"]
+        );
+    }
+
+    #[tokio::test]
+    async fn switched_off_devices_and_groups_are_out_of_reach() {
+        let streams = DeviceStreams::default();
+        let directory = DeviceDirectory::with_discovery(
+            &OutputsConfig::default(),
+            streams.clone(),
+            || vec![found("pulse:speakers", "Speakers", true)],
+        );
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        directory.attach_store(store.clone());
+        let owner = store.ensure_owner().unwrap();
+        let (phone, _) = store
+            .user(owner.id)
+            .add_named_browser_device("phone", None, &[])
+            .unwrap();
+        let _listening = streams.subscribe(phone.id).unwrap();
+        let reachable = |directory: DeviceDirectory| async move {
+            let (devices, allowed) = directory.snapshot(None).await;
+            summaries(&devices, &allowed)
+                .into_iter()
+                .map(|device| device.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(reachable(directory.clone()).await, ["speakers", "phone"]);
+
+        store.user(owner.id).set_device_enabled("phone", false).unwrap();
+        assert_eq!(reachable(directory.clone()).await, ["speakers"], "the phone is off");
+        store.user(owner.id).set_device_enabled("phone", true).unwrap();
+
+        directory.groups().set(false, true);
+        assert_eq!(reachable(directory.clone()).await, ["phone"], "This computer is off");
+        directory.groups().set(true, false);
+        assert_eq!(reachable(directory.clone()).await, ["speakers"], "Browsers are off");
+        assert!(
+            store.user(owner.id).set_device_enabled("speakers", false).is_err(),
+            "server outputs switch through their settings"
         );
     }
 

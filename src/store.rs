@@ -856,8 +856,11 @@ impl Store {
         let connection = self.lock();
         let found = connection
             .query_row(
+                // Switched off is still this device: agents can't reach it,
+                // but it can see itself and be switched on again. Removing
+                // the device is what ends its credential.
                 "SELECT id, user_id, last_seen_at FROM devices
-                 WHERE credential_hash = ?1 AND kind = 'browser' AND enabled = 1",
+                 WHERE credential_hash = ?1 AND kind = 'browser'",
                 params![hash(secret)],
                 |row| {
                     Ok((
@@ -1120,6 +1123,30 @@ impl<'a> UserScope<'a> {
             None,
             "user",
             "device.label",
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Switch a browser device on or off. Off, agents can't reach it; it
+    /// keeps its credential, name and tags.
+    pub fn set_device_enabled(&self, name: &str, enabled: bool) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE devices SET enabled = ?3 WHERE user_id = ?1 AND name = ?2 AND kind = 'browser'",
+            params![self.user.0, name, enabled],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(format!("device `{name}`")));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            "user",
+            if enabled { "device.on" } else { "device.off" },
             name,
         )?;
         transaction.commit()?;

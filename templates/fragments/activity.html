@@ -1,0 +1,46 @@
+<section class="section" aria-labelledby="now-heading">
+<h2 id="now-heading">Playing now</h2>
+{% if view.playing.is_empty() %}<p class="empty">Nothing playing.</p>{% endif %}
+{% for item in view.playing %}
+<article class="playing-card">
+<p class="from"><span class="dot{% if item.playing %} playing{% else %} offline{% endif %}"></span>{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% endif %}</p>
+<p class="quote clamped" data-clamp>{{ item.quote }}</p>
+<button class="show-all" type="button" data-show-all hidden>Show all</button>
+{% if !item.targets.is_empty() %}
+<ul class="chips" aria-label="Playing on">
+{% for target in item.targets %}<li class="chip" data-device-id="{{ target.id }}">{{ target.label }}<span class="this-browser-note" hidden> (this browser)</span></li>{% endfor %}
+</ul>
+{% endif %}
+<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="btn skip" type="submit">{{ crate::web::pages::icon("skip", 16)|safe }}Skip</button></form>
+</article>
+{% endfor %}
+</section>
+{% if !view.waiting.is_empty() %}
+<section class="section" aria-labelledby="waiting-heading">
+<h2 id="waiting-heading">Waiting</h2>
+<ul class="list-box">
+{% for item in view.waiting %}
+<li class="waiting-line"><span class="two"><span class="quote-line">{{ item.quote }}</span><span class="meta">{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% else if !item.devices.is_empty() %} · {{ item.devices }}{% endif %}</span></span>
+<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="btn small" type="submit">Skip</button></form></li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
+{% if !view.attention.is_empty() %}
+<section class="section" aria-labelledby="attention-heading">
+<h2 id="attention-heading">Needs attention</h2>
+{% for row in view.attention %}
+<div class="attention-line"><span class="dot attention"></span><span class="what">{{ row.label }} needs a tap</span><a href="/devices?open={{ row.anchor }}">See device</a></div>
+{% endfor %}
+</section>
+{% endif %}
+<section class="section" aria-labelledby="recent-heading">
+<div class="section-head"><h2 id="recent-heading">Recent</h2><a class="link-more" href="/history">See all{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
+{% if view.recent.is_empty() %}<p class="empty">Nothing yet.</p>{% else %}
+<ul class="timeline">
+{% for item in view.recent %}
+<li><span class="time">{{ crate::web::pages::time_tag(item.at, "clock")|safe }}</span><span>{{ item.summary() }}{% if !item.devices.is_empty() %} · {{ item.devices }}{% endif %}{% if item.problem %} · <span class="amber"><strong>{{ item.result }}</strong></span>{% else if item.result == "Skipped" %} · {{ item.result }}{% endif %}</span></li>
+{% endfor %}
+</ul>
+{% endif %}
+</section>

@@ -378,7 +378,8 @@ impl AgentSpeakServer {
 
     /// Home's test sentence, credited to the web UI. Returns how many
     /// devices it went to.
-    pub async fn speak_from_web(&self, text: &str) -> usize {
+    /// Returns the IDs of the devices it plays on.
+    pub async fn speak_from_web(&self, text: &str) -> Vec<String> {
         let caller = Caller {
             agent: AgentRef::Client(Some(Arc::from("Web UI"))),
             ..Caller::LOCAL
@@ -415,7 +416,7 @@ impl AgentSpeakServer {
                 ended_at: Some(now),
             });
         }
-        names.len()
+        names
     }
 
     /// Settings › Voice: the configured speech, read-only.

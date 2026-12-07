@@ -1,26 +1,36 @@
 {% extends "base.html" %}
 {% block head %}
-<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
+<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"scrollIntoViewOnBoost":false}'>
 <script src="/static/htmx.js" defer></script>
 <script src="/static/htmx-sse.js" defer></script>
 <script src="/static/app.js" defer></script>
+<script src="/static/player.js" defer></script>
 {% endblock %}
 {% block body %}
-<div hx-ext="sse" sse-connect="/events">
+{# One app (design.md §8): links and forms swap only #app-main, so this
+   shell, its audio elements and its feed live across pages. #}
+<div class="shell" hx-ext="sse" sse-connect="/events" hx-boost="true" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">
 <header class="app-header">
 <div class="app-header-inner">
-<a class="app-brand" href="/">{{ crate::web::pages::icon("logo", 26)|safe }}<span>Agent Speak</span></a>
+<a class="app-brand" href="/" aria-label="Agent Speak, Activity">{{ crate::web::pages::icon("logo", 26)|safe }}<span class="app-name">Agent Speak</span></a>
 <nav class="app-nav" aria-label="Main">
-<a href="/"{% if nav == "home" %} aria-current="page"{% endif %}>Home</a>
+<a href="/"{% if nav == "activity" %} aria-current="page"{% endif %}>Activity</a>
 <a href="/devices"{% if nav == "devices" %} aria-current="page"{% endif %}>Devices</a>
 <a href="/agents"{% if nav == "agents" %} aria-current="page"{% endif %}>Agents</a>
 <a href="/settings"{% if nav == "settings" %} aria-current="page"{% endif %}>Settings</a>
 </nav>
-<a class="header-link" href="/listen">Listen</a>
-<div id="stop" hx-get="/fragments/stop" hx-trigger="sse:activity" hx-swap="innerHTML">{% include "fragments/stop.html" %}</div>
-{% if can_sign_out %}<form method="post" action="/logout"><button class="sign-out" type="submit">Sign out</button></form>{% endif %}
+<div class="app-actions">
+<button class="sound-button" id="sound-button" type="button" hidden>{{ crate::web::pages::icon("play", 14)|safe }}<span class="long" data-sound-long>Tap to listen</span><span class="short" data-sound-short>Listen</span></button>
+<div id="stop" hx-get="/fragments/stop" hx-trigger="sse:activity" hx-target="this" hx-select="unset" hx-swap="innerHTML">{% include "fragments/stop.html" %}</div>
+<button class="icon-button" type="button" data-theme-cycle aria-label="Theme: Auto" title="Theme: Auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</button>
+{% if can_sign_out %}<form method="post" action="/logout" hx-boost="false"><button class="icon-button" type="submit" aria-label="Sign out" title="Sign out">{{ crate::web::pages::icon("log-out", 20)|safe }}</button></form>{% endif %}
+</div>
 </div>
 </header>
+<div id="app-main" hx-history-elt>
 {% block main %}{% endblock %}
+</div>
+<audio id="speech" playsinline></audio>
+<audio id="keepalive" loop playsinline></audio>
 </div>
 {% endblock %}

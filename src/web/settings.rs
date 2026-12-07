@@ -12,7 +12,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::activity::Activity;
+use crate::{activity::Activity, devices::DeviceGroups};
 
 pub const SETTINGS_FILE: &str = "settings.toml";
 
@@ -23,6 +23,18 @@ const HEADER: &str = "# Written by Agent Speak's web UI (Settings). Read at star
 pub struct WebSettings {
     #[serde(default)]
     pub history: HistorySettings,
+    #[serde(default)]
+    pub devices: DeviceGroupSettings,
+}
+
+/// Devices › the group switches. Missing values are on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceGroupSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub this_computer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browsers: Option<bool>,
 }
 
 /// Settings › History. Missing values keep the built-in defaults.
@@ -36,23 +48,31 @@ pub struct HistorySettings {
 }
 
 impl WebSettings {
-    /// What the activity log is set to now.
-    pub fn from_activity(activity: &Activity) -> Self {
+    /// What the activity log and the device groups are set to now.
+    pub fn current(activity: &Activity, groups: &DeviceGroups) -> Self {
         Self {
             history: HistorySettings {
                 keep_text: Some(activity.keep_text()),
                 retention_seconds: Some(activity.retention_seconds()),
             },
+            devices: DeviceGroupSettings {
+                this_computer: Some(groups.this_computer()),
+                browsers: Some(groups.browsers()),
+            },
         }
     }
 
-    pub fn apply(&self, activity: &Activity) {
+    pub fn apply(&self, activity: &Activity, groups: &DeviceGroups) {
         if let Some(keep) = self.history.keep_text {
             activity.set_keep_text(keep);
         }
         if let Some(seconds) = self.history.retention_seconds {
             activity.set_retention_seconds(seconds);
         }
+        groups.set(
+            self.devices.this_computer.unwrap_or(true),
+            self.devices.browsers.unwrap_or(true),
+        );
     }
 }
 
@@ -106,10 +126,6 @@ impl SettingsFile {
         fs::rename(&temporary, &self.path)
     }
 
-    /// Save what the activity log is set to now.
-    pub fn save_activity(&self, activity: &Activity) -> io::Result<()> {
-        self.save(&WebSettings::from_activity(activity))
-    }
 }
 
 #[cfg(test)]
@@ -117,7 +133,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_settings_survive_a_restart() {
+    fn web_settings_survive_a_restart() {
         let directory = tempfile::tempdir().unwrap();
         let file = SettingsFile::new(directory.path());
         assert_eq!(file.load().unwrap(), WebSettings::default(), "none saved yet");
@@ -125,7 +141,9 @@ mod tests {
         let activity = Activity::default();
         activity.set_keep_text(true);
         activity.set_retention_seconds(604_800);
-        file.save_activity(&activity).unwrap();
+        let groups = DeviceGroups::default();
+        groups.set(true, false);
+        file.save(&WebSettings::current(&activity, &groups)).unwrap();
         let text = fs::read_to_string(file.path()).unwrap();
         assert!(text.starts_with("# Written by Agent Speak"), "{text}");
         #[cfg(unix)]
@@ -136,9 +154,11 @@ mod tests {
         }
 
         let restarted = Activity::default();
-        file.load().unwrap().apply(&restarted);
+        let restarted_groups = DeviceGroups::default();
+        file.load().unwrap().apply(&restarted, &restarted_groups);
         assert!(restarted.keep_text());
         assert_eq!(restarted.retention_seconds(), 604_800);
+        assert!(restarted_groups.this_computer() && !restarted_groups.browsers());
     }
 
     #[test]
