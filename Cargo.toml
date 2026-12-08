@@ -22,7 +22,7 @@ rmcp = { version = "3.1.0", default-features = false, features = ["macros", "sch
 rodio = { version = "0.23.0", default-features = false, features = ["flac", "mp3", "playback", "tracing", "vorbis", "wav"] }
 schemars = { version = "1.2.2", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 serde_json_canonicalizer = "0.4.1"
 sha2 = "0.10.9"
 thiserror = "2.0.19"
