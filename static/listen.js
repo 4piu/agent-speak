@@ -184,10 +184,11 @@ function listen(root) {
     return URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
   }
 
-  // iOS reports another app taking the sound through AudioContext.state
-  // ("interrupted"), not through the media elements. A silent context,
-  // unlocked on the Listen tap, is the sentinel. Engines that never report
-  // "interrupted" never show "Tap to resume".
+  // A silent AudioContext, logged only. On iOS its "interrupted" state can't
+  // tell another app taking the sound from a lock: WebKit stops Web Audio
+  // whenever Safari leaves the foreground (BackgroundProcessPlaybackRestricted),
+  // while <audio> elements play on. A takeover is detected from the speech
+  // element instead (see the "pause" listener).
   function sentinel() {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
@@ -195,8 +196,6 @@ function listen(root) {
       context = new AC();
       context.onstatechange = () => {
         note("audio context: " + context.state);
-        lostToOtherApp = context.state === "interrupted";
-        show();
       };
       const node = context.createConstantSource ? context.createConstantSource() : context.createOscillator();
       const gain = context.createGain();
@@ -369,9 +368,14 @@ function listen(root) {
   });
 
   // Recover by itself: after a system pause, and when the page comes back.
+  // The system pausing the speech element means another app took the sound
+  // (iOS, poc-findings.md rounds 6 and 8); a lock never pauses it, and
+  // Android pauses only the keep-alive. iOS may then report it playing again
+  // while it stays silent, so it needs a tap until one comes.
   for (const element of [speech, keepalive]) {
     element.addEventListener("pause", () => {
       if (!pausedByUser) note((element === speech ? "speech" : "keep-alive") + " paused by the system");
+      if (wanted && !pausedByUser && element === speech) lostToOtherApp = true;
       show();
       setTimeout(() => play("paused"), 1000);
     });
