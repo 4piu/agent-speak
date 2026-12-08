@@ -386,6 +386,9 @@ fn retention_label(seconds: i64) -> String {
     }
 }
 
+/// Settings' activity log: the newest lines shown, the rest folded.
+pub const LOG_SHOWN: usize = 8;
+
 const RETENTION_CHOICES: [i64; 4] = [3_600, 86_400, 604_800, 2_592_000];
 
 /// How often an open page's feed compares the device cards with what it

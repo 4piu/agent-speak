@@ -16,9 +16,9 @@ function localTimes(root) {
     let text;
     if (format === "date") text = day(date);
     else if (format === "day") {
-      text = sameDay(date, now) ? "Today " + clock(date)
-        : sameDay(date, yesterday) ? "Yesterday"
-        : day(date);
+      // A log line: always the time too ("Yesterday" alone says little).
+      text = (sameDay(date, now) ? "Today" : sameDay(date, yesterday) ? "Yesterday" : day(date))
+        + "\u00a0" + clock(date);
     } else text = sameDay(date, now) ? clock(date) : day(date) + " " + clock(date);
     element.textContent = text;
     element.title = date.toLocaleString();

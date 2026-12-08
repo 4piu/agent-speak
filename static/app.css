@@ -307,7 +307,7 @@ form.inline-form { display: contents; }
 .stop-all { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; min-width: 40px; box-sizing: border-box; padding: 0 14px; border-radius: 8px; border: 0; background: var(--danger-solid); color: #fff; font: 600 14px Inter, sans-serif; white-space: nowrap; cursor: pointer; }
 .stop-all:disabled { border: 1px solid var(--border); background: var(--bg); color: var(--dot-offline); cursor: default; }
 .stop-all .badge { position: absolute; top: -7px; right: -7px; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 5px; border-radius: 10px; border: 2px solid var(--surface); background: var(--text); color: var(--surface); font: 600 11px/16px Inter, sans-serif; text-align: center; font-variant-numeric: tabular-nums; }
-.sound-button { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-text); font: 600 14px Inter, sans-serif; white-space: nowrap; cursor: pointer; }
+.sound-button { display: flex; align-items: center; gap: 8px; height: 40px; box-sizing: border-box; padding: 0 14px; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-text); font: 600 14px Inter, sans-serif; white-space: nowrap; cursor: pointer; }
 .sound-button svg { fill: currentColor; stroke: none; }
 .sound-button.paused { border: 1px solid var(--amber-border); background: var(--amber-bg); color: var(--amber-ink); }
 .sound-button .short { display: none; }
@@ -410,7 +410,10 @@ form.inline-form { display: contents; }
 .timeline { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
 .timeline li { display: flex; gap: 14px; }
 .timeline .time { flex: none; min-width: 48px; white-space: nowrap; color: var(--muted); }
-.timeline.wide .time { width: 92px; }
+.timeline.wide .time { width: 128px; }
+.log-more { margin-top: 12px; }
+.log-more > summary { cursor: pointer; font-size: 14px; font-weight: 500; color: var(--accent); }
+.log-more > .timeline { margin-top: 10px; }
 .empty { margin: 0; font-size: 14px; color: var(--muted); }
 
 /* Welcome */

@@ -62,8 +62,16 @@
 <summary><span class="tile large">{{ crate::web::pages::icon("activity", 20)|safe }}</span><span class="two"><strong>Activity log</strong><span>{% if let Some(last) = log.first() %}Last change {{ crate::web::pages::time_tag(last.at, "clock")|safe }}{% else %}Nothing yet{% endif %}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 <div class="fold-body">
 <ol class="timeline wide">
-{% for entry in log %}<li><span class="time">{{ crate::web::pages::time_tag(entry.at, "day")|safe }}</span><span>{{ entry.text }}</span></li>{% endfor %}
+{% for entry in log.iter().take(LOG_SHOWN) %}<li><span class="time">{{ crate::web::pages::time_tag(entry.at, "day")|safe }}</span><span>{{ entry.text }}</span></li>{% endfor %}
 </ol>
+{% if log.len() > LOG_SHOWN %}
+<details class="log-more">
+<summary>{{ log.len() - LOG_SHOWN }} older</summary>
+<ol class="timeline wide">
+{% for entry in log.iter().skip(LOG_SHOWN) %}<li><span class="time">{{ crate::web::pages::time_tag(entry.at, "day")|safe }}</span><span>{{ entry.text }}</span></li>{% endfor %}
+</ol>
+</details>
+{% endif %}
 </div>
 </details>
 
