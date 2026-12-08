@@ -1,5 +1,19 @@
 {% extends "app.html" %}
 {% block title %}Agents · Agent Speak{% endblock %}
+{% macro command_set(commands, label) %}
+<div class="command-set" data-commands>
+<div class="pills" role="group" aria-label="{{ label }}">
+{% for command in commands %}<button class="pill" type="button" data-tool="{{ command.tool }}" aria-pressed="{% if loop.first %}true{% else %}false{% endif %}">{{ command.label }}</button>{% endfor %}
+</div>
+<div class="command">
+{% for command in commands %}<pre data-command="{{ command.tool }}"{% if !loop.first %} hidden{% endif %}>{{ command.text }}</pre>{% endfor %}
+<div class="copy">
+<button class="icon-btn" type="button" data-copy-command aria-label="Copy command" title="Copy command"><span data-copy-icon>{{ crate::web::pages::icon("copy", 20)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 20)|safe }}</span></button>
+<span role="status" data-copy-status></span>
+</div>
+</div>
+</div>
+{% endmacro %}
 {% block main %}
 <main class="page">
 <div class="page-head">
@@ -18,17 +32,8 @@
 {% if let Some(name) = connected %}
 <section class="connect-card" aria-labelledby="connect-heading">
 <h2 id="connect-heading">Connect “{{ name }}”</h2>
-<div class="pills" role="group" aria-label="Agent tool">
-{% for command in commands %}<button class="pill" type="button" data-tool="{{ command.tool }}" aria-pressed="{% if loop.first %}true{% else %}false{% endif %}">{{ command.label }}</button>{% endfor %}
-</div>
 <p>Run on the agent's machine:</p>
-<div class="command">
-{% for command in commands %}<pre id="command-{{ command.tool }}" data-command="{{ command.tool }}"{% if !loop.first %} hidden{% endif %}>{{ command.text }}</pre>{% endfor %}
-<div class="copy">
-<button class="icon-btn" type="button" data-copy-command aria-label="Copy command" title="Copy command"><span data-copy-icon>{{ crate::web::pages::icon("copy", 20)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 20)|safe }}</span></button>
-<span role="status" data-copy-status></span>
-</div>
-</div>
+{% call command_set(commands, "Agent tool") %}{% endcall %}
 <p class="muted">Includes a secret key, shown once.</p>
 </section>
 {% endif %}
@@ -58,6 +63,11 @@
 <span class="text"><strong id="guests-label">Accept agents without a key</strong></span>
 <form method="post" action="/agents/guests"><input type="hidden" name="on" value="{% if guests %}0{% else %}1{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if guests %}true{% else %}false{% endif %}" aria-labelledby="guests-label"></button></form>
 </div>
+{% if !guest_commands.is_empty() %}
+<div class="fold-body">
+{% call command_set(guest_commands, "Agent tool, without a key") %}{% endcall %}
+</div>
+{% endif %}
 </div>
 </main>
 {% endblock %}

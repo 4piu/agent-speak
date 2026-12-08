@@ -991,10 +991,56 @@ fn the_web_ui_pages_and_their_actions() {
             .to_owned()
     };
 
+    // The setup guide is a tutorial shown only while the saved setup lacks
+    // a device or a way for agents to connect (user, 2026-12-08). A fresh
+    // server has this computer's output and accepts agents without a key,
+    // so it opens on Activity.
+    assert!(!get("/").2.contains("Let's get your agents talking"));
+    assert_eq!(post("/agents/guests", "on=0").0, 303);
+    let guide = get("/").2;
+    assert!(
+        guide.contains("Let's get your agents talking") && guide.contains("Without a key"),
+        "{guide}"
+    );
+    // "Without a key" from the guide turns guests on and returns to Activity.
+    let (status, head, _) = post("/agents/guests", "on=1&from=setup");
+    assert_eq!((status, location(&head)), (303, "/".into()), "{head}");
+    assert!(!get("/").2.contains("Let's get your agents talking"));
+    // "Skip setup" is remembered by this browser only.
+    assert_eq!(post("/agents/guests", "on=0").0, 303);
+    let (status, head, _) = post("/setup/skip", "");
+    assert_eq!((status, location(&head)), (303, "/".into()), "{head}");
+    assert!(
+        head.contains("set-cookie: ask_setup=skipped; path=/; samesite=strict"),
+        "{head}"
+    );
+    let skipped = exchange(
+        port,
+        "GET",
+        "/",
+        &[("Cookie", &format!("{session}; ask_setup=skipped"))],
+        "",
+    )
+    .2;
+    assert!(!skipped.contains("Let's get your agents talking"));
+    assert!(
+        get("/").2.contains("Let's get your agents talking"),
+        "other browsers still see it"
+    );
+    assert_eq!(post("/agents/guests", "on=1").0, 303);
+    // Allowed without a key, Agents shows the commands that need none.
+    let agents = get("/agents").2;
+    assert!(
+        agents.contains(&format!(
+            "claude mcp add --transport http agent-speak http://127.0.0.1:{port}/mcp</pre>"
+        )),
+        "{agents}"
+    );
+
     // Every page renders, with no inline script or style (the CSP forbids
-    // them). Activity starts with the first-run steps.
+    // them).
     for (path, expected) in [
-        ("/", "Let's get your agents talking"),
+        ("/", r#"id="activity""#),
         ("/history", "What was said isn't kept"),
         ("/devices", "This computer"),
         ("/agents", "Accept agents without a key"),

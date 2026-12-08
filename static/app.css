@@ -428,6 +428,7 @@ form.inline-form { display: contents; }
 .step-body p { margin: 0; font-size: 14px; line-height: 21px; color: var(--text-2); }
 .welcome-test { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 22px; }
 .welcome-test form { display: contents; }
+.welcome-test .skip-setup > .btn { margin-left: auto; }
 .test-line { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .test-line form { display: contents; }
 .test-result { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }

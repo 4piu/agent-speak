@@ -109,29 +109,36 @@ document.addEventListener("click", (event) => {
     return;
   }
 
-  // Agents: the tool choice switches the command shown.
+  // Agents: the tool choice switches the command shown, within its set.
   const tool = target.closest("[data-tool]");
   if (tool) {
-    for (const pill of document.querySelectorAll("[data-tool]")) {
+    const set = tool.closest("[data-commands]") || document;
+    for (const pill of set.querySelectorAll("[data-tool]")) {
       pill.setAttribute("aria-pressed", String(pill === tool));
     }
-    for (const command of document.querySelectorAll("[data-command]")) {
+    for (const command of set.querySelectorAll("[data-command]")) {
       command.hidden = command.dataset.command !== tool.dataset.tool;
     }
-    resetCopy();
+    resetCopy(set);
     return;
   }
 
   // Copy the command shown.
   const copy = target.closest("[data-copy-command]");
   if (copy) {
-    const shown = document.querySelector("[data-command]:not([hidden])");
+    const set = copy.closest("[data-commands]") || document;
+    const shown = set.querySelector("[data-command]:not([hidden])");
     if (shown && navigator.clipboard) {
       navigator.clipboard.writeText(shown.textContent).then(() => {
         copy.querySelector("[data-copy-icon]").hidden = true;
         copy.querySelector("[data-copied-icon]").hidden = false;
         copy.setAttribute("aria-label", "Copied");
-        document.querySelector("[data-copy-status]").textContent = "Copied";
+        set.querySelector("[data-copy-status]").textContent = "Copied";
+      }).catch(() => {
+        const range = document.createRange();
+        range.selectNodeContents(shown);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
       });
     }
     return;
@@ -151,13 +158,13 @@ document.addEventListener("click", (event) => {
   }
 });
 
-function resetCopy() {
-  const copy = document.querySelector("[data-copy-command]");
+function resetCopy(set) {
+  const copy = set.querySelector("[data-copy-command]");
   if (!copy) return;
   copy.querySelector("[data-copy-icon]").hidden = false;
   copy.querySelector("[data-copied-icon]").hidden = true;
   copy.setAttribute("aria-label", "Copy command");
-  document.querySelector("[data-copy-status]").textContent = "";
+  set.querySelector("[data-copy-status]").textContent = "";
 }
 
 document.addEventListener("keydown", (event) => {

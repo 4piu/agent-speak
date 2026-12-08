@@ -96,6 +96,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/settings/history", post(save_history_settings))
         .route("/settings/reach", post(save_reach))
         .route("/events", get(events))
+        .route("/setup/skip", post(skip_setup))
         .route("/fragments/activity", get(activity_fragment))
         .route("/fragments/stop", get(stop_fragment))
         .route("/stop", post(stop))
@@ -332,6 +333,9 @@ pub fn icon(name: &str, size: u32) -> String {
             r#"<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>"#
         }
         "info" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#,
+        "key" => {
+            r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5"/>"#
+        }
         _ => "",
     };
     let stroke = if name == "stop" { "2.6" } else { "2" };
@@ -995,6 +999,40 @@ struct WelcomePage {
     can_sign_out: bool,
     live: usize,
     steps: Vec<Step>,
+    /// The server listens beyond this computer: "without a key" says what
+    /// that means up front, not behind an info icon.
+    reachable_from_network: bool,
+}
+
+/// "Skip setup" is remembered in this browser only: a cookie the server
+/// reads so the guide never flashes before Activity.
+const SKIP_SETUP_COOKIE: &str = "ask_setup";
+
+fn setup_skipped(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .any(|(name, value)| name == SKIP_SETUP_COOKIE && value == "skipped")
+}
+
+/// `POST /setup/skip`: Activity from now on, in this browser.
+async fn skip_setup(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    let _ = signed_in!(state, client, headers, "/");
+    let secure = if client.https { "; Secure" } else { "" };
+    let mut response = back("/");
+    if let Ok(value) = header::HeaderValue::from_str(&format!(
+        "{SKIP_SETUP_COOKIE}=skipped; Path=/; SameSite=Strict; Max-Age=31536000{secure}"
+    )) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 #[derive(Template)]
@@ -1025,16 +1063,14 @@ async fn activity(
                 groups.browsers()
             }
     });
-    let has_agent = !tokens.is_empty();
-    // Activity from agents (not the page's own test) also ends the first run.
-    let agents_spoke = state
-        .setup
-        .server
-        .activity()
-        .recent(None, 50)
-        .iter()
-        .any(|item| item.agent != AgentRef::Client(Some(Arc::from("Web UI"))));
-    if !(has_device && has_agent) && !agents_spoke {
+    // The guide is a tutorial with no memory of its own (user, 2026-12-08):
+    // it shows while the saved setup lacks a device or a way for agents to
+    // connect, unless this browser skipped it.
+    let guests = blocking(&state.store, |store| Ok(store.guest_workspace()?.is_some()))
+        .await
+        .unwrap_or(false);
+    let has_agent = !tokens.is_empty() || guests;
+    if !(has_device && has_agent) && !setup_skipped(&headers) {
         let steps = vec![
             Step {
                 number: 1,
@@ -1056,6 +1092,12 @@ async fn activity(
                 can_sign_out: state.can_sign_out().await,
                 live: state.live_count(),
                 steps,
+                reachable_from_network: state
+                    .setup
+                    .network
+                    .http
+                    .iter()
+                    .any(|address| !address.ip().is_loopback()),
             },
         );
     }
@@ -1806,6 +1848,8 @@ struct AgentsPage {
     live: usize,
     agents: Vec<AgentRow>,
     guests: bool,
+    /// How to connect without a key, while that is allowed.
+    guest_commands: Vec<Command>,
     /// Shown once, right after connecting.
     connected: Option<String>,
     commands: Vec<Command>,
@@ -1814,9 +1858,29 @@ struct AgentsPage {
     asking: bool,
 }
 
-/// The command (or snippet) that connects each kind of agent, with its key.
-/// Codex reads a bearer token only from an environment variable.
-fn connect_commands(url: &str, key: &str) -> Vec<Command> {
+/// The command (or snippet) that connects each kind of agent, with its key
+/// or, for agents accepted without one, without. Codex reads a bearer token
+/// only from an environment variable.
+fn connect_commands(url: &str, key: Option<&str>) -> Vec<Command> {
+    let Some(key) = key else {
+        return vec![
+            Command {
+                tool: "claude",
+                label: "Claude Code",
+                text: format!("claude mcp add --transport http agent-speak {url}"),
+            },
+            Command {
+                tool: "codex",
+                label: "Codex",
+                text: format!("codex mcp add agent-speak --url {url}"),
+            },
+            Command {
+                tool: "other",
+                label: "Other",
+                text: format!("MCP server URL:  {url}"),
+            },
+        ];
+    };
     vec![
         Command {
             tool: "claude",
@@ -1840,11 +1904,23 @@ fn connect_commands(url: &str, key: &str) -> Vec<Command> {
     ]
 }
 
+/// The MCP address as this browser reaches the server.
+fn mcp_url(headers: &HeaderMap, client: &Client) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    let scheme = if client.https { "https" } else { "http" };
+    format!("{scheme}://{host}/mcp")
+}
+
 async fn agents_page(
     state: &AppState,
     user: UserId,
+    url: &str,
     connected: Option<(String, Vec<Command>)>,
     error: Option<String>,
+    open_form: bool,
 ) -> Response {
     let listed = blocking(&state.store, move |store| {
         let tokens = store.user(user).workspace(DEFAULT_WORKSPACE)?.tokens()?;
@@ -1884,22 +1960,44 @@ async fn agents_page(
                     from: token.last_used_from.unwrap_or_else(|| "—".into()),
                 })
                 .collect(),
+            guest_commands: if guests {
+                connect_commands(url, None)
+            } else {
+                Vec::new()
+            },
             guests,
             connected,
             commands,
-            asking: error.is_some(),
+            asking: open_form || error.is_some(),
             error,
         },
     )
 }
 
+#[derive(Deserialize)]
+struct AgentsQuery {
+    /// `1`: open the name form (the setup guide's "With a key").
+    #[serde(default)]
+    connect: String,
+}
+
 async fn agents(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    Query(query): Query<AgentsQuery>,
     headers: HeaderMap,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/agents");
-    agents_page(&state, session.user.id, None, None).await
+    let url = mcp_url(&headers, &client);
+    agents_page(
+        &state,
+        session.user.id,
+        &url,
+        None,
+        None,
+        query.connect == "1",
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -1935,17 +2033,20 @@ async fn connect_agent(
             } else {
                 "Use letters, digits, “.”, “_” or “-”, starting with a letter or digit.".to_owned()
             };
-            return agents_page(&state, user, None, Some(message)).await;
+            return agents_page(
+                &state,
+                user,
+                &mcp_url(&headers, &client),
+                None,
+                Some(message),
+                false,
+            )
+            .await;
         }
     };
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
-    let scheme = if client.https { "https" } else { "http" };
-    let url = format!("{scheme}://{host}/mcp");
-    let commands = connect_commands(&url, secret.expose());
-    let mut response = agents_page(&state, user, Some((name, commands)), None).await;
+    let url = mcp_url(&headers, &client);
+    let commands = connect_commands(&url, Some(secret.expose()));
+    let mut response = agents_page(&state, user, &url, Some((name, commands)), None, false).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -1978,6 +2079,9 @@ async fn remove_agent(
 #[derive(Deserialize)]
 struct SwitchForm {
     on: String,
+    /// The setup guide's "Without a key" comes back to Activity.
+    #[serde(default)]
+    from: String,
 }
 
 async fn set_guests(
@@ -1998,6 +2102,7 @@ async fn set_guests(
     })
     .await
     {
+        Ok(()) if form.from == "setup" => back("/"),
         Ok(()) => back("/agents#guests"),
         Err(response) => response,
     }
