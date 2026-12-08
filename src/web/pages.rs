@@ -830,9 +830,15 @@ impl AppState {
 
     /// Activity's live part: what plays, what waits, what needs a tap, and
     /// the last few that ended.
-    async fn activity_view(&self, user: UserId) -> ActivityView {
+    async fn activity_view(&self, user: UserId, here: Option<String>) -> ActivityView {
         let tokens = self.token_names(user).await;
         let rows = self.device_rows(user).await;
+        // This browser, when it is one of the user's browser devices and on.
+        let here = here.and_then(|name| {
+            rows.iter()
+                .find(|row| !row.server && row.enabled && row.name == name)
+                .map(|row| (row.name.clone(), row.label.clone()))
+        });
         let labels: HashMap<String, String> = rows
             .iter()
             .map(|row| (row.name.clone(), row.label.clone()))
@@ -843,11 +849,33 @@ impl AppState {
             .iter()
             .map(|item| item_row(item, &tokens, &labels))
             .collect();
-        let (mut playing, mut waiting): (Vec<_>, Vec<_>) =
-            live.into_iter().partition(|item| item.playing);
-        if playing.is_empty() && !waiting.is_empty() {
-            playing.push(waiting.remove(0));
-        }
+        let (mine, others): (Vec<_>, Vec<_>) = live.into_iter().partition(|item| {
+            here.as_ref()
+                .is_some_and(|(name, _)| item.targets.iter().any(|target| &target.id == name))
+        });
+        let split = |items: Vec<ItemRow>| -> (Vec<ItemRow>, Vec<ItemRow>) {
+            let (mut playing, mut waiting): (Vec<_>, Vec<_>) =
+                items.into_iter().partition(|item| item.playing);
+            // Between two items nothing plays for a moment: show the next.
+            if playing.is_empty() && !waiting.is_empty() {
+                playing.push(waiting.remove(0));
+            }
+            (playing, waiting)
+        };
+        let here = here.map(|(id, label)| {
+            let (playing, waiting) = split(mine);
+            Here {
+                id,
+                label,
+                playing,
+                waiting,
+            }
+        });
+        let (playing, waiting) = if here.is_some() {
+            others.into_iter().partition(|item| item.playing)
+        } else {
+            split(others)
+        };
         let groups = self.setup.server.devices().groups();
         let attention = rows
             .into_iter()
@@ -868,6 +896,7 @@ impl AppState {
             .map(|item| item_row(item, &tokens, &labels))
             .collect();
         ActivityView {
+            here,
             playing,
             waiting,
             attention,
@@ -885,11 +914,60 @@ struct StopButton {
 }
 
 pub struct ActivityView {
+    /// This browser's own items, first and always shown, when it is a
+    /// device that's switched on (user, 2026-12-08).
+    pub here: Option<Here>,
+    /// With `here`: what plays on other devices, folded; else everything.
     pub playing: Vec<ItemRow>,
     pub waiting: Vec<ItemRow>,
     /// Devices that need a tap on the device itself.
     pub attention: Vec<DeviceRow>,
     pub recent: Vec<ItemRow>,
+}
+
+impl ActivityView {
+    /// The folded "Other devices" line: "1 playing, 2 waiting".
+    pub fn others_summary(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.playing.is_empty() {
+            parts.push(format!("{} playing", self.playing.len()));
+        }
+        if !self.waiting.is_empty() {
+            parts.push(format!("{} waiting", self.waiting.len()));
+        }
+        if parts.is_empty() {
+            "nothing playing".to_owned()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
+/// This browser on Activity.
+pub struct Here {
+    /// The device ID, to leave it out of an item's other devices.
+    pub id: String,
+    pub label: String,
+    pub playing: Vec<ItemRow>,
+    pub waiting: Vec<ItemRow>,
+}
+
+/// Which device this browser is, as its pages last learnt: a display hint
+/// set by the page's script, not a credential (the device's own cookie
+/// stays on `/listen`, security-model.md §6.3). It only chooses which items
+/// Activity puts first, and only among the signed-in user's devices.
+const HERE_COOKIE: &str = "ask_here";
+
+fn here_hint(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == HERE_COOKIE)
+        .map(|(_, value)| value.to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 #[derive(Template)]
@@ -984,7 +1062,7 @@ async fn activity(
             nav: "activity",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
-            view: state.activity_view(user).await,
+            view: state.activity_view(user, here_hint(&headers)).await,
         },
     )
 }
@@ -998,7 +1076,9 @@ async fn activity_fragment(
     page(
         StatusCode::OK,
         ActivityFragment {
-            view: state.activity_view(session.user.id).await,
+            view: state
+                .activity_view(session.user.id, here_hint(&headers))
+                .await,
         },
     )
 }

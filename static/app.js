@@ -236,3 +236,20 @@ document.addEventListener("htmx:afterRequest", (event) => {
   }
   if (changed.length) document.dispatchEvent(new CustomEvent("agent-speak:devices-redrawn"));
 });
+
+// Folds marked data-remember-open keep their state through live updates and
+// visits in this tab. Applied on swap, before the new part is painted.
+function rememberedFolds(root) {
+  for (const fold of root.querySelectorAll("details[data-remember-open][id]")) {
+    let open = false;
+    try { open = sessionStorage.getItem("fold:" + fold.id) === "open"; } catch (_) {}
+    fold.open = open;
+  }
+}
+document.addEventListener("toggle", (event) => {
+  const fold = event.target;
+  if (!(fold instanceof HTMLDetailsElement) || !fold.hasAttribute("data-remember-open") || !fold.id) return;
+  try { sessionStorage.setItem("fold:" + fold.id, fold.open ? "open" : "closed"); } catch (_) {}
+}, true);
+document.addEventListener("htmx:afterSwap", () => rememberedFolds(document));
+rememberedFolds(document);

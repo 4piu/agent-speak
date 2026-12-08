@@ -5,7 +5,7 @@
 {% endmacro %}
 {% block main %}
 <main class="page settings">
-<h1>Settings</h1>
+<h1 class="visually-hidden">Settings</h1>
 
 <details class="fold-card" id="network"{% if is_open("network") %} open{% endif %}>
 {% call head("security", "Network", network_summary()) %}{% endcall %}

@@ -1,29 +1,47 @@
-<section class="section" aria-labelledby="now-heading">
-<h2 id="now-heading">Playing now</h2>
-{% if view.playing.is_empty() %}<p class="empty">Nothing playing.</p>{% endif %}
-{% for item in view.playing %}
+{% macro card(item, skip_device) %}
 <article class="playing-card">
 <p class="from"><span class="dot{% if item.playing %} playing{% else %} offline{% endif %}"></span>{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% endif %}</p>
 <p class="quote clamped" data-clamp>{{ item.quote }}</p>
 <button class="show-all" type="button" data-show-all hidden>Show all</button>
-{% if !item.targets.is_empty() %}
-<ul class="chips" aria-label="Playing on">
-{% for target in item.targets %}<li class="chip" data-device-id="{{ target.id }}">{{ target.label }}<span class="this-browser-note" hidden> (this browser)</span></li>{% endfor %}
+{% if item.targets.len() > 1 || skip_device.is_empty() && !item.targets.is_empty() %}
+<ul class="chips" aria-label="{% if skip_device.is_empty() %}Playing on{% else %}Also on{% endif %}">
+{% for target in item.targets %}{% if target.id != skip_device %}<li class="chip">{{ target.label }}</li>{% endif %}{% endfor %}
 </ul>
 {% endif %}
 <form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="btn skip" type="submit">{{ crate::web::pages::icon("skip", 16)|safe }}Skip</button></form>
 </article>
-{% endfor %}
-</section>
-{% if !view.waiting.is_empty() %}
-<section class="section" aria-labelledby="waiting-heading">
-<h2 id="waiting-heading">Waiting</h2>
-<ul class="list-box">
-{% for item in view.waiting %}
-<li class="waiting-line"><span class="two"><span class="quote-line">{{ item.quote }}</span><span class="meta">{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% else if !item.devices.is_empty() %} · {{ item.devices }}{% endif %}</span></span>
+{% endmacro %}
+{% macro waiting_list(items, label) %}
+<ul class="list-box" aria-label="{{ label }}">
+{% for item in items.iter() %}
+<li class="waiting-line"><span class="two"><span class="quote-line">{{ item.quote }}</span><span class="meta">{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% else if !item.devices.is_empty() %} · {{ item.devices }}{% endif %} · {{ item.result }}</span></span>
 <form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="btn small" type="submit">Skip</button></form></li>
 {% endfor %}
 </ul>
+{% endmacro %}
+{% if let Some(here) = view.here %}
+<section class="section" aria-labelledby="here-heading">
+<h2 id="here-heading">This browser <span class="muted-name">· {{ here.label }}</span></h2>
+<div class="now-slot">
+{% for item in here.playing %}{% call card(item, here.id) %}{% endcall %}{% endfor %}
+{% if here.playing.is_empty() %}<p class="now-placeholder">Nothing playing here.</p>{% endif %}
+</div>
+{% if !here.waiting.is_empty() %}{% call waiting_list(here.waiting, "Waiting here") %}{% endcall %}{% endif %}
+</section>
+<details class="others" id="others" data-remember-open>
+<summary><span class="chevron">{{ crate::web::pages::icon("chevron-right", 18)|safe }}</span><span>Other devices <span class="muted-name">· {{ view.others_summary() }}</span></span></summary>
+{% if view.playing.is_empty() && view.waiting.is_empty() %}<p class="empty">Nothing playing.</p>{% endif %}
+{% let all_others = view.playing.iter().chain(view.waiting.iter()).collect::<Vec<_>>() %}
+{% if !all_others.is_empty() %}{% call waiting_list(all_others, "Other devices") %}{% endcall %}{% endif %}
+</details>
+{% else %}
+<section class="section" aria-labelledby="now-heading">
+<h2 id="now-heading">Playing</h2>
+<div class="now-slot">
+{% for item in view.playing %}{% call card(item, "") %}{% endcall %}{% endfor %}
+{% if view.playing.is_empty() %}<p class="now-placeholder">Nothing playing.</p>{% endif %}
+</div>
+{% if !view.waiting.is_empty() %}{% call waiting_list(view.waiting, "Waiting") %}{% endcall %}{% endif %}
 </section>
 {% endif %}
 {% if !view.attention.is_empty() %}

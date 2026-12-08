@@ -68,7 +68,7 @@
 {% block main %}
 <main class="page devices">
 <div hidden data-devices-live hx-get="{{ tag_link(filter) }}" hx-trigger="sse:devices" hx-swap="none"></div>
-<h1 class="with-info">Devices<span class="info" title="Agents play on devices that are switched on, by ID or tag. A browser plays while its page is open." aria-label="About devices" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span></h1>
+<h1 class="visually-hidden">Devices</h1>
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 {% if !filters.is_empty() %}
 <div class="pills" role="group" aria-label="Filter by tag">
@@ -78,7 +78,7 @@
 </div>
 {% endif %}
 <section class="section" aria-labelledby="computer-heading" data-live-shape="computer-{{ this_computer_on }}-{{ hidden_count }}">
-<div class="section-head tall"><span class="group-title"><h2 id="computer-heading">This computer</h2>{% call group_switch("this-computer", this_computer_on, "computer-heading") %}{% endcall %}</span></div>
+<div class="section-head tall"><span class="group-title"><h2 id="computer-heading">This computer</h2>{% call group_switch("this-computer", this_computer_on, "computer-heading") %}{% endcall %}</span><span class="info" title="Agents play on devices that are switched on, by ID or tag. A browser plays while its page is open." aria-label="About devices" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span></div>
 {% if this_computer_on %}
 {% if outputs.is_empty() %}<p class="empty">No outputs{% if !filter.is_empty() %} with this tag{% endif %}.</p>{% else %}
 <ul class="device-cards">{% for row in outputs %}{% call card(row) %}{% endcall %}{% endfor %}</ul>

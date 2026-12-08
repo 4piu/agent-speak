@@ -370,6 +370,20 @@ form.inline-form { display: contents; }
 .playing-card .from { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--accent-strong); }
 .playing-card .from .dot { width: 8px; height: 8px; }
 .playing-card form { align-self: flex-start; }
+/* One height whether something plays or not (the tallest card: a quote at
+   its clamp, chips and Skip), so short items don't make the page jump. */
+.now-slot { display: flex; flex-direction: column; gap: 12px; }
+.now-slot > .playing-card, .now-placeholder { box-sizing: border-box; min-height: 270px; }
+.now-slot > .playing-card form { margin-top: auto; }
+.now-placeholder { margin: 0; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--control-border); border-radius: 16px; font-size: 15px; color: var(--muted); }
+.muted-name { font-weight: 400; color: var(--muted); }
+.others { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.others > summary { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 18px; font-size: 15px; font-weight: 600; cursor: pointer; list-style: none; }
+.others > summary::-webkit-details-marker { display: none; }
+.others > summary .chevron { display: inline-flex; }
+.others[open] > summary .chevron { transform: rotate(90deg); }
+.others > .list-box { border: 0; border-top: 1px solid var(--border); border-radius: 0 0 12px 12px; }
+.others > .empty { padding: 12px 18px; border-top: 1px solid var(--border); }
 .chips { margin: 0; padding: 0; list-style: none; display: flex; gap: 8px; flex-wrap: wrap; }
 .chip { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 1px solid var(--accent-border); border-radius: 999px; background: var(--accent-soft); font-size: 14px; font-weight: 500; }
 .chip .this-browser-note { font-weight: 400; color: var(--muted); white-space: pre; }
@@ -706,6 +720,8 @@ a.wide-button:hover { color: var(--text); }
   .page h1, .page.welcome h1 { font-size: 24px; }
   .page h2 { font-size: 16px; }
   .playing-card, .step { padding: 16px; border-radius: 12px; }
+  .now-placeholder { border-radius: 12px; }
+  .others > summary { padding: 0 14px; font-size: 14px; }
   .quote { font-size: 17px; line-height: 24px; }
   .quote.clamped { -webkit-line-clamp: 4; line-clamp: 4; }
   .chip { min-height: 32px; font-size: 13px; }

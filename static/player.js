@@ -330,8 +330,23 @@
       return;
     }
     decorate();
+    hint(me && me.enabled ? me.id : "");
     if (me && me.enabled) start();
     else stop();
+  }
+
+  // Tell the pages which device this browser is, so Activity can put its
+  // items first from the first paint. A display hint, not a credential: the
+  // device's own cookie stays on /listen.
+  function hint(id) {
+    const current = (document.cookie.match(/(?:^|;\s*)ask_here=([^;]*)/) || [])[1] || "";
+    if (decodeURIComponent(current) === id) return;
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = id
+      ? `ask_here=${encodeURIComponent(id)}; Path=/; SameSite=Strict; Max-Age=31536000${secure}`
+      : `ask_here=; Path=/; SameSite=Strict; Max-Age=0${secure}`;
+    const activity = document.getElementById("activity");
+    if (activity && window.htmx) htmx.ajax("GET", "/fragments/activity", { target: activity, swap: "innerHTML", select: "unset" });
   }
 
   function refreshMain() {
@@ -375,9 +390,13 @@
     if (action.value === "off" || action.value === "remove") stop();
   }, true);
 
+  // Mark this browser before the swapped part is painted (afterSettle comes
+  // a frame later, so the mark blinked on every live update).
+  document.addEventListener("htmx:afterSwap", (event) => {
+    if (!(event.detail && event.detail.target && event.detail.target.id === "app-main")) decorate();
+  });
   document.addEventListener("htmx:afterSettle", (event) => {
     if (event.detail && event.detail.target && event.detail.target.id === "app-main") whoami();
-    else decorate();
   });
   // app.js redrew parts of Devices: mark this browser's card again.
   document.addEventListener("agent-speak:devices-redrawn", decorate);
