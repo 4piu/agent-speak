@@ -1070,7 +1070,8 @@ async fn activity(
         .await
         .unwrap_or(false);
     let has_agent = !tokens.is_empty() || guests;
-    if !(has_device && has_agent) && !setup_skipped(&headers) {
+    let set_up = has_device && has_agent;
+    if !set_up && !setup_skipped(&headers) {
         let steps = vec![
             Step {
                 number: 1,
