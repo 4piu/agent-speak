@@ -20,7 +20,13 @@
 
 <details class="fold-card" id="voice"{% if is_open("voice") %} open{% endif %}>
 {% call head("voice", "Voice", voice) %}{% endcall %}
-<div class="fold-body"><p class="muted">Set in your profile file.</p></div>
+<div class="fold-body">
+<p class="muted">Set in your profile file.</p>
+<div class="test-line">
+<form method="post" action="/test" hx-post="/test" hx-target="#test-result" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="btn" type="submit">{{ crate::web::pages::icon("play", 16)|safe }}Play test</button></form>
+<span class="test-result" id="test-result" role="status"></span>
+</div>
+</div>
 </details>
 
 <details class="fold-card" id="reach"{% if is_open("reach") %} open{% endif %}>
