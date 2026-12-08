@@ -372,5 +372,7 @@
     if (event.detail && event.detail.target && event.detail.target.id === "app-main") whoami();
     else decorate();
   });
+  // app.js redrew parts of Devices: mark this browser's card again.
+  document.addEventListener("agent-speak:devices-redrawn", decorate);
   whoami();
 })();

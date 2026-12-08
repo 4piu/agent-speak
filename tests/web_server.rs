@@ -601,11 +601,17 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         .and_then(|rest| rest.split(',').next())
         .and_then(|key| key.parse().ok())
         .unwrap();
-    // Its switch on Devices: off, then on again.
+    // Its switch on Devices: off, then on again. An open page hears of it
+    // at once (design.md §8: live status), not at its next load.
+    let mut feed = open_feed(port, &session);
     let both = format!("{session}; {phone}");
     assert_eq!(
         post(&format!("/browsers/{key}"), &form(&both), "action=off").0,
         303
+    );
+    assert!(
+        feed_says(&mut feed, "event: devices", Duration::from_secs(3)),
+        "the live feed announces the device change"
     );
     assert!(
         get("/listen/whoami", &phone)
@@ -1238,6 +1244,50 @@ fn exchange_briefly(port: u16, path: &str, cookie: &str) -> (u16, String, String
         .unwrap_or(0);
     let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     (status, head.to_ascii_lowercase(), rest.to_owned())
+}
+
+/// A signed-in page's live feed, once its first bytes arrived.
+fn open_feed(port: u16, session: &str) -> TcpStream {
+    let mut feed = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        feed,
+        "GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {session}\r\n\r\n"
+    )
+    .unwrap();
+    feed.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut first = [0_u8; 64];
+    assert!(feed.read(&mut first).unwrap() > 0, "the feed is open");
+    feed
+}
+
+/// Whether an event with this `event:` line arrives on the feed within
+/// `within`, with a data line: browsers drop events whose data is empty.
+fn feed_says(feed: &mut TcpStream, line: &str, within: Duration) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    let mut received = String::new();
+    let mut buffer = [0_u8; 4096];
+    feed.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    while std::time::Instant::now() < deadline {
+        if let Ok(read) = feed.read(&mut buffer) {
+            if read == 0 {
+                return false;
+            }
+            received.push_str(&String::from_utf8_lossy(&buffer[..read]));
+            let dispatched = received.split("\n\n").any(|event| {
+                let lines: Vec<&str> = event.lines().collect();
+                lines.contains(&line)
+                    && lines.iter().any(|seen| {
+                        seen.strip_prefix("data:")
+                            .is_some_and(|data| !data.trim().is_empty())
+                    })
+            });
+            if dispatched {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// An open live feed (a signed-in page left open) doesn't hold up an

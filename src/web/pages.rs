@@ -388,11 +388,15 @@ fn retention_label(seconds: i64) -> String {
 
 const RETENTION_CHOICES: [i64; 4] = [3_600, 86_400, 604_800, 2_592_000];
 
+/// How often an open page's feed compares the device cards with what it
+/// last sent: the longest a state change waits before the page shows it.
+const DEVICE_LOOK_INTERVAL: Duration = Duration::from_secs(1);
+
 // ---- Shared view models ---------------------------------------------------
 
 /// The device states (design.md §8; Components board), as dot plus word.
 /// Paused (from the phone's lock screen) was added with the user's OK.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
     Playing,
     Ready,
@@ -797,6 +801,33 @@ impl AppState {
         rows
     }
 
+    /// Everything a device card shows except "Last seen", which ages on its
+    /// own: when this changes, the Devices page has to redraw.
+    async fn devices_fingerprint(&self, user: UserId) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let groups = self.setup.server.devices().groups();
+        (groups.this_computer(), groups.browsers()).hash(&mut hasher);
+        for row in self.device_rows(user).await {
+            (
+                &row.key,
+                &row.name,
+                &row.label,
+                row.status,
+                &row.tags,
+                &row.hardware,
+                row.system_default,
+                row.enabled,
+                row.hidden,
+                &row.browser,
+                &row.output,
+                &row.connection,
+            )
+                .hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     /// Activity's live part: what plays, what waits, what needs a tap, and
     /// the last few that ended.
     async fn activity_view(&self, user: UserId) -> ActivityView {
@@ -1047,20 +1078,35 @@ struct TestResult {
     devices: String,
 }
 
-/// The live feed: `activity` when items change (coalesced), `tick` every
-/// few seconds for device states.
+/// The live feed: `activity` when items change (coalesced), `devices`
+/// within a second of any change a device card shows (its state, connection,
+/// output, name, tags or switch), and `tick` every few seconds for the
+/// relative times.
 async fn events(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
-    let _ = signed_in!(state, client, headers, "/");
+    let session = signed_in!(state, client, headers, "/");
+    let user = session.user.id;
     let mut changes = state.setup.server.activity().subscribe();
     let shutdown = state.setup.shutdown.clone();
     let stream = feed(move |sender| async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
+        let mut look = tokio::time::interval(DEVICE_LOOK_INTERVAL);
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut shown = state.devices_fingerprint(user).await;
         loop {
             tokio::select! {
+                _ = look.tick() => {
+                    let now = state.devices_fingerprint(user).await;
+                    if now != shown {
+                        shown = now;
+                        if sender.send(signal("devices")).await.is_err() {
+                            break;
+                        }
+                    }
+                }
                 () = shutdown.cancelled() => break,
                 change = changes.recv() => {
                     if matches!(change, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
@@ -1069,12 +1115,12 @@ async fn events(
                     // Coalesce bursts (accepted, playing, completed) into one.
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     while changes.try_recv().is_ok() {}
-                    if sender.send(Event::default().event("activity").data("")).await.is_err() {
+                    if sender.send(signal("activity")).await.is_err() {
                         break;
                     }
                 }
                 _ = tick.tick() => {
-                    if sender.send(Event::default().event("tick").data("")).await.is_err() {
+                    if sender.send(signal("tick")).await.is_err() {
                         break;
                     }
                 }
@@ -1084,6 +1130,13 @@ async fn events(
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()
+}
+
+/// A feed event that only says something changed. It carries a data line
+/// all the same: browsers drop SSE events whose data is empty, so without
+/// one `EventSource` never fires.
+fn signal(name: &'static str) -> Event {
+    Event::default().event(name).data("1")
 }
 
 /// A stream fed by a task, without another dependency.

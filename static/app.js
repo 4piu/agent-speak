@@ -189,3 +189,50 @@ document.addEventListener("input", (event) => {
   if (heading) heading.hidden = shown === 0;
   popup.classList.toggle("has-options", shown > 0 || !create.hidden);
 });
+
+// Devices stays live: the feed says "devices" within a second of a change,
+// the page is fetched again, and only the parts marked data-live are
+// replaced, so an open card or a half-typed tag survives. If the cards
+// themselves changed (one added or removed, a filter count, a group switch),
+// <main> is swapped, unless someone is typing; then the next change does it.
+document.addEventListener("htmx:afterRequest", (event) => {
+  const source = event.detail.elt;
+  if (!source || !source.hasAttribute("data-devices-live") || !event.detail.successful) return;
+  const main = document.getElementById("app-main");
+  const next = new DOMParser().parseFromString(event.detail.xhr.responseText, "text/html").getElementById("app-main");
+  if (!main || !next) return;
+  const shape = (root) => [...root.querySelectorAll("[data-live-shape]")].map((element) => element.dataset.liveShape).join("|");
+  let changed;
+  if (shape(main) === shape(next)) {
+    changed = [];
+    for (const fresh of next.querySelectorAll("[data-live][id]")) {
+      const old = document.getElementById(fresh.id);
+      if (old && !old.isEqualNode(fresh)) {
+        const adopted = document.importNode(fresh, true);
+        old.replaceWith(adopted);
+        changed.push(adopted);
+      }
+    }
+  } else {
+    const typing = document.activeElement && main.contains(document.activeElement)
+      && document.activeElement.matches("input, textarea, select");
+    if (typing) return;
+    // Cards open now stay open.
+    const open = [...main.querySelectorAll(".device-panel:not([hidden])")].map((panel) => panel.id);
+    const adopted = document.importNode(next, true);
+    for (const id of open) {
+      const panel = adopted.querySelector("#" + CSS.escape(id));
+      if (panel) {
+        panel.hidden = false;
+        adopted.querySelector(`[data-expand="${CSS.escape(id)}"]`)?.setAttribute("aria-expanded", "true");
+      }
+    }
+    main.replaceWith(adopted);
+    changed = [adopted];
+  }
+  for (const element of changed) {
+    if (window.htmx) htmx.process(element);
+    refresh(element);
+  }
+  if (changed.length) document.dispatchEvent(new CustomEvent("agent-speak:devices-redrawn"));
+});

@@ -3,17 +3,17 @@
 {% macro group_switch(group, on, heading) %}<form method="post" action="/devices/groups"><input type="hidden" name="group" value="{{ group }}"><input type="hidden" name="action" value="{% if on %}off{% else %}on{% endif %}"><button class="switch small" type="submit" role="switch" aria-checked="{% if on %}true{% else %}false{% endif %}" aria-labelledby="{{ heading }}"></button></form>{% endmacro %}
 {% macro keep_view() %}<input type="hidden" name="tag" value="{{ filter }}"><input type="hidden" name="show" value="{{ show_value() }}">{% endmacro %}
 {% macro card(row) %}
-<li class="device-card{% if row.hidden %} hidden-output{% endif %}" id="{{ row.anchor }}"{% if !row.server %} data-device-id="{{ row.name }}"{% endif %}>
+<li class="device-card{% if row.hidden %} hidden-output{% endif %}" id="{{ row.anchor }}" data-live-shape="{{ row.anchor }}"{% if !row.server %} data-device-id="{{ row.name }}"{% endif %}>
 <div class="device-row">
 <button class="device-toggle" type="button" data-expand="{{ row.anchor }}-panel" aria-controls="{{ row.anchor }}-panel" aria-expanded="{% if row.open %}true{% else %}false{% endif %}">
 <span class="tile large">{{ crate::web::pages::icon(row.icon, 20)|safe }}</span>
 <span class="device-text">
-<span class="device-title"><span class="name">{{ row.label }}</span>{% if row.label != row.name %}<span class="device-id">{{ row.name }}</span>{% endif %}{% if row.system_default %}<span class="badge-pill green">System default</span>{% endif %}{% if !row.server %}<span class="badge-pill blue this-browser-note" hidden>This browser</span>{% endif %}{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
-<span class="device-sub"><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}</span>
+<span class="device-title" id="{{ row.anchor }}-title" data-live><span class="name">{{ row.label }}</span>{% if row.label != row.name %}<span class="device-id">{{ row.name }}</span>{% endif %}{% if row.system_default %}<span class="badge-pill green">System default</span>{% endif %}{% if !row.server %}<span class="badge-pill blue this-browser-note" hidden>This browser</span>{% endif %}{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
+<span class="device-sub" id="{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}</span>
 </span>
 <span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span>
 </button>
-<form method="post" action="{{ row.action() }}">{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="{% if row.enabled && !row.hidden %}off{% else %}on{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if row.enabled && !row.hidden %}true{% else %}false{% endif %}" aria-label="Let agents play on {{ row.label }}"></button></form>
+<form method="post" action="{{ row.action() }}" id="{{ row.anchor }}-switch" data-live>{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="{% if row.enabled && !row.hidden %}off{% else %}on{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if row.enabled && !row.hidden %}true{% else %}false{% endif %}" aria-label="Let agents play on {{ row.label }}"></button></form>
 <span class="row-end"></span>
 </div>
 <div class="device-panel" id="{{ row.anchor }}-panel"{% if !row.open %} hidden{% endif %}>
@@ -34,7 +34,7 @@
 </form>
 </div>
 {% if !row.server %}
-<dl class="facts plain">
+<dl class="facts plain" id="{{ row.anchor }}-facts" data-live>
 <dt class="narrow-only">ID</dt><dd class="narrow-only mono">{{ row.name }}</dd>
 <dt>Browser</dt><dd>{{ row.browser }}</dd>
 <dt>Sound goes to</dt><dd>{{ row.output }}</dd>
@@ -67,16 +67,17 @@
 {% endmacro %}
 {% block main %}
 <main class="page devices">
+<div hidden data-devices-live hx-get="{{ tag_link(filter) }}" hx-trigger="sse:devices" hx-swap="none"></div>
 <h1 class="with-info">Devices<span class="info" title="Agents play on devices that are switched on, by ID or tag. A browser plays while its page is open." aria-label="About devices" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span></h1>
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 {% if !filters.is_empty() %}
 <div class="pills" role="group" aria-label="Filter by tag">
 <span class="label">Tags</span>
 <a class="pill tag" href="{{ tag_link("") }}" aria-current="{% if filter.is_empty() %}true{% else %}false{% endif %}">All</a>
-{% for (tag, count) in filters %}<a class="pill tag" href="{{ tag_link(tag) }}" aria-current="{% if filter.as_str() == tag.as_str() %}true{% else %}false{% endif %}">{{ tag }} <span class="count">{{ count }}</span></a>{% endfor %}
+{% for (tag, count) in filters %}<a class="pill tag" data-live-shape="tag-{{ tag }}-{{ count }}" href="{{ tag_link(tag) }}" aria-current="{% if filter.as_str() == tag.as_str() %}true{% else %}false{% endif %}">{{ tag }} <span class="count">{{ count }}</span></a>{% endfor %}
 </div>
 {% endif %}
-<section class="section" aria-labelledby="computer-heading">
+<section class="section" aria-labelledby="computer-heading" data-live-shape="computer-{{ this_computer_on }}-{{ hidden_count }}">
 <div class="section-head tall"><span class="group-title"><h2 id="computer-heading">This computer</h2>{% call group_switch("this-computer", this_computer_on, "computer-heading") %}{% endcall %}</span></div>
 {% if this_computer_on %}
 {% if outputs.is_empty() %}<p class="empty">No outputs{% if !filter.is_empty() %} with this tag{% endif %}.</p>{% else %}
@@ -88,7 +89,7 @@
 {% endif %}
 {% endif %}
 </section>
-<section class="section" aria-labelledby="browsers-heading">
+<section class="section" aria-labelledby="browsers-heading" data-live-shape="browsers-{{ browsers_on }}">
 <div class="section-head tall"><span class="group-title"><h2 id="browsers-heading">Browsers</h2>{% call group_switch("browsers", browsers_on, "browsers-heading") %}{% endcall %}</span>
 {% if browsers_on %}<form method="post" action="/devices/add" hx-boost="false"><button class="btn primary" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}Add phone</button></form>{% endif %}</div>
 {% if browsers_on %}
