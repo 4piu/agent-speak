@@ -1,0 +1,29 @@
+name: Audit
+
+# RustSec advisories against Cargo.lock: weekly, so a new advisory for an
+# unchanged lock file is noticed, and whenever the lock file changes.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  push:
+    paths:
+      - Cargo.lock
+      - .github/workflows/audit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rustsec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Fails on vulnerabilities and yanked crates; unmaintained-crate
+      # notices are reported without failing.
+      - name: Check advisories
+        run: cargo audit --deny yanked
