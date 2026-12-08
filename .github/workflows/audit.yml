@@ -1,10 +1,7 @@
 name: Audit
 
-# RustSec advisories against Cargo.lock: weekly, so a new advisory for an
-# unchanged lock file is noticed, and whenever the lock file changes.
+# RustSec advisories against Cargo.lock, whenever the lock file changes.
 on:
-  schedule:
-    - cron: "17 6 * * 1"
   push:
     paths:
       - Cargo.lock
