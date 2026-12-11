@@ -310,7 +310,8 @@ form.inline-form { display: contents; }
 .sound-button { display: flex; align-items: center; gap: 8px; height: 40px; box-sizing: border-box; padding: 0 14px; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-text); font: 600 14px Inter, sans-serif; white-space: nowrap; cursor: pointer; }
 .sound-button svg { fill: currentColor; stroke: none; }
 .sound-button.paused { border: 1px solid var(--amber-border); background: var(--amber-bg); color: var(--amber-ink); }
-.sound-button .short { display: none; }
+.sound-button[aria-pressed="true"] { border: 1px solid var(--control-border); background: var(--surface); color: var(--text); }
+.sound-button > span { display: flex; align-items: center; }
 @media (max-width: 899px) {
   .app-header-inner { padding: 8px 12px 0; gap: 4px 8px; }
   .app-nav { order: 3; flex: 1 0 100%; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding-bottom: 6px; }
@@ -321,8 +322,7 @@ form.inline-form { display: contents; }
   .app-name { font-size: 16px; }
   .app-actions { gap: 2px; }
   .stop-all { padding: 0; width: 40px; }
-  .stop-all .stop-text, .sound-button .long { display: none; }
-  .sound-button .short { display: inline; }
+  .stop-all .stop-text { display: none; }
   .sound-button { padding: 0 12px; }
 }
 @media (max-width: 359px) { .app-name { display: none; } }

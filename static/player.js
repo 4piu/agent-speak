@@ -1,8 +1,9 @@
 // This browser as a speaker, inside the signed-in app (design.md §8, "One
 // app"). The shell around <main> stays put while htmx swaps pages, so the
 // audio elements, the WebRTC connection and this script live across them.
-// There is no player: this browser's switch is on Devices, and the header
-// shows one sound button only when the browser needs a tap.
+// There is no player: the header's sound button shows whether this browser
+// is listening. "Listen" makes it a device (or switches it on, or gives the
+// tap it needs); "Stop" switches it off, as its switch on Devices does.
 //
 // The connection code follows /static/listen.js (design.md §7;
 // poc-findings.md rounds 5–7); keep the two in step.
@@ -21,6 +22,7 @@
   };
 
   let me = null;          // {id, key, name, enabled} once this browser is a device
+  let known = false;      // whoami has answered
   let wanted = false;     // a device, switched on: keep connected
   let pc = null;
   let disconnectTimer = null;
@@ -109,16 +111,23 @@
     return null;
   }
 
-  // ---- The one sound button --------------------------------------------
+  // ---- The sound button ---------------------------------------------------
+  // "Stop" while this browser is listening and can play; otherwise
+  // "Listen", amber when it's switched on but needs a tap.
+  function listening() {
+    return wanted && soundNeed() === null;
+  }
   function show() {
     const paused = wanted && !pausedByUser && speech.paused && Boolean(speech.srcObject);
     if (paused && pausedSince === null) pausedSince = Date.now();
     if (!paused) pausedSince = null;
-    const mode = soundNeed();
-    soundButton.hidden = mode === null;
-    soundButton.classList.toggle("paused", mode === "resume");
-    soundButton.querySelector("[data-sound-long]").textContent = mode === "resume" ? "Resume sound" : "Tap to listen";
-    soundButton.querySelector("[data-sound-short]").textContent = mode === "resume" ? "Resume" : "Listen";
+    const on = listening();
+    soundButton.hidden = !known;
+    soundButton.setAttribute("aria-pressed", String(on));
+    soundButton.classList.toggle("paused", wanted && !on);
+    soundButton.querySelector("[data-sound-play]").hidden = on;
+    soundButton.querySelector("[data-sound-stop]").hidden = !on;
+    soundButton.querySelector("[data-sound-label]").textContent = on ? "Stop" : "Listen";
     if (wanted && pageState() !== reported) report(false);
   }
 
@@ -245,10 +254,25 @@
     navigator.mediaSession.playbackState = "playing";
   }
 
-  soundButton.addEventListener("click", () => {
-    unlock("sound button");
-    play("sound button");
-    show();
+  soundButton.addEventListener("click", async () => {
+    if (listening()) {
+      stop();
+      try {
+        const body = new URLSearchParams({ action: "off" });
+        const response = await fetch("/browsers/" + me.key, { method: "POST", body, credentials: "same-origin" });
+        if (!response.ok) note("switching off failed: " + response.status);
+      } catch (error) {
+        note("switching off failed: " + error.message);
+      }
+      await whoami();
+      refreshMain();
+    } else if (wanted) {
+      unlock("sound button");
+      play("sound button");
+      show();
+    } else {
+      await switchOn();
+    }
   });
 
   // The system pausing the speech element means another app took the sound
@@ -329,10 +353,12 @@
     } catch (_) {
       return;
     }
+    known = true;
     decorate();
     hint(me && me.enabled ? me.id : "");
     if (me && me.enabled) start();
     else stop();
+    show();
   }
 
   // Tell the pages which device this browser is, so Activity can put its
@@ -355,12 +381,16 @@
     }
   }
 
-  // "Listen in this browser" and the "This browser" row's switch: the tap
-  // unlocks sound, then this browser becomes a device (or is switched on).
-  document.addEventListener("click", async (event) => {
+  // "Listen" (the header, "Listen in this browser", the "This browser"
+  // row's switch): the tap unlocks sound, then this browser becomes a
+  // device (or is switched on).
+  document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-this-browser-on]");
     if (!button) return;
     event.preventDefault();
+    switchOn();
+  });
+  async function switchOn() {
     unlock("switched on here");
     try {
       let response;
@@ -376,7 +406,7 @@
     }
     await whoami();
     refreshMain();
-  });
+  }
 
   // This browser's own switch on Devices: the tap that switches it on also
   // unlocks sound; switching it off stops at once.
