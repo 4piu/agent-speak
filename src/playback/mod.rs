@@ -11,7 +11,7 @@ mod audio;
 pub mod stream;
 mod tts;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use actor::NotifierProbe;
 pub use actor::{
     Acceptance, BackendCompletion, Cancellation, CompletionNotifier, ConcurrencyMode, DEFAULT_LANE,
