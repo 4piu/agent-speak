@@ -9,6 +9,7 @@ mod management;
 mod runtime;
 mod schema;
 
+pub(crate) use client::Client;
 pub use client::{
     AudioDelivery, Capabilities, DeliveryMode, ProviderError, ProviderInfo, SessionKind,
 };

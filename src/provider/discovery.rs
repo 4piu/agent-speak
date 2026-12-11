@@ -5,8 +5,15 @@ use std::{
 
 use super::ProviderError;
 
-/// Resolve the exact configured provider without inventorying unrelated PATH entries.
+/// Resolve the exact configured provider without inventorying unrelated PATH
+/// entries. An engine installed from Settings comes first (design.md §9).
 pub fn discover_provider(slug: &str) -> Result<PathBuf, ProviderError> {
+    if let Some(executable) =
+        crate::engines::installed().and_then(|engines| engines.executable(slug))
+        && let Ok(path) = validate_candidate(&executable)
+    {
+        return Ok(path);
+    }
     let filename = if cfg!(windows) {
         format!("utterpipe-{slug}.exe")
     } else {

@@ -152,6 +152,15 @@ async fn serve(
             );
         }
     }
+    // Engines installed from Settings (design.md §9), before the profile's
+    // engine starts.
+    if let Some(web) = &plan.web {
+        let data_dir = match &web.data_dir {
+            Some(path) => std::path::absolute(path)?,
+            None => agent_speak::store::default_data_dir()?,
+        };
+        agent_speak::engines::use_data_dir(&data_dir);
+    }
     let server = AgentSpeakServer::new(config)?;
     let control = match control_file {
         Some(path) => {
