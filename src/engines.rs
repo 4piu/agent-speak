@@ -62,25 +62,100 @@ pub const MANIFEST: &[EngineRelease] = &[
         slug: "espeak-ng",
         name: "eSpeak NG",
         version: "0.2.0",
-        assets: &[],
+        assets: &[
+            Asset {
+                target: "aarch64-apple-darwin",
+                sha256: "7d8fb9056639d636831a1fcb8989c62506a52d540999fe43716acfcb4bda643f",
+                size: 10_283_503,
+            },
+            Asset {
+                target: "aarch64-unknown-linux-gnu",
+                sha256: "9b254367434420e3f307731ee7b10322c1dddbf4da8487bbad319fb6e40ffb75",
+                size: 10_190_821,
+            },
+            Asset {
+                target: "x86_64-apple-darwin",
+                sha256: "cfbd7e8496ff057a3eec1217e582e497c912d177f2449ce2dcaa83ad5a4bbecc",
+                size: 10_204_828,
+            },
+            Asset {
+                target: "x86_64-pc-windows-msvc",
+                sha256: "23849905800aa10c0cb5d530c4c51060fdacefbcf4c1997022d9c6080ada9b67",
+                size: 10_413_693,
+            },
+            Asset {
+                target: "x86_64-unknown-linux-gnu",
+                sha256: "a85a1f86bf9665b1318b06b250d354435282a92446974da064235a463c541435",
+                size: 10_260_417,
+            },
+        ],
     },
     EngineRelease {
         slug: "pocket-tts",
         name: "Pocket TTS",
         version: "0.3.0",
-        assets: &[],
+        assets: &[
+            Asset {
+                target: "aarch64-apple-darwin",
+                sha256: "634e7704e5ab6f9300f71b4f23438768ff64e4c529945bdac9fda916048a0346",
+                size: 5_748_505,
+            },
+            Asset {
+                target: "x86_64-apple-darwin",
+                sha256: "5efdf774831b272ce16d2508cc0e0645dd45c11b8e19b280386edffc4a812790",
+                size: 6_509_166,
+            },
+            Asset {
+                target: "x86_64-pc-windows-msvc",
+                sha256: "a13a143381ec7b8bc1f74d68f6ed7958527af87d41ae980caf58405c165273a9",
+                size: 6_697_193,
+            },
+            Asset {
+                target: "x86_64-unknown-linux-gnu",
+                sha256: "12c4111d96a35999f328226448191abea8548966110cdad997d4871d4487159d",
+                size: 6_817_814,
+            },
+        ],
     },
     EngineRelease {
         slug: "openai-http",
         name: "OpenAI-compatible",
         version: "0.2.0",
-        assets: &[],
+        assets: &[
+            Asset {
+                target: "aarch64-apple-darwin",
+                sha256: "dbc291c1d09e3aaba2c5ce3a912511ea9d832f4a0bc4928246a6f9c3592ba039",
+                size: 2_531_434,
+            },
+            Asset {
+                target: "aarch64-unknown-linux-gnu",
+                sha256: "03a3e1522e82412b751963d9b3316a0e77f8d7719701b1af84b0943515196fc2",
+                size: 2_526_629,
+            },
+            Asset {
+                target: "x86_64-apple-darwin",
+                sha256: "e5466e2b4bfaa1fb351b88735087f9de0de194f68f0c8147b7e5b74b9b0871ca",
+                size: 2_722_646,
+            },
+            Asset {
+                target: "x86_64-pc-windows-msvc",
+                sha256: "fd523a6c5a37218d1d55f6963f3ccedb28e86dcc20ed71b883550cf63758a2e5",
+                size: 2_566_811,
+            },
+            Asset {
+                target: "x86_64-unknown-linux-gnu",
+                sha256: "c25748d72f4dfca7cba2e9f3d95e9909ec1c2a7590102b1169ba5b6d223802d4",
+                size: 2_782_539,
+            },
+        ],
     },
 ];
 
 /// The platform release archives are built for, if engines are built for it.
 pub const TARGET: Option<&str> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     Some("x86_64-unknown-linux-gnu")
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    Some("aarch64-unknown-linux-gnu")
 } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     Some("aarch64-apple-darwin")
 } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
@@ -211,7 +286,8 @@ impl Engines {
             .asset()
             .ok_or(EngineError::NotForThisPlatform(release.name))?;
         let home = self.root.join(release.slug);
-        fs::create_dir_all(&home)?;
+        private_dir(&self.root)?;
+        private_dir(&home)?;
         let name = release.archive_name(asset);
         let url = format!(
             "{}/4piu/utterpipe-{}/releases/download/v{}/{name}",
@@ -275,6 +351,18 @@ impl Engines {
         remove_dir(&self.root.join(slug))?;
         Ok(())
     }
+}
+
+/// A directory only this user can open (the data directory refuses
+/// anything else, store.rs).
+fn private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 fn remove_dir(path: &Path) -> io::Result<()> {
@@ -352,7 +440,7 @@ fn download(
 
 /// Unpack inside `into`; entries that would land outside it are refused.
 fn unpack(archive: &Path, into: &Path, zip: bool) -> Result<(), EngineError> {
-    fs::create_dir_all(into)?;
+    private_dir(into)?;
     let file = fs::File::open(archive)?;
     if zip {
         let mut zip =
@@ -379,15 +467,20 @@ fn unpack(archive: &Path, into: &Path, zip: bool) -> Result<(), EngineError> {
         {
             return Err(EngineError::Archive("an entry outside the archive".into()));
         }
+        // Private, like everything in the data directory.
         #[cfg(unix)]
-        if kind.is_file() {
+        {
             use std::os::unix::fs::PermissionsExt;
             let path = into.join(
                 entry
                     .path()
                     .map_err(|error| EngineError::Archive(error.to_string()))?,
             );
-            let mode = if executable { 0o700 } else { 0o600 };
+            let mode = if kind.is_dir() || executable {
+                0o700
+            } else {
+                0o600
+            };
             fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
         }
         #[cfg(not(unix))]
@@ -567,6 +660,10 @@ if shutdown: write({{'kind':'response','id':shutdown['id'],'result':{{'accepted'
         files.insert(path_of("fake", "4.0.0"), good_one.clone());
         let base = host(files);
         let data = tempfile::tempdir().unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(data.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let engines = Engines::from(data.path(), &base);
         let quiet = |_: u64, _: u64| {};
 
@@ -575,6 +672,8 @@ if shutdown: write({{'kind':'response','id':shutdown['id'],'result':{{'accepted'
             .install_release(&release_of("fake", "1.0.0", &good_one), &quiet)
             .unwrap();
         assert_eq!(engines.version("fake").as_deref(), Some("1.0.0"));
+        // The data directory refuses anything not private (store.rs).
+        crate::store::prepare_data_dir(data.path()).unwrap();
         let executable = engines.executable("fake").unwrap();
         assert!(executable.starts_with(data.path().join("engines/fake/1.0.0")));
 

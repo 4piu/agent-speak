@@ -232,8 +232,9 @@ pub fn prepare_data_dir(path: &Path) -> Result<PathBuf> {
             let mode = metadata.permissions().mode() & 0o777;
             if metadata.uid() != me || mode & 0o077 != 0 {
                 return Err(refuse(format!(
-                    "{} isn't private (mode {mode:03o}); run `chmod 600` on it",
-                    entry.file_name().to_string_lossy()
+                    "{} isn't private (mode {mode:03o}); run `chmod {}` on it",
+                    entry.file_name().to_string_lossy(),
+                    if metadata.is_dir() { "700" } else { "600" }
                 )));
             }
         }
