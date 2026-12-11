@@ -516,6 +516,10 @@ a=fmtp:111 minptime=10;useinbandfec=1\r
 ";
 
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "uses stand-in outputs, which only debug builds read"
+)]
 fn browsers_become_devices_and_listen_with_their_own_credential() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("server");
@@ -959,6 +963,10 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
 }
 
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "uses stand-in outputs, which only debug builds read"
+)]
 fn the_web_ui_pages_and_their_actions() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("server");
