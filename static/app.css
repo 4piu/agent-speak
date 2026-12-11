@@ -781,3 +781,5 @@ a.wide-button:hover { color: var(--text); }
 .fold-card > summary .where.warn, .no-workspace { color: var(--amber-text); font-weight: 500; }
 .workspaces .fold-card > summary .two .ws-title { font-size: 16px; color: var(--text); }
 .workspaces .page-head { justify-content: flex-end; }
+.pill.dimmed { opacity: .5; }
+.pill.dimmed:hover, .pill.dimmed:focus-visible { opacity: .75; }

@@ -2033,6 +2033,9 @@ pub struct Chip {
     pub on: bool,
     /// An agent limited to this workspace: shown, not changeable here.
     pub locked: bool,
+    /// A device switched off, or in a group switched off: dimmed, still
+    /// assignable (it can't play right now).
+    pub dimmed: bool,
 }
 
 pub struct WorkspaceCard {
@@ -2131,6 +2134,8 @@ async fn workspaces_page(
         .into_iter()
         .filter(|row| !row.hidden)
         .collect();
+    let groups = state.setup.server.devices().groups();
+    let (computer_on, browsers_on) = (groups.this_computer(), groups.browsers());
     let base = url.trim_end_matches('/');
     let cards = found
         .into_iter()
@@ -2147,6 +2152,8 @@ async fn workspaces_page(
                     label: row.label.clone(),
                     on: device_in(row),
                     locked: false,
+                    dimmed: row.status == Status::Off
+                        || !if row.server { computer_on } else { browsers_on },
                 })
                 .collect();
             let agent_chips: Vec<Chip> = tokens
@@ -2162,6 +2169,7 @@ async fn workspaces_page(
                     label: token.name.clone(),
                     on: agents.contains(&token.name),
                     locked: token.limited_to.is_some(),
+                    dimmed: false,
                 })
                 .collect();
             let devices_on = device_chips.iter().filter(|chip| chip.on).count();

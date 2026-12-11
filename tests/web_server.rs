@@ -1543,4 +1543,23 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
         "{page}"
     );
     assert!(get("/agents").2.contains("Limited to Blog site"));
+
+    // A device that can't play right now (switched off itself, or its
+    // group switched off) stays listed and assignable, dimmed (user,
+    // 2026-12-11).
+    let chip = |page: &str, name: &str| {
+        let end = page.find(&format!(">{name}</button>")).unwrap();
+        let start = page[..end].rfind("<button").unwrap();
+        page[start..end].contains("pill dimmed")
+    };
+    let page = get("/workspaces").2;
+    assert!(
+        chip(&page, "HDMI Output") && !chip(&page, "Built-in Audio"),
+        "{page}"
+    );
+    assert_eq!(
+        post("/devices/groups", "group=this-computer&action=off").0,
+        303
+    );
+    assert!(chip(&get("/workspaces").2, "Built-in Audio"));
 }

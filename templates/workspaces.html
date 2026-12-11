@@ -38,7 +38,7 @@
 <h3>Devices</h3>
 {% if workspace.devices.is_empty() %}<p class="note">No devices yet.</p>{% else %}
 <div class="pills" role="group" aria-label="Devices in {{ workspace.name }}">
-{% for chip in workspace.devices %}<form method="post" action="/workspaces/{{ workspace.slug }}/device"><input type="hidden" name="item" value="{{ chip.value }}"><input type="hidden" name="on" value="{% if chip.on %}0{% else %}1{% endif %}"><button class="pill" type="submit" aria-pressed="{% if chip.on %}true{% else %}false{% endif %}">{% if chip.on %}{{ crate::web::pages::icon("check", 14)|safe }}{% endif %}{{ chip.label }}</button></form>{% endfor %}
+{% for chip in workspace.devices %}<form method="post" action="/workspaces/{{ workspace.slug }}/device"><input type="hidden" name="item" value="{{ chip.value }}"><input type="hidden" name="on" value="{% if chip.on %}0{% else %}1{% endif %}"><button class="pill{% if chip.dimmed %} dimmed{% endif %}" type="submit" aria-pressed="{% if chip.on %}true{% else %}false{% endif %}"{% if chip.dimmed %} title="Off" aria-description="Off"{% endif %}>{% if chip.on %}{{ crate::web::pages::icon("check", 14)|safe }}{% endif %}{{ chip.label }}</button></form>{% endfor %}
 </div>{% endif %}
 </section>
 
