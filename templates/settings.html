@@ -29,22 +29,6 @@
 </div>
 </details>
 
-<details class="fold-card" id="reach"{% if is_open("reach") %} open{% endif %}>
-{% call head("devices", "What agents can reach", reach_summary()) %}{% endcall %}
-<div class="fold-body">
-<div class="radio-cards" role="radiogroup" aria-label="What agents can reach">
-<form method="post" action="/settings/reach"><button class="radio-card" type="submit" name="change" value="all" role="radio" aria-checked="{% if reach_some %}false{% else %}true{% endif %}"><span class="ring"></span><span class="two"><strong>All devices</strong></span></button></form>
-<button class="radio-card" type="button" role="radio" aria-checked="{% if reach_some %}true{% else %}false{% endif %}" data-reveal="reach-picker"><span class="ring"></span><span class="two"><strong>Only some</strong><span>Pick names and tags</span></span></button>
-</div>
-<form class="panel-field" id="reach-picker" method="post" action="/settings/reach"{% if !reach_some %} hidden{% endif %}>
-{% if !reach_names.is_empty() %}<span class="label">Devices</span>
-<div class="pills">{% for choice in reach_names %}<button class="pill tag" type="submit" name="change" value="{{ choice.value }}" aria-pressed="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}</div>{% endif %}
-{% if !reach_tags.is_empty() %}<span class="label">Tags</span>
-<div class="pills">{% for choice in reach_tags %}<button class="pill tag" type="submit" name="change" value="{{ choice.value }}" aria-pressed="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}</div>{% endif %}
-</form>
-</div>
-</details>
-
 <details class="fold-card" id="history"{% if is_open("history") %} open{% endif %}>
 {% call head("clock", "History", history_summary()) %}{% endcall %}
 <div class="fold-body">

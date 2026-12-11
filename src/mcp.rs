@@ -45,7 +45,7 @@ use crate::{
     activity::{Activity, ActivityItem, ActivityKind, AgentRef},
     config::{
         AudioCueConfig, AudioCueKind, ConcurrencyMode as PolicyConcurrency, EffectiveCapabilities,
-        ProfileConfig, TtsProvider, ValidatedConfig,
+        ProfileConfig, TtsProvider, ValidatedConfig, WorkspaceSummary,
     },
     devices::{self, DeviceDirectory, Route, Selector},
     history::{HistoryMetadata, HistoryRecorder},
@@ -55,7 +55,7 @@ use crate::{
         TtsAdapter, TtsCapabilities, stream::DeviceStreams,
     },
     provider::{UtterPipeTts, projected_utterance_options_schema, validate_utterance_options},
-    store::{UserId, WorkspaceId},
+    store::{Principal, UserId, WorkspaceId, WorkspaceRefusal},
     web::McpCaller,
 };
 
@@ -164,6 +164,9 @@ struct Caller {
     workspace: Option<(UserId, WorkspaceId)>,
     /// Who to credit in activity and history.
     agent: AgentRef,
+    /// A web caller whose workspace each call resolves (design.md §11.1);
+    /// `None` for local callers.
+    web: Option<McpCaller>,
 }
 
 impl Caller {
@@ -171,6 +174,7 @@ impl Caller {
         namespace: Namespace::Local,
         workspace: None,
         agent: AgentRef::Client(None),
+        web: None,
     };
 
     /// rmcp copies the HTTP request's parts, with the identity the web
@@ -188,22 +192,28 @@ impl Caller {
     }
 
     fn from_parts(parts: Option<&axum::http::request::Parts>) -> Self {
-        let identity = parts
+        let Some(identity) = parts
             .and_then(|parts| parts.extensions.get::<McpCaller>())
-            .copied();
-        let (user, workspace, agent) = match identity {
-            Some(McpCaller::Agent(agent)) => {
-                (agent.user, agent.workspace, AgentRef::Token(agent.token_id))
-            }
-            Some(McpCaller::Guest(guest)) => (guest.user, guest.workspace, AgentRef::Client(None)),
-            None => return Self::LOCAL,
+            .cloned()
+        else {
+            return Self::LOCAL;
+        };
+        let agent = match identity.principal {
+            Principal::Agent(agent) => AgentRef::Token(agent.token_id),
+            Principal::Guest => AgentRef::Client(None),
         };
         Self {
-            namespace: Namespace::Workspace(workspace.get()),
-            workspace: Some((user, workspace)),
+            // Unresolved: no namespace or workspace reaches anything yet.
+            namespace: Namespace::Workspace(0),
+            workspace: None,
             agent,
+            web: Some(identity),
         }
     }
+}
+
+fn workspace_failure(refusal: WorkspaceRefusal) -> ToolFailure {
+    ToolFailure::new(refusal.code(), refusal.to_string(), false)
 }
 
 #[derive(Clone)]
@@ -696,8 +706,13 @@ impl AgentSpeakServer {
         annotations(title = "Get Audio Capabilities", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<EffectiveCapabilities>()
     )]
-    async fn get_audio_capabilities(&self, context: RequestContext<RoleServer>) -> CallToolResult {
-        self.get_audio_capabilities_as(Caller::of(&context)).await
+    async fn get_audio_capabilities(
+        &self,
+        Parameters(input): Parameters<WorkspaceInput>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.get_audio_capabilities_as(Caller::of(&context), Parameters(input))
+            .await
     }
 
     #[tool(
@@ -797,10 +812,96 @@ impl AgentSpeakServer {
 }
 
 impl AgentSpeakServer {
-    async fn get_audio_capabilities_as(&self, caller: Caller) -> CallToolResult {
-        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
+    /// Resolve a web caller's workspace for this call (design.md §11.1).
+    /// Local callers have none, and ignore the argument.
+    async fn settle(
+        &self,
+        caller: Caller,
+        argument: Option<String>,
+    ) -> Result<Caller, ToolFailure> {
+        let Some(web) = caller.web.clone() else {
+            return Ok(caller);
+        };
+        let Some(store) = self.directory.store() else {
+            return Err(workspace_failure(WorkspaceRefusal::Unknown));
+        };
+        let resolved = tokio::task::spawn_blocking(move || {
+            store.resolve_workspace(web.principal, web.pinned.as_deref(), argument.as_deref())
+        })
+        .await;
+        match resolved {
+            Ok(Ok(Ok((user, workspace)))) => Ok(Caller {
+                namespace: Namespace::Workspace(workspace.get()),
+                workspace: Some((user, workspace)),
+                ..caller
+            }),
+            Ok(Ok(Err(refusal))) => Err(workspace_failure(refusal)),
+            _ => Err(ToolFailure::new(
+                "playback_unavailable",
+                "the server's store is unavailable",
+                true,
+            )),
+        }
+    }
+
+    /// Which workspaces a web caller may name, and the one this call uses.
+    async fn workspace_summaries(
+        &self,
+        caller: &Caller,
+    ) -> (Option<WorkspaceSummary>, Vec<WorkspaceSummary>) {
+        let (Some(web), Some(store)) = (caller.web.clone(), self.directory.store()) else {
+            return (None, Vec::new());
+        };
+        let current = caller.workspace.map(|(_, workspace)| workspace);
+        let usable = tokio::task::spawn_blocking(move || store.usable_workspaces(web.principal))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let summary = |workspace: &crate::store::Workspace| WorkspaceSummary {
+            id: workspace.slug.clone(),
+            name: workspace.name.clone(),
+            is_default: workspace.is_default,
+        };
+        let this = usable
+            .iter()
+            .find(|workspace| Some(workspace.id) == current)
+            .map(summary);
+        let pinned = caller.web.as_ref().is_some_and(|web| web.pinned.is_some());
+        let others = if pinned {
+            Vec::new()
+        } else {
+            usable.iter().map(summary).collect()
+        };
+        (this, others)
+    }
+
+    async fn get_audio_capabilities_as(
+        &self,
+        caller: Caller,
+        Parameters(input): Parameters<WorkspaceInput>,
+    ) -> CallToolResult {
         let mut capabilities = self.capabilities.as_ref().clone();
+        // On the plain address, an agent outside the default workspace
+        // still learns which workspaces it may name, and no devices.
+        let caller = match self.settle(caller.clone(), input.workspace).await {
+            Ok(caller) => caller,
+            Err(failure)
+                if caller.web.as_ref().is_some_and(|web| web.pinned.is_none())
+                    && matches!(failure.code, "workspace_required") =>
+            {
+                let (_, workspaces) = self.workspace_summaries(&caller).await;
+                capabilities.devices = Vec::new();
+                capabilities.workspaces = workspaces;
+                return Self::result(&capabilities);
+            }
+            Err(failure) => return failure.into_result(),
+        };
+        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
         capabilities.devices = devices::summaries(&devices, &allowed);
+        let (workspace, workspaces) = self.workspace_summaries(&caller).await;
+        capabilities.workspace = workspace;
+        capabilities.workspaces = workspaces;
         Self::result(&capabilities)
     }
 
@@ -809,6 +910,10 @@ impl AgentSpeakServer {
         caller: Caller,
         Parameters(input): Parameters<PlaybackIdInput>,
     ) -> CallToolResult {
+        let caller = match self.settle(caller, input.workspace.clone()).await {
+            Ok(caller) => caller,
+            Err(failure) => return failure.into_result(),
+        };
         let playback_id = match parse_playback_id(&input.playback_id) {
             Ok(playback_id) => playback_id,
             Err(error) => return error.into_result(),
@@ -835,6 +940,10 @@ impl AgentSpeakServer {
         caller: Caller,
         Parameters(input): Parameters<PlaybackIdInput>,
     ) -> CallToolResult {
+        let caller = match self.settle(caller, input.workspace.clone()).await {
+            Ok(caller) => caller,
+            Err(failure) => return failure.into_result(),
+        };
         let playback_id = match parse_playback_id(&input.playback_id) {
             Ok(playback_id) => playback_id,
             Err(error) => return error.into_result(),
@@ -861,6 +970,10 @@ impl AgentSpeakServer {
         caller: Caller,
         Parameters(input): Parameters<PlayAudioCueInput>,
     ) -> CallToolResult {
+        let caller = match self.settle(caller, input.workspace.clone()).await {
+            Ok(caller) => caller,
+            Err(failure) => return failure.into_result(),
+        };
         let Some(cue) = self
             .profile
             .audio_cues
@@ -937,6 +1050,10 @@ impl AgentSpeakServer {
         caller: Caller,
         Parameters(input): Parameters<SpeakTextInput>,
     ) -> CallToolResult {
+        let caller = match self.settle(caller, input.workspace.clone()).await {
+            Ok(caller) => caller,
+            Err(failure) => return failure.into_result(),
+        };
         if !self.profile.permissions.arbitrary_text || !self.profile.tts.enabled {
             return ToolFailure::new(
                 "permission_denied",
@@ -1042,6 +1159,10 @@ impl AgentSpeakServer {
         caller: Caller,
         Parameters(input): Parameters<PlaySourceInput>,
     ) -> CallToolResult {
+        let caller = match self.settle(caller, input.workspace.clone()).await {
+            Ok(caller) => caller,
+            Err(failure) => return failure.into_result(),
+        };
         if !self.profile.permissions.arbitrary_local_audio {
             return ToolFailure::new(
                 "permission_denied",
@@ -1164,11 +1285,24 @@ impl ServerHandler for AgentSpeakServer {
     }
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceInput {
+    #[schemars(
+        description = "On the plain server address only: the `id` of one of the workspaces listed by get_audio_capabilities. Omit for the default workspace"
+    )]
+    workspace: Option<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PlaybackIdInput {
     #[schemars(description = "Playback identifier returned by an accepted playback tool call")]
     playback_id: String,
+    #[schemars(
+        description = "On the plain server address only: the `id` of one of the workspaces listed by get_audio_capabilities. Omit for the default workspace"
+    )]
+    workspace: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1192,6 +1326,10 @@ struct PlayAudioCueInput {
         description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
     )]
     tag: Option<String>,
+    #[schemars(
+        description = "On the plain server address only: the `id` of one of the workspaces listed by get_audio_capabilities. Omit for the default workspace"
+    )]
+    workspace: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1221,6 +1359,10 @@ struct SpeakTextInput {
         description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
     )]
     tag: Option<String>,
+    #[schemars(
+        description = "On the plain server address only: the `id` of one of the workspaces listed by get_audio_capabilities. Omit for the default workspace"
+    )]
+    workspace: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1244,6 +1386,10 @@ struct PlaySourceInput {
         description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
     )]
     tag: Option<String>,
+    #[schemars(
+        description = "On the plain server address only: the `id` of one of the workspaces listed by get_audio_capabilities. Omit for the default workspace"
+    )]
+    workspace: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1797,23 +1943,19 @@ history_include_spoken_text = false
     }
 
     #[test]
-    fn http_callers_act_in_their_workspace_and_local_callers_locally() {
+    fn http_callers_resolve_a_workspace_per_call_and_local_callers_act_locally() {
         assert_eq!(Caller::from_parts(None).namespace, Namespace::Local);
         let (mut parts, ()) = axum::http::Request::new(()).into_parts();
         assert_eq!(Caller::from_parts(Some(&parts)).namespace, Namespace::Local);
 
-        let store = crate::store::Store::open_in_memory().unwrap();
-        let guest = {
-            store.ensure_owner().unwrap();
-            store.guest_workspace().unwrap().unwrap()
-        };
-        parts.extensions.insert(McpCaller::Guest(guest));
+        // A web caller reaches nothing until its call resolves a workspace.
+        parts.extensions.insert(McpCaller {
+            principal: crate::store::Principal::Guest,
+            pinned: None,
+        });
         let caller = Caller::from_parts(Some(&parts));
-        assert_eq!(
-            caller.namespace,
-            Namespace::Workspace(guest.workspace.get())
-        );
-        assert_eq!(caller.workspace, Some((guest.user, guest.workspace)));
+        assert!(caller.web.is_some());
+        assert_eq!(caller.workspace, None);
     }
 
     #[tokio::test]
@@ -1887,7 +2029,9 @@ tags = ["office"]
             speakers()
         );
 
-        let listed = server.get_audio_capabilities_as(Caller::LOCAL).await;
+        let listed = server
+            .get_audio_capabilities_as(Caller::LOCAL, Parameters(WorkspaceInput::default()))
+            .await;
         let json = serde_json::to_string(&listed.structured_content).unwrap();
         assert!(json.contains("\"id\":\"speakers\""));
         assert!(
@@ -1916,6 +2060,7 @@ tags = ["office"]
                 .play_audio_source_as(
                     Caller::LOCAL,
                     Parameters(PlaySourceInput {
+                        workspace: None,
                         path: path.clone(),
                         gain: None,
                         concurrency: None,
@@ -1932,6 +2077,7 @@ tags = ["office"]
             .play_audio_source_as(
                 Caller::LOCAL,
                 Parameters(PlaySourceInput {
+                    workspace: None,
                     path: config_directory.path().join("missing.wav"),
                     gain: None,
                     concurrency: None,
@@ -1955,6 +2101,7 @@ tags = ["office"]
             .speak_text_as(
                 Caller::LOCAL,
                 Parameters(SpeakTextInput {
+                    workspace: None,
                     text: "status secret marker".to_owned(),
                     utterance_options: None,
                     gain: None,
@@ -1975,6 +2122,7 @@ tags = ["office"]
                     .get_playback_status_as(
                         Caller::LOCAL,
                         Parameters(PlaybackIdInput {
+                            workspace: None,
                             playback_id: playback_id.clone(),
                         }),
                     )
@@ -2000,6 +2148,7 @@ tags = ["office"]
             .get_playback_status_as(
                 Caller::LOCAL,
                 Parameters(PlaybackIdInput {
+                    workspace: None,
                     playback_id: "not-a-uuid".to_owned(),
                 }),
             )
@@ -2014,6 +2163,7 @@ tags = ["office"]
             .get_playback_status_as(
                 Caller::LOCAL,
                 Parameters(PlaybackIdInput {
+                    workspace: None,
                     playback_id: Uuid::new_v4().to_string(),
                 }),
             )
@@ -2035,6 +2185,7 @@ tags = ["office"]
             .speak_text_as(
                 Caller::LOCAL,
                 Parameters(SpeakTextInput {
+                    workspace: None,
                     text: "cancellation privacy marker".to_owned(),
                     utterance_options: None,
                     gain: None,
@@ -2053,6 +2204,7 @@ tags = ["office"]
             .cancel_playback_as(
                 Caller::LOCAL,
                 Parameters(PlaybackIdInput {
+                    workspace: None,
                     playback_id: playback_id.clone(),
                 }),
             )
@@ -2069,6 +2221,7 @@ tags = ["office"]
             .cancel_playback_as(
                 Caller::LOCAL,
                 Parameters(PlaybackIdInput {
+                    workspace: None,
                     playback_id: playback_id.clone(),
                 }),
             )
@@ -2079,7 +2232,13 @@ tags = ["office"]
         assert_eq!(repeated["cancelled"], false);
 
         let status = server
-            .get_playback_status_as(Caller::LOCAL, Parameters(PlaybackIdInput { playback_id }))
+            .get_playback_status_as(
+                Caller::LOCAL,
+                Parameters(PlaybackIdInput {
+                    workspace: None,
+                    playback_id,
+                }),
+            )
             .await
             .structured_content
             .unwrap();
@@ -2090,6 +2249,7 @@ tags = ["office"]
                 .cancel_playback_as(
                     Caller::LOCAL,
                     Parameters(PlaybackIdInput {
+                        workspace: None,
                         playback_id: invalid_id,
                     }),
                 )
@@ -2116,6 +2276,7 @@ tags = ["office"]
             .speak_text_as(
                 Caller::LOCAL,
                 Parameters(SpeakTextInput {
+                    workspace: None,
                     text: "private spoken text".to_owned(),
                     utterance_options: None,
                     gain: None,
@@ -2134,6 +2295,7 @@ tags = ["office"]
             .cancel_playback_as(
                 Caller::LOCAL,
                 Parameters(PlaybackIdInput {
+                    workspace: None,
                     playback_id: playback_id.clone(),
                 }),
             )
@@ -2146,7 +2308,13 @@ tags = ["office"]
         assert!(!serialized.contains("private spoken text"));
 
         let status = server
-            .get_playback_status_as(Caller::LOCAL, Parameters(PlaybackIdInput { playback_id }))
+            .get_playback_status_as(
+                Caller::LOCAL,
+                Parameters(PlaybackIdInput {
+                    workspace: None,
+                    playback_id,
+                }),
+            )
             .await
             .structured_content
             .unwrap();
@@ -2164,6 +2332,7 @@ tags = ["office"]
             .speak_text_as(
                 Caller::LOCAL,
                 Parameters(SpeakTextInput {
+                    workspace: None,
                     text: "private spoken text".to_owned(),
                     utterance_options: None,
                     gain: None,
@@ -2184,6 +2353,7 @@ tags = ["office"]
                     .get_playback_status_as(
                         Caller::LOCAL,
                         Parameters(PlaybackIdInput {
+                            workspace: None,
                             playback_id: playback_id.clone(),
                         }),
                     )
@@ -2222,6 +2392,7 @@ tags = ["office"]
             .play_audio_cue_as(
                 Caller::LOCAL,
                 Parameters(PlayAudioCueInput {
+                    workspace: None,
                     cue_id: "mutable".into(),
                     gain: None,
                     concurrency: None,
@@ -2241,6 +2412,7 @@ tags = ["office"]
             .play_audio_cue_as(
                 Caller::LOCAL,
                 Parameters(PlayAudioCueInput {
+                    workspace: None,
                     cue_id: "mutable".into(),
                     gain: None,
                     concurrency: None,
@@ -2273,6 +2445,7 @@ tags = ["office"]
             .speak_text_as(
                 Caller::LOCAL,
                 Parameters(SpeakTextInput {
+                    workspace: None,
                     text: "integration secret marker".to_owned(),
                     utterance_options: None,
                     gain: None,

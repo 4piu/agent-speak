@@ -41,10 +41,7 @@ use crate::{
         PlaybackState,
         stream::{DeviceStreams, PageState},
     },
-    store::{
-        AuditEntry, DEFAULT_WORKSPACE, Device, DeviceKind, ServerOutputSettings, Store, StoreError,
-        UserId,
-    },
+    store::{AuditEntry, Device, DeviceKind, ServerOutputSettings, Store, StoreError, UserId},
 };
 
 /// Facts for Settings › Network: what the server listens on.
@@ -94,7 +91,6 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/agents/{name}/remove", post(remove_agent))
         .route("/settings", get(settings))
         .route("/settings/history", post(save_history_settings))
-        .route("/settings/reach", post(save_reach))
         .route("/events", get(events))
         .route("/setup/skip", post(skip_setup))
         .route("/fragments/activity", get(activity_fragment))
@@ -644,17 +640,15 @@ fn item_row(
 
 impl AppState {
     async fn token_names(&self, user: UserId) -> HashMap<i64, String> {
-        blocking(&self.store, move |store| {
-            store.user(user).workspace(DEFAULT_WORKSPACE)?.tokens()
-        })
-        .await
-        .map(|tokens| {
-            tokens
-                .into_iter()
-                .map(|token| (token.id, token.name))
-                .collect()
-        })
-        .unwrap_or_default()
+        blocking(&self.store, move |store| store.user(user).tokens())
+            .await
+            .map(|tokens| {
+                tokens
+                    .into_iter()
+                    .map(|token| (token.id, token.name))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     async fn can_sign_out(&self) -> bool {
@@ -1066,7 +1060,7 @@ async fn activity(
     // The guide is a tutorial with no memory of its own (user, 2026-12-08):
     // it shows while the saved setup lacks a device or a way for agents to
     // connect, unless this browser skipped it.
-    let guests = blocking(&state.store, |store| Ok(store.guest_workspace()?.is_some()))
+    let guests = blocking(&state.store, |store| store.accepts_guests(None))
         .await
         .unwrap_or(false);
     let has_agent = !tokens.is_empty() || guests;
@@ -1924,8 +1918,8 @@ async fn agents_page(
     open_form: bool,
 ) -> Response {
     let listed = blocking(&state.store, move |store| {
-        let tokens = store.user(user).workspace(DEFAULT_WORKSPACE)?.tokens()?;
-        let guests = store.guest_workspace()?.is_some();
+        let tokens = store.user(user).tokens()?;
+        let guests = store.accepts_guests(None)?;
         Ok((tokens, guests))
     })
     .await;
@@ -2018,12 +2012,7 @@ async fn connect_agent(
     let actor = session.user.name.clone();
     let created = blocking(&state.store, {
         let name = name.clone();
-        move |store| {
-            store
-                .user(user)
-                .workspace(DEFAULT_WORKSPACE)?
-                .create_token(&name, &actor)
-        }
+        move |store| store.user(user).create_token(&name, None, &actor)
     })
     .await;
     let secret = match created {
@@ -2065,10 +2054,7 @@ async fn remove_agent(
     let user = session.user.id;
     let actor = session.user.name.clone();
     match blocking(&state.store, move |store| {
-        store
-            .user(user)
-            .workspace(DEFAULT_WORKSPACE)?
-            .revoke_token(&name, &actor)
+        store.user(user).revoke_token(&name, &actor)
     })
     .await
     {
@@ -2098,7 +2084,7 @@ async fn set_guests(
     match blocking(&state.store, move |store| {
         store
             .user(user)
-            .workspace(DEFAULT_WORKSPACE)?
+            .default_workspace()?
             .set_guest_agents(on, &actor)
     })
     .await
@@ -2138,9 +2124,6 @@ struct SettingsPage {
     audio: String,
     proxies: Vec<String>,
     voice: String,
-    reach_some: bool,
-    reach_names: Vec<Choice>,
-    reach_tags: Vec<Choice>,
     keep_text: bool,
     retention: String,
     retention_choices: Vec<Choice>,
@@ -2154,14 +2137,6 @@ struct SettingsPage {
 impl SettingsPage {
     pub fn is_open(&self, section: &str) -> bool {
         self.open == section
-    }
-
-    pub fn reach_summary(&self) -> &'static str {
-        if self.reach_some {
-            "Only some"
-        } else {
-            "All devices"
-        }
     }
 
     pub fn history_summary(&self) -> String {
@@ -2273,34 +2248,16 @@ async fn settings(
     let here = uri
         .path_and_query()
         .map_or("/settings", |path| path.as_str());
-    let session = signed_in!(state, client, headers, here);
-    let user = session.user.id;
+    let _ = signed_in!(state, client, headers, here);
     let loaded = blocking(&state.store, move |store| {
-        let (names, tags) = store
-            .user(user)
-            .workspace(DEFAULT_WORKSPACE)?
-            .allowed_selectors()?;
         let log: Vec<AuditEntry> = store.audit_entries(30)?;
-        Ok((names, tags, log))
+        Ok(log)
     })
     .await;
-    let (names, tags, log) = match loaded {
+    let log = match loaded {
         Ok(loaded) => loaded,
         Err(response) => return response,
     };
-    let rows = state.device_rows(user).await;
-    let mut all_names: Vec<String> = rows
-        .iter()
-        .filter(|row| !row.hidden)
-        .map(|row| row.name.clone())
-        .collect();
-    all_names.extend(names.iter().cloned());
-    all_names.sort();
-    all_names.dedup();
-    let mut all_tags: Vec<String> = rows.iter().flat_map(|row| row.tags.clone()).collect();
-    all_tags.extend(tags.iter().cloned());
-    all_tags.sort();
-    all_tags.dedup();
     let network = &state.setup.network;
     let audio = match (network.udp, network.tcp) {
         (Some(udp), Some(tcp)) if tcp.port() == udp.port().wrapping_add(1) => {
@@ -2328,23 +2285,6 @@ async fn settings(
                 .map(ToString::to_string)
                 .collect(),
             voice: state.setup.server.voice_summary(),
-            reach_some: !(names.is_empty() && tags.is_empty()),
-            reach_names: all_names
-                .into_iter()
-                .map(|name| Choice {
-                    current: names.contains(&name),
-                    value: format!("device:{name}"),
-                    label: name,
-                })
-                .collect(),
-            reach_tags: all_tags
-                .into_iter()
-                .map(|tag| Choice {
-                    current: tags.contains(&tag),
-                    value: format!("tag:{tag}"),
-                    label: tag,
-                })
-                .collect(),
             keep_text: activity.keep_text(),
             retention: retention_label(retention),
             retention_choices: RETENTION_CHOICES
@@ -2400,46 +2340,4 @@ async fn save_history_settings(
         return back("/settings?open=history&error=save#history");
     }
     back("/settings?open=history#history")
-}
-
-#[derive(Deserialize)]
-struct ReachForm {
-    /// "all", or a `device:NAME` / `tag:TAG` to switch on or off.
-    change: String,
-}
-
-async fn save_reach(
-    State(state): State<AppState>,
-    Extension(client): Extension<Client>,
-    headers: HeaderMap,
-    Form(form): Form<ReachForm>,
-) -> Response {
-    let session = signed_in!(state, client, headers, "/settings");
-    let user = session.user.id;
-    let actor = session.user.name.clone();
-    match blocking(&state.store, move |store| {
-        let workspace = store.user(user).workspace(DEFAULT_WORKSPACE)?;
-        let (mut names, mut tags) = workspace.allowed_selectors()?;
-        let flip = |list: &mut Vec<String>, value: &str| {
-            if let Some(index) = list.iter().position(|item| item == value) {
-                list.remove(index);
-            } else {
-                list.push(value.to_owned());
-            }
-        };
-        if form.change == "all" {
-            names.clear();
-            tags.clear();
-        } else if let Some(name) = form.change.strip_prefix("device:") {
-            flip(&mut names, name);
-        } else if let Some(tag) = form.change.strip_prefix("tag:") {
-            flip(&mut tags, tag);
-        }
-        workspace.set_allowed_selectors(&names, &tags, &actor)
-    })
-    .await
-    {
-        Ok(()) => back("/settings?open=reach#reach"),
-        Err(response) => response,
-    }
 }

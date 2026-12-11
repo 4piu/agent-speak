@@ -203,7 +203,7 @@ async fn run_transports(
             // Facts only, as with the listening lines (design.md §13.1).
             store.ensure_owner()?;
             let signed_in = store.automatic_sign_in()?.is_some();
-            let guests = store.guest_workspace()?.is_some();
+            let guests = store.accepts_guests(None)?;
             eprintln!(
                 "web sign-in: {}",
                 if signed_in {

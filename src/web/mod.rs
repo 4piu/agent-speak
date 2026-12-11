@@ -32,7 +32,7 @@ use axum::{
 
 use crate::{
     net::{IpNet, PublicName, split_authority},
-    store::{AgentIdentity, GuestIdentity, Store},
+    store::{Principal, Store},
 };
 
 /// Request bodies for `/mcp` and `/api` (security-model.md §12).
@@ -262,23 +262,40 @@ fn secure_headers(headers: &mut HeaderMap) {
 }
 
 /// How `/mcp` callers are identified: an agent token from the store, or no
-/// token at all, as the guest of the workspace that accepts guests.
+/// token at all, as a guest of the workspaces that accept guests.
 #[derive(Clone)]
 pub struct McpAuth {
     pub store: Arc<Store>,
 }
 
-/// Who a `/mcp` request acts as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum McpCaller {
-    /// No token; told apart only by what the client reports about itself.
-    Guest(GuestIdentity),
-    Agent(AgentIdentity),
+/// Who a `/mcp` request comes from, and the workspace its address names.
+/// Each tool call resolves its workspace from these (design.md §11.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpCaller {
+    /// An agent token, or none: a guest, told apart only by what the
+    /// client reports about itself.
+    pub principal: Principal,
+    /// `/mcp/w/<id>`: this workspace and no other.
+    pub pinned: Option<Arc<str>>,
+}
+
+/// The workspace a `/mcp` path names: `/mcp` none, `/mcp/w/<id>` that one.
+/// Anything else isn't an MCP address.
+fn mcp_workspace(path: &str) -> Option<Option<String>> {
+    let rest = path.strip_prefix("/mcp")?;
+    if rest.is_empty() || rest == "/" {
+        return Some(None);
+    }
+    let slug = rest.strip_prefix("/w/")?.trim_end_matches('/');
+    crate::store::valid_slug(slug).then(|| Some(slug.to_owned()))
 }
 
 async fn require_agent(State(auth): State<McpAuth>, mut request: Request, next: Next) -> Response {
+    let Some(pinned) = mcp_workspace(request.uri().path()) else {
+        return refuse(StatusCode::NOT_FOUND, "not found\n");
+    };
     let store = auth.store.clone();
-    let caller = match bearer(request.headers()) {
+    let principal = match bearer(request.headers()) {
         // A token always wins over guest access, and a wrong one is refused
         // rather than quietly treated as a guest.
         Some(secret) => {
@@ -291,18 +308,25 @@ async fn require_agent(State(auth): State<McpAuth>, mut request: Request, next: 
                 .ok()
                 .and_then(Result::ok)
                 .flatten()
-                .map(McpCaller::Agent)
+                .map(Principal::Agent)
         }
-        None => tokio::task::spawn_blocking(move || store.guest_workspace())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten()
-            .map(McpCaller::Guest),
+        // A guest goes on only if a workspace it could use takes guests.
+        None => {
+            let wanted = pinned.clone();
+            tokio::task::spawn_blocking(move || store.accepts_guests(wanted.as_deref()))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(false)
+                .then_some(Principal::Guest)
+        }
     };
-    match caller {
-        Some(caller) => {
-            request.extensions_mut().insert(caller);
+    match principal {
+        Some(principal) => {
+            request.extensions_mut().insert(McpCaller {
+                principal,
+                pinned: pinned.map(Arc::from),
+            });
             next.run(request).await
         }
         None => crate::http::unauthorized_response(),

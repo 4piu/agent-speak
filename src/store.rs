@@ -56,6 +56,12 @@ pub enum StoreError {
     InvalidName(String),
     #[error("a display name is 1 to 64 characters, with no control characters")]
     InvalidLabel,
+    #[error(
+        "`{0}` isn't a valid workspace ID: lowercase letters, digits and single hyphens, starting with a letter, at most 32"
+    )]
+    InvalidSlug(String),
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// Setup codes: 10 characters of Crockford base32 (50 bits), shown as
@@ -79,6 +85,47 @@ pub fn clean_label(label: &str) -> Result<String> {
         Ok(label.to_owned())
     } else {
         Err(StoreError::InvalidLabel)
+    }
+}
+
+/// Workspace IDs that stay free for URL paths (design.md §11.5).
+const RESERVED_SLUGS: &[&str] = &["w", "api", "admin"];
+
+/// A workspace ID: `[a-z][a-z0-9-]{0,31}`, no trailing or double hyphen,
+/// not reserved (design.md §11.5).
+pub fn valid_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    (1..=32).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+        && !slug.ends_with('-')
+        && !slug.contains("--")
+        && !RESERVED_SLUGS.contains(&slug)
+}
+
+/// A slug suggested from a display name: "Blog site" becomes `blog-site`.
+pub fn slug_from(name: &str) -> String {
+    let mut slug = String::new();
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '-')
+        .chars()
+        .take(32)
+        .collect();
+    let slug = slug.trim_end_matches('-').to_owned();
+    // A reserved word is kept: taking the next free slug suffixes it.
+    if valid_slug(&slug) || RESERVED_SLUGS.contains(&slug.as_str()) {
+        slug
+    } else {
+        "workspace".to_owned()
     }
 }
 
@@ -336,6 +383,66 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 ALTER TABLE devices ADD COLUMN label TEXT
     CHECK (label IS NULL OR length(label) BETWEEN 1 AND 64);
 "#,
+    // Workspaces are boundaries (2026-12-11, design.md §11): `name` is the
+    // fixed slug, unique on the server, `label` the display name. Agent
+    // tokens and devices belong to the user and are assigned to workspaces;
+    // any number of workspaces may take guests. The selector lists become
+    // device assignments.
+    r#"
+ALTER TABLE workspaces ADD COLUMN label TEXT
+    CHECK (label IS NULL OR length(label) BETWEEN 1 AND 64);
+ALTER TABLE workspaces ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0
+    CHECK (is_default IN (0, 1));
+UPDATE workspaces SET is_default = 1, label = 'Default' WHERE name = 'default';
+DROP INDEX workspaces_one_guest;
+CREATE UNIQUE INDEX workspaces_slug ON workspaces (name);
+CREATE UNIQUE INDEX workspaces_one_default ON workspaces (user_id) WHERE is_default = 1;
+
+CREATE TEMP TABLE token_workspace AS SELECT id, workspace_id FROM agent_tokens;
+CREATE TABLE agent_tokens_v3 (
+    id             INTEGER PRIMARY KEY,
+    user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name           TEXT NOT NULL,
+    secret_hash    BLOB NOT NULL UNIQUE,
+    created_at     INTEGER NOT NULL,
+    last_used_at   INTEGER,
+    last_used_from TEXT,
+    revoked_at     INTEGER,
+    -- Set by "Limit access to": the token's only workspace, and its connect
+    -- command names it (design.md §11.2).
+    limited_to     INTEGER REFERENCES workspaces(id) ON DELETE SET NULL
+);
+INSERT INTO agent_tokens_v3
+    (id, user_id, name, secret_hash, created_at, last_used_at, last_used_from, revoked_at)
+    SELECT id, user_id, name, secret_hash, created_at, last_used_at, last_used_from, revoked_at
+    FROM agent_tokens;
+DROP TABLE agent_tokens;
+ALTER TABLE agent_tokens_v3 RENAME TO agent_tokens;
+CREATE UNIQUE INDEX agent_tokens_live_name ON agent_tokens (user_id, name) WHERE revoked_at IS NULL;
+
+-- Both sides belong to the same user; the store checks it on insert.
+CREATE TABLE agent_workspaces (
+    token_id     INTEGER NOT NULL REFERENCES agent_tokens(id) ON DELETE CASCADE,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    PRIMARY KEY (token_id, workspace_id)
+);
+INSERT INTO agent_workspaces (token_id, workspace_id) SELECT id, workspace_id FROM token_workspace;
+DROP TABLE token_workspace;
+
+CREATE TABLE device_workspaces (
+    device_id    INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    PRIMARY KEY (device_id, workspace_id)
+);
+INSERT INTO device_workspaces (device_id, workspace_id)
+    SELECT d.id, w.id FROM devices d JOIN workspaces w ON w.user_id = d.user_id
+    WHERE NOT EXISTS (SELECT 1 FROM workspace_selectors s WHERE s.workspace_id = w.id)
+       OR EXISTS (SELECT 1 FROM workspace_selectors s
+                  WHERE s.workspace_id = w.id AND s.kind = 'device' AND s.value = d.name)
+       OR EXISTS (SELECT 1 FROM workspace_selectors s JOIN device_tags t ON t.tag = s.value
+                  WHERE s.workspace_id = w.id AND s.kind = 'tag' AND t.device_id = d.id);
+DROP TABLE workspace_selectors;
+"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -374,19 +481,57 @@ pub struct DeviceIdentity {
     pub user: UserId,
 }
 
-/// An agent that sent no token, acting as a workspace's guest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GuestIdentity {
-    pub user: UserId,
-    pub workspace: WorkspaceId,
-}
-
-/// Who a request comes from, once a credential has been checked.
+/// An agent token, once checked: who it belongs to. Which workspace a call
+/// acts in is resolved per call (design.md §11.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AgentIdentity {
     pub user: UserId,
-    pub workspace: WorkspaceId,
     pub token_id: i64,
+}
+
+/// Who an MCP request comes from: an agent token, or nothing at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Principal {
+    Agent(AgentIdentity),
+    /// No token: allowed only in workspaces with guest access on.
+    Guest,
+}
+
+/// Why a call has no workspace (design.md §11.1). An unknown workspace
+/// and one the caller isn't assigned to are the same answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WorkspaceRefusal {
+    #[error("this address is for another workspace")]
+    Pinned,
+    #[error("there is no such workspace")]
+    Unknown,
+    #[error("this agent isn't in any workspace")]
+    NoWorkspace,
+    #[error("this agent isn't in the default workspace; name one with `workspace`")]
+    Required,
+}
+
+impl WorkspaceRefusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Pinned => "workspace_pinned",
+            Self::Unknown => "unknown_workspace",
+            Self::NoWorkspace => "no_workspace",
+            Self::Required => "workspace_required",
+        }
+    }
+}
+
+/// A workspace as the UI and agents see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    /// The fixed ID agents use (design.md §11.5).
+    pub slug: String,
+    /// The display name.
+    pub name: String,
+    pub is_default: bool,
+    pub guest_agents: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -403,6 +548,10 @@ pub struct AgentToken {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub last_used_from: Option<String>,
+    /// The slugs of its workspaces.
+    pub workspaces: Vec<String>,
+    /// The slug of its only workspace, when "Limit access to" was used.
+    pub limited_to: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -528,9 +677,13 @@ impl Store {
             return Err(unique_violation(error, || format!("user `{name}`")));
         }
         let user = UserId(transaction.last_insert_rowid());
+        // The first user's default workspace is `default`; a later user's
+        // gets the next free slug, since slugs are unique on the server.
+        let slug = free_slug(&transaction, DEFAULT_WORKSPACE)?;
         transaction.execute(
-            "INSERT INTO workspaces (user_id, name, created_at) VALUES (?1, ?2, ?3)",
-            params![user.0, DEFAULT_WORKSPACE, at],
+            "INSERT INTO workspaces (user_id, name, label, is_default, created_at)
+             VALUES (?1, ?2, 'Default', 1, ?3)",
+            params![user.0, slug, at],
         )?;
         append_audit(&transaction, Some(user), None, "cli", "user.create", name)?;
         transaction.commit()?;
@@ -550,8 +703,8 @@ impl Store {
         let user = self.create_user(OWNER_NAME, None, true)?;
         let connection = self.lock();
         connection.execute(
-            "UPDATE workspaces SET guest_agents = 1 WHERE user_id = ?1 AND name = ?2",
-            params![user.id.0, DEFAULT_WORKSPACE],
+            "UPDATE workspaces SET guest_agents = 1 WHERE user_id = ?1 AND is_default = 1",
+            params![user.id.0],
         )?;
         Ok(user)
     }
@@ -606,21 +759,83 @@ impl Store {
         Ok(())
     }
 
-    /// The workspace that accepts agents without a token, if any.
-    pub fn guest_workspace(&self) -> Result<Option<GuestIdentity>> {
-        Ok(self
-            .lock()
-            .query_row(
-                "SELECT user_id, id FROM workspaces WHERE guest_agents = 1",
+    /// Whether a request without a token may go on: some workspace takes
+    /// guests, or, for a workspace address, that workspace does.
+    pub fn accepts_guests(&self, pinned: Option<&str>) -> Result<bool> {
+        let connection = self.lock();
+        Ok(match pinned {
+            Some(slug) => connection.query_row(
+                "SELECT EXISTS (SELECT 1 FROM workspaces WHERE name = ?1 AND guest_agents = 1)",
+                params![slug],
+                |row| row.get(0),
+            )?,
+            None => connection.query_row(
+                "SELECT EXISTS (SELECT 1 FROM workspaces WHERE guest_agents = 1)",
                 [],
-                |row| {
-                    Ok(GuestIdentity {
-                        user: UserId(row.get(0)?),
-                        workspace: WorkspaceId(row.get(1)?),
+                |row| row.get(0),
+            )?,
+        })
+    }
+
+    /// The workspace a call acts in (design.md §11.1): the address's, else
+    /// the `workspace` argument's, else the default. A guest is the owner's;
+    /// it reaches only workspaces with guest access on.
+    pub fn resolve_workspace(
+        &self,
+        principal: Principal,
+        pinned: Option<&str>,
+        argument: Option<&str>,
+    ) -> Result<std::result::Result<(UserId, WorkspaceId), WorkspaceRefusal>> {
+        if let (Some(pinned), Some(argument)) = (pinned, argument)
+            && pinned != argument
+        {
+            return Ok(Err(WorkspaceRefusal::Pinned));
+        }
+        let wanted = pinned.or(argument);
+        let user = match principal {
+            Principal::Agent(agent) => agent.user,
+            Principal::Guest => self.ensure_owner()?.id,
+        };
+        let usable = self.usable_workspaces(principal)?;
+        let found = match wanted {
+            Some(slug) => usable.iter().find(|workspace| workspace.slug == slug),
+            None => usable.iter().find(|workspace| workspace.is_default),
+        };
+        Ok(match found {
+            Some(workspace) => Ok((user, workspace.id)),
+            None if wanted.is_some() => Err(WorkspaceRefusal::Unknown),
+            None if usable.is_empty() && matches!(principal, Principal::Agent(_)) => {
+                Err(WorkspaceRefusal::NoWorkspace)
+            }
+            None if usable.is_empty() => Err(WorkspaceRefusal::Unknown),
+            None => Err(WorkspaceRefusal::Required),
+        })
+    }
+
+    /// The workspaces a caller may act in: an agent's assigned ones, or
+    /// those that take guests.
+    pub fn usable_workspaces(&self, principal: Principal) -> Result<Vec<Workspace>> {
+        match principal {
+            Principal::Agent(agent) => {
+                let user = self.user(agent.user);
+                Ok(user
+                    .workspaces()?
+                    .into_iter()
+                    .filter(|workspace| {
+                        user.agent_in(agent.token_id, workspace.id).unwrap_or(false)
                     })
-                },
-            )
-            .optional()?)
+                    .collect())
+            }
+            Principal::Guest => {
+                let owner = self.ensure_owner()?.id;
+                Ok(self
+                    .user(owner)
+                    .workspaces()?
+                    .into_iter()
+                    .filter(|workspace| workspace.guest_agents)
+                    .collect())
+            }
+        }
     }
 
     pub fn user_by_name(&self, name: &str) -> Result<Option<User>> {
@@ -695,14 +910,13 @@ impl Store {
         let connection = self.lock();
         let identity = connection
             .query_row(
-                "SELECT id, user_id, workspace_id FROM agent_tokens
+                "SELECT id, user_id FROM agent_tokens
                  WHERE secret_hash = ?1 AND revoked_at IS NULL",
                 params![hash(secret)],
                 |row| {
                     Ok(AgentIdentity {
                         token_id: row.get(0)?,
                         user: UserId(row.get(1)?),
-                        workspace: WorkspaceId(row.get(2)?),
                     })
                 },
             )
@@ -960,6 +1174,48 @@ fn append_audit(
     Ok(())
 }
 
+fn assign_to_default(connection: &Connection, user: UserId, device: i64) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT OR IGNORE INTO device_workspaces (device_id, workspace_id)
+         SELECT ?1, id FROM workspaces WHERE user_id = ?2 AND is_default = 1",
+        params![device, user.0],
+    )?;
+    Ok(())
+}
+
+fn workspace_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Workspace> {
+    Ok(Workspace {
+        id: WorkspaceId(row.get(0)?),
+        slug: row.get(1)?,
+        name: row.get(2)?,
+        is_default: row.get(3)?,
+        guest_agents: row.get(4)?,
+    })
+}
+
+/// `wanted`, or `wanted-2`, `wanted-3`, …: the first slug not yet taken.
+fn free_slug(connection: &Connection, wanted: &str) -> Result<String> {
+    let taken = |slug: &str| -> rusqlite::Result<bool> {
+        connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM workspaces WHERE name = ?1)",
+            params![slug],
+            |row| row.get(0),
+        )
+    };
+    if !taken(wanted)? && valid_slug(wanted) {
+        return Ok(wanted.to_owned());
+    }
+    let base: String = wanted.chars().take(28).collect();
+    let base = base.trim_end_matches('-');
+    for number in 2.. {
+        let slug = format!("{base}-{number}");
+        if !taken(&slug)? {
+            return Ok(slug);
+        }
+    }
+    unreachable!()
+}
+
 fn unique_violation(error: rusqlite::Error, what: impl FnOnce() -> String) -> StoreError {
     match &error {
         rusqlite::Error::SqliteFailure(failure, _)
@@ -1032,6 +1288,208 @@ impl<'a> UserScope<'a> {
             user: self.user,
             workspace,
         })
+    }
+
+    /// This user's default workspace.
+    pub fn default_workspace(&self) -> Result<WorkspaceScope<'a>> {
+        let id = self
+            .store
+            .lock()
+            .query_row(
+                "SELECT id FROM workspaces WHERE user_id = ?1 AND is_default = 1",
+                params![self.user.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("default workspace".into()))?;
+        Ok(WorkspaceScope {
+            store: self.store,
+            user: self.user,
+            workspace: WorkspaceId(id),
+        })
+    }
+
+    /// This user's workspaces, the default first, then by name.
+    pub fn workspaces(&self) -> Result<Vec<Workspace>> {
+        let connection = self.store.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, name, COALESCE(label, name), is_default, guest_agents FROM workspaces
+             WHERE user_id = ?1 ORDER BY is_default DESC, COALESCE(label, name) COLLATE NOCASE",
+        )?;
+        let workspaces = statement
+            .query_map(params![self.user.0], workspace_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(workspaces)
+    }
+
+    /// A free slug made from a display name, for the New workspace form.
+    pub fn suggest_slug(&self, name: &str) -> Result<String> {
+        free_slug(&self.store.lock(), &slug_from(name))
+    }
+
+    /// Create a workspace. The slug is fixed from now on (design.md §11.5).
+    pub fn create_workspace(&self, name: &str, slug: &str, actor: &str) -> Result<Workspace> {
+        let name = clean_label(name)?;
+        if !valid_slug(slug) {
+            return Err(StoreError::InvalidSlug(slug.to_owned()));
+        }
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let inserted = transaction.execute(
+            "INSERT INTO workspaces (user_id, name, label, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![self.user.0, slug, name, now()],
+        );
+        if let Err(error) = inserted {
+            return Err(unique_violation(error, || format!("workspace `{slug}`")));
+        }
+        let id = WorkspaceId(transaction.last_insert_rowid());
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(id),
+            actor,
+            "workspace.create",
+            &format!("{name} ({slug})"),
+        )?;
+        transaction.commit()?;
+        Ok(Workspace {
+            id,
+            slug: slug.to_owned(),
+            name,
+            is_default: false,
+            guest_agents: false,
+        })
+    }
+
+    /// Whether an agent token of this user is assigned to a workspace.
+    pub fn agent_in(&self, token_id: i64, workspace: WorkspaceId) -> Result<bool> {
+        Ok(self.store.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent_workspaces a
+                 JOIN agent_tokens t ON t.id = a.token_id
+                 WHERE a.token_id = ?1 AND a.workspace_id = ?2 AND t.user_id = ?3
+                   AND t.revoked_at IS NULL)",
+            params![token_id, workspace.0, self.user.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Create an agent token; the secret is returned once and only its hash
+    /// kept. It joins the default workspace, or only `limited_to`
+    /// (design.md §11.2).
+    pub fn create_token(
+        &self,
+        name: &str,
+        limited_to: Option<&str>,
+        actor: &str,
+    ) -> Result<Secret> {
+        let secret = new_secret(AGENT_TOKEN_PREFIX)?;
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let workspace: Option<i64> = match limited_to {
+            Some(slug) => transaction
+                .query_row(
+                    "SELECT id FROM workspaces WHERE user_id = ?1 AND name = ?2",
+                    params![self.user.0, slug],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            None => transaction
+                .query_row(
+                    "SELECT id FROM workspaces WHERE user_id = ?1 AND is_default = 1",
+                    params![self.user.0],
+                    |row| row.get(0),
+                )
+                .optional()?,
+        };
+        let workspace = workspace.ok_or_else(|| {
+            StoreError::NotFound(format!("workspace `{}`", limited_to.unwrap_or("default")))
+        })?;
+        let inserted = transaction.execute(
+            "INSERT INTO agent_tokens (user_id, name, secret_hash, created_at, limited_to)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                self.user.0,
+                name,
+                hash(secret.expose()),
+                now(),
+                limited_to.map(|_| workspace)
+            ],
+        );
+        if let Err(error) = inserted {
+            return Err(unique_violation(error, || format!("agent `{name}`")));
+        }
+        let token = transaction.last_insert_rowid();
+        transaction.execute(
+            "INSERT INTO agent_workspaces (token_id, workspace_id) VALUES (?1, ?2)",
+            params![token, workspace],
+        )?;
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(WorkspaceId(workspace)),
+            actor,
+            "token.create",
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(secret)
+    }
+
+    /// Live tokens with their workspaces, never their secrets.
+    pub fn tokens(&self) -> Result<Vec<AgentToken>> {
+        let connection = self.store.lock();
+        let mut statement = connection.prepare(
+            "SELECT t.name, t.created_at, t.last_used_at, t.last_used_from, t.id,
+                    COALESCE((SELECT group_concat(name, char(31)) FROM
+                              (SELECT w.name FROM agent_workspaces a JOIN workspaces w
+                                 ON w.id = a.workspace_id
+                               WHERE a.token_id = t.id ORDER BY w.is_default DESC, w.name)), ''),
+                    (SELECT name FROM workspaces WHERE id = t.limited_to)
+             FROM agent_tokens t
+             WHERE t.user_id = ?1 AND t.revoked_at IS NULL ORDER BY t.name",
+        )?;
+        let tokens = statement
+            .query_map(params![self.user.0], |row| {
+                let workspaces: String = row.get(5)?;
+                Ok(AgentToken {
+                    id: row.get(4)?,
+                    name: row.get(0)?,
+                    created_at: row.get(1)?,
+                    last_used_at: row.get(2)?,
+                    last_used_from: row.get(3)?,
+                    workspaces: if workspaces.is_empty() {
+                        Vec::new()
+                    } else {
+                        workspaces.split('\u{1f}').map(str::to_owned).collect()
+                    },
+                    limited_to: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(tokens)
+    }
+
+    pub fn revoke_token(&self, name: &str, actor: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let revoked = transaction.execute(
+            "UPDATE agent_tokens SET revoked_at = ?1
+             WHERE user_id = ?2 AND name = ?3 AND revoked_at IS NULL",
+            params![now(), self.user.0, name],
+        )?;
+        if revoked == 0 {
+            return Err(StoreError::NotFound(format!("agent `{name}`")));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            actor,
+            "token.revoke",
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// A single-use code that makes another browser one of this user's
@@ -1170,6 +1628,7 @@ impl<'a> UserScope<'a> {
                 params![id, tag],
             )?;
         }
+        assign_to_default(&transaction, self.user, id)?;
         append_audit(
             &transaction,
             Some(self.user),
@@ -1272,6 +1731,11 @@ impl<'a> UserScope<'a> {
         };
         let id = written
             .map_err(|error| unique_violation(error, || format!("device `{}`", settings.name)))?;
+        if existing.is_none() {
+            // Until its first save an output counted as in the default
+            // workspace; saving keeps it there (design.md §11.2).
+            assign_to_default(&transaction, self.user, id)?;
+        }
         transaction.execute("DELETE FROM device_tags WHERE device_id = ?1", params![id])?;
         for tag in &settings.tags {
             transaction.execute(
@@ -1375,7 +1839,7 @@ impl<'a> UserScope<'a> {
     }
 }
 
-/// One workspace's rows: its agent tokens and allowed selectors.
+/// One workspace: its settings and which agents and devices are in it.
 pub struct WorkspaceScope<'a> {
     store: &'a Store,
     user: UserId,
@@ -1387,41 +1851,213 @@ impl WorkspaceScope<'_> {
         self.workspace
     }
 
-    /// The device names and tags this workspace's agents may use; both
-    /// empty means all of the user's devices.
-    pub fn allowed_selectors(&self) -> Result<(Vec<String>, Vec<String>)> {
-        let connection = self.store.lock();
-        let mut statement = connection.prepare(
-            "SELECT s.kind, s.value FROM workspace_selectors s
-             JOIN workspaces w ON w.id = s.workspace_id
-             WHERE s.workspace_id = ?1 AND w.user_id = ?2 ORDER BY s.kind, s.value",
-        )?;
-        let rows = statement
-            .query_map(params![self.workspace.0, self.user.0], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let (mut names, mut tags) = (Vec::new(), Vec::new());
-        for (kind, value) in rows {
-            if kind == "device" {
-                names.push(value)
-            } else {
-                tags.push(value)
-            }
-        }
-        Ok((names, tags))
+    pub fn info(&self) -> Result<Workspace> {
+        self.store
+            .lock()
+            .query_row(
+                "SELECT id, name, COALESCE(label, name), is_default, guest_agents FROM workspaces
+                 WHERE id = ?1 AND user_id = ?2",
+                params![self.workspace.0, self.user.0],
+                workspace_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("workspace".into()))
     }
 
-    /// Set the device names and tags this workspace's agents may use; both
-    /// empty means all of the user's devices.
-    pub fn set_allowed_selectors(
+    fn change(
         &self,
-        names: &[String],
-        tags: &[String],
+        sql: &str,
+        value: &dyn rusqlite::ToSql,
+        action: &str,
+        detail: &str,
         actor: &str,
     ) -> Result<()> {
         let mut connection = self.store.lock();
         let transaction = connection.transaction()?;
+        let changed = transaction.execute(sql, params![self.workspace.0, self.user.0, value])?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("workspace".into()));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            action,
+            detail,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Change the display name; the slug stays (design.md §11.5).
+    pub fn rename(&self, name: &str, actor: &str) -> Result<()> {
+        let name = clean_label(name)?;
+        self.change(
+            "UPDATE workspaces SET label = ?3 WHERE id = ?1 AND user_id = ?2",
+            &name,
+            "workspace.rename",
+            &name,
+            actor,
+        )
+    }
+
+    /// Make this the workspace calls use when they name none.
+    pub fn make_default(&self, actor: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "UPDATE workspaces SET is_default = 0 WHERE user_id = ?1",
+            params![self.user.0],
+        )?;
+        let changed = transaction.execute(
+            "UPDATE workspaces SET is_default = 1 WHERE id = ?1 AND user_id = ?2",
+            params![self.workspace.0, self.user.0],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("workspace".into()));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            "workspace.default",
+            "",
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Delete a workspace; its assignments go with it. The default can't
+    /// be deleted.
+    pub fn delete(&self, actor: &str) -> Result<()> {
+        let info = self.info()?;
+        if info.is_default {
+            return Err(StoreError::Refused(
+                "the default workspace can't be deleted".into(),
+            ));
+        }
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "DELETE FROM workspaces WHERE id = ?1 AND user_id = ?2",
+            params![self.workspace.0, self.user.0],
+        )?;
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            actor,
+            "workspace.delete",
+            &info.slug,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Whether agents without a token may use this workspace.
+    pub fn guest_agents(&self) -> Result<bool> {
+        Ok(self.info()?.guest_agents)
+    }
+
+    /// Turn guest access on or off for this workspace only.
+    pub fn set_guest_agents(&self, on: bool, actor: &str) -> Result<()> {
+        self.change(
+            "UPDATE workspaces SET guest_agents = ?3 WHERE id = ?1 AND user_id = ?2",
+            &on,
+            if on { "guest.enable" } else { "guest.disable" },
+            "",
+            actor,
+        )
+    }
+
+    /// The IDs of the devices in this workspace.
+    pub fn device_names(&self) -> Result<Vec<String>> {
+        let connection = self.store.lock();
+        let mut statement = connection.prepare(
+            "SELECT d.name FROM device_workspaces a JOIN devices d ON d.id = a.device_id
+             JOIN workspaces w ON w.id = a.workspace_id
+             WHERE a.workspace_id = ?1 AND w.user_id = ?2 ORDER BY d.name",
+        )?;
+        let names = statement
+            .query_map(params![self.workspace.0, self.user.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
+    /// Put a device of this user in this workspace, or take it out.
+    pub fn set_device(&self, name: &str, on: bool, actor: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let device: i64 = transaction
+            .query_row(
+                "SELECT d.id FROM devices d JOIN workspaces w ON w.user_id = d.user_id
+                 WHERE d.user_id = ?1 AND d.name = ?2 AND w.id = ?3",
+                params![self.user.0, name, self.workspace.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("device `{name}`")))?;
+        if on {
+            transaction.execute(
+                "INSERT OR IGNORE INTO device_workspaces (device_id, workspace_id) VALUES (?1, ?2)",
+                params![device, self.workspace.0],
+            )?;
+        } else {
+            transaction.execute(
+                "DELETE FROM device_workspaces WHERE device_id = ?1 AND workspace_id = ?2",
+                params![device, self.workspace.0],
+            )?;
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            if on {
+                "workspace.device.add"
+            } else {
+                "workspace.device.remove"
+            },
+            name,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The names of the live agents in this workspace.
+    pub fn agent_names(&self) -> Result<Vec<String>> {
+        let connection = self.store.lock();
+        let mut statement = connection.prepare(
+            "SELECT t.name FROM agent_workspaces a JOIN agent_tokens t ON t.id = a.token_id
+             WHERE a.workspace_id = ?1 AND t.user_id = ?2 AND t.revoked_at IS NULL ORDER BY t.name",
+        )?;
+        let names = statement
+            .query_map(params![self.workspace.0, self.user.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
+    /// Put an agent in this workspace, or take it out. An agent limited to
+    /// one workspace stays where it is (design.md §11.2).
+    pub fn set_agent(&self, name: &str, on: bool, actor: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let (token, limited): (i64, bool) = transaction
+            .query_row(
+                "SELECT id, limited_to IS NOT NULL FROM agent_tokens
+                 WHERE user_id = ?1 AND name = ?2 AND revoked_at IS NULL",
+                params![self.user.0, name],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("agent `{name}`")))?;
+        if limited {
+            return Err(StoreError::Refused(format!(
+                "`{name}` is limited to one workspace"
+            )));
+        }
         let owned: bool = transaction.query_row(
             "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = ?1 AND user_id = ?2)",
             params![self.workspace.0, self.user.0],
@@ -1430,147 +2066,27 @@ impl WorkspaceScope<'_> {
         if !owned {
             return Err(StoreError::NotFound("workspace".into()));
         }
-        transaction.execute(
-            "DELETE FROM workspace_selectors WHERE workspace_id = ?1",
-            params![self.workspace.0],
-        )?;
-        for (kind, values) in [("device", names), ("tag", tags)] {
-            for value in values {
-                transaction.execute(
-                    "INSERT OR IGNORE INTO workspace_selectors (workspace_id, kind, value)
-                     VALUES (?1, ?2, ?3)",
-                    params![self.workspace.0, kind, value],
-                )?;
-            }
-        }
-        let detail = if names.is_empty() && tags.is_empty() {
-            "all devices".to_owned()
-        } else {
-            names
-                .iter()
-                .cloned()
-                .chain(tags.iter().map(|tag| format!("tag {tag}")))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        append_audit(
-            &transaction,
-            Some(self.user),
-            Some(self.workspace),
-            actor,
-            "reach.set",
-            &detail,
-        )?;
-        transaction.commit()?;
-        Ok(())
-    }
-
-    /// Whether agents without a token act as this workspace's guest.
-    pub fn guest_agents(&self) -> Result<bool> {
-        Ok(self.store.lock().query_row(
-            "SELECT guest_agents FROM workspaces WHERE id = ?1 AND user_id = ?2",
-            params![self.workspace.0, self.user.0],
-            |row| row.get(0),
-        )?)
-    }
-
-    /// Turn guest agents on or off. Turning them on here turns them off in
-    /// any other workspace, since tokenless requests have one destination.
-    pub fn set_guest_agents(&self, on: bool, actor: &str) -> Result<()> {
-        let mut connection = self.store.lock();
-        let transaction = connection.transaction()?;
         if on {
             transaction.execute(
-                "UPDATE workspaces SET guest_agents = 0 WHERE guest_agents = 1",
-                [],
+                "INSERT OR IGNORE INTO agent_workspaces (token_id, workspace_id) VALUES (?1, ?2)",
+                params![token, self.workspace.0],
+            )?;
+        } else {
+            transaction.execute(
+                "DELETE FROM agent_workspaces WHERE token_id = ?1 AND workspace_id = ?2",
+                params![token, self.workspace.0],
             )?;
         }
-        transaction.execute(
-            "UPDATE workspaces SET guest_agents = ?1 WHERE id = ?2 AND user_id = ?3",
-            params![on, self.workspace.0, self.user.0],
-        )?;
-        let action = if on { "guest.enable" } else { "guest.disable" };
         append_audit(
             &transaction,
             Some(self.user),
             Some(self.workspace),
             actor,
-            action,
-            "",
-        )?;
-        transaction.commit()?;
-        Ok(())
-    }
-
-    /// Create an agent token; the secret is returned once and only its hash kept.
-    pub fn create_token(&self, name: &str, actor: &str) -> Result<Secret> {
-        let secret = new_secret(AGENT_TOKEN_PREFIX)?;
-        let mut connection = self.store.lock();
-        let transaction = connection.transaction()?;
-        let inserted = transaction.execute(
-            "INSERT INTO agent_tokens (user_id, workspace_id, name, secret_hash, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                self.user.0,
-                self.workspace.0,
-                name,
-                hash(secret.expose()),
-                now()
-            ],
-        );
-        if let Err(error) = inserted {
-            return Err(unique_violation(error, || format!("token `{name}`")));
-        }
-        append_audit(
-            &transaction,
-            Some(self.user),
-            Some(self.workspace),
-            actor,
-            "token.create",
-            name,
-        )?;
-        transaction.commit()?;
-        Ok(secret)
-    }
-
-    /// Live tokens, never their secrets.
-    pub fn tokens(&self) -> Result<Vec<AgentToken>> {
-        let connection = self.store.lock();
-        let mut statement = connection.prepare(
-            "SELECT name, created_at, last_used_at, last_used_from, id FROM agent_tokens
-             WHERE user_id = ?1 AND workspace_id = ?2 AND revoked_at IS NULL ORDER BY name",
-        )?;
-        let tokens = statement
-            .query_map(params![self.user.0, self.workspace.0], |row| {
-                Ok(AgentToken {
-                    id: row.get(4)?,
-                    name: row.get(0)?,
-                    created_at: row.get(1)?,
-                    last_used_at: row.get(2)?,
-                    last_used_from: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(tokens)
-    }
-
-    pub fn revoke_token(&self, name: &str, actor: &str) -> Result<()> {
-        let mut connection = self.store.lock();
-        let transaction = connection.transaction()?;
-        let revoked = transaction.execute(
-            "UPDATE agent_tokens SET revoked_at = ?1
-             WHERE user_id = ?2 AND workspace_id = ?3 AND name = ?4 AND revoked_at IS NULL",
-            params![now(), self.user.0, self.workspace.0, name],
-        )?;
-        if revoked == 0 {
-            return Err(StoreError::NotFound(format!("token `{name}`")));
-        }
-        append_audit(
-            &transaction,
-            Some(self.user),
-            Some(self.workspace),
-            actor,
-            "token.revoke",
+            if on {
+                "workspace.agent.add"
+            } else {
+                "workspace.agent.remove"
+            },
             name,
         )?;
         transaction.commit()?;
@@ -1608,8 +2124,20 @@ mod tests {
 
     #[test]
     fn every_user_gets_a_default_workspace() {
-        let (store, alice, _) = store_with_two_users();
+        let (store, alice, bob) = store_with_two_users();
         assert!(store.user(alice.id).workspace(DEFAULT_WORKSPACE).is_ok());
+        // Slugs are unique on the server, so a second user's default
+        // workspace gets the next free one (design.md §11.5).
+        let bobs = store
+            .user(bob.id)
+            .default_workspace()
+            .unwrap()
+            .info()
+            .unwrap();
+        assert_eq!(
+            (bobs.slug.as_str(), bobs.name.as_str()),
+            ("default-2", "Default")
+        );
         assert!(matches!(
             store.create_user("alice", None, false),
             Err(StoreError::AlreadyExists(_))
@@ -1617,10 +2145,12 @@ mod tests {
     }
 
     #[test]
-    fn tokens_are_shown_once_stored_hashed_and_authenticate_to_their_workspace() {
+    fn tokens_are_shown_once_stored_hashed_and_join_the_default_workspace() {
         let (store, alice, _) = store_with_two_users();
-        let workspace = store.user(alice.id).workspace(DEFAULT_WORKSPACE).unwrap();
-        let secret = workspace.create_token("laptop-claude", "cli").unwrap();
+        let workspace = store.user(alice.id);
+        let secret = workspace
+            .create_token("laptop-claude", None, "cli")
+            .unwrap();
         assert!(secret.expose().starts_with(AGENT_TOKEN_PREFIX));
         assert_eq!(secret.expose().len(), AGENT_TOKEN_PREFIX.len() + 64);
         assert!(!format!("{secret:?}").contains(secret.expose()));
@@ -1636,9 +2166,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(identity.user, alice.id);
-        assert_eq!(identity.workspace, workspace.id());
         let listed = workspace.tokens().unwrap();
         assert_eq!(listed[0].last_used_from.as_deref(), Some("192.168.1.30"));
+        assert_eq!(listed[0].workspaces, ["default"]);
+        assert_eq!(listed[0].limited_to, None);
 
         assert!(
             store
@@ -1653,7 +2184,7 @@ mod tests {
                 .is_none()
         );
         assert!(matches!(
-            workspace.create_token("laptop-claude", "cli"),
+            workspace.create_token("laptop-claude", None, "cli"),
             Err(StoreError::AlreadyExists(_))
         ));
     }
@@ -1661,8 +2192,8 @@ mod tests {
     #[test]
     fn a_revoked_token_stops_working_and_its_name_can_be_reused() {
         let (store, alice, _) = store_with_two_users();
-        let workspace = store.user(alice.id).workspace(DEFAULT_WORKSPACE).unwrap();
-        let secret = workspace.create_token("ci", "cli").unwrap();
+        let workspace = store.user(alice.id);
+        let secret = workspace.create_token("ci", None, "cli").unwrap();
         assert!(
             store
                 .authenticate_agent(secret.expose(), None)
@@ -1677,7 +2208,7 @@ mod tests {
                 .is_none()
         );
         assert!(workspace.tokens().unwrap().is_empty());
-        workspace.create_token("ci", "cli").unwrap();
+        workspace.create_token("ci", None, "cli").unwrap();
         assert!(matches!(
             workspace.revoke_token("missing", "cli"),
             Err(StoreError::NotFound(_))
@@ -1690,18 +2221,15 @@ mod tests {
         let alice_scope = store.user(alice.id);
         let bob_scope = store.user(bob.id);
         alice_scope
-            .workspace(DEFAULT_WORKSPACE)
-            .unwrap()
-            .create_token("shared-name", "cli")
+            .create_token("shared-name", None, "cli")
             .unwrap();
         alice_scope
             .add_browser_device("iphone", &["phones"])
             .unwrap();
 
-        let bob_workspace = bob_scope.workspace(DEFAULT_WORKSPACE).unwrap();
-        assert!(bob_workspace.tokens().unwrap().is_empty());
+        assert!(bob_scope.tokens().unwrap().is_empty());
         assert!(matches!(
-            bob_workspace.revoke_token("shared-name", "cli"),
+            bob_scope.revoke_token("shared-name", "cli"),
             Err(StoreError::NotFound(_))
         ));
         assert!(bob_scope.devices().unwrap().is_empty());
@@ -1710,13 +2238,28 @@ mod tests {
             Err(StoreError::NotFound(_))
         ));
         // The same names are free in bob's own space.
-        bob_workspace.create_token("shared-name", "cli").unwrap();
+        bob_scope.create_token("shared-name", None, "cli").unwrap();
         bob_scope.add_browser_device("iphone", &[]).unwrap();
 
-        // A workspace ID from another user isn't reachable either.
+        // A workspace ID from another user isn't reachable either, nor
+        // can one user's device or agent join it.
         let alice_workspace = alice_scope.workspace(DEFAULT_WORKSPACE).unwrap().id();
         assert!(matches!(
             bob_scope.workspace_by_id(alice_workspace),
+            Err(StoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            bob_scope.workspace(DEFAULT_WORKSPACE),
+            Err(StoreError::NotFound(_))
+        ));
+        let bob_default = bob_scope.default_workspace().unwrap();
+        assert!(matches!(
+            bob_default.set_device("iphone", true, "cli"),
+            Ok(()) // bob's own iphone
+        ));
+        assert_eq!(bob_default.device_names().unwrap(), ["iphone"]);
+        assert!(matches!(
+            bob_default.set_agent("missing", true, "cli"),
             Err(StoreError::NotFound(_))
         ));
         assert_eq!(alice_scope.devices().unwrap().len(), 1);
@@ -1765,13 +2308,18 @@ mod tests {
         assert_eq!(store.ensure_owner().unwrap(), owner, "created once");
         assert_eq!(store.automatic_sign_in().unwrap(), Some(owner.clone()));
 
-        // Guests go to the owner's default workspace.
+        // Guests may use the owner's default workspace.
         let default = store.user(owner.id).workspace(DEFAULT_WORKSPACE).unwrap();
         assert!(default.guest_agents().unwrap());
-        let guest = store.guest_workspace().unwrap().unwrap();
-        assert_eq!((guest.user, guest.workspace), (owner.id, default.id()));
+        assert!(store.accepts_guests(None).unwrap());
+        assert_eq!(
+            store
+                .resolve_workspace(Principal::Guest, None, None)
+                .unwrap(),
+            Ok((owner.id, default.id()))
+        );
         default.set_guest_agents(false, "cli").unwrap();
-        assert!(store.guest_workspace().unwrap().is_none());
+        assert!(!store.accepts_guests(None).unwrap());
         default.set_guest_agents(true, "cli").unwrap();
 
         // A password ends automatic sign-in and every open session.
@@ -1784,21 +2332,9 @@ mod tests {
         store.set_password(owner.id, None, "cli").unwrap();
         assert!(store.automatic_sign_in().unwrap().is_some());
 
-        // A second user ends it too, and only one workspace takes guests.
-        let other = store.create_user("bob", None, false).unwrap();
+        // A second user ends it too.
+        store.create_user("bob", None, false).unwrap();
         assert!(store.automatic_sign_in().unwrap().is_none());
-        let theirs = store.user(other.id).workspace(DEFAULT_WORKSPACE).unwrap();
-        assert!(!theirs.guest_agents().unwrap());
-        theirs.set_guest_agents(true, "cli").unwrap();
-        assert_eq!(store.guest_workspace().unwrap().unwrap().user, other.id);
-        assert!(
-            !store
-                .user(owner.id)
-                .workspace(DEFAULT_WORKSPACE)
-                .unwrap()
-                .guest_agents()
-                .unwrap()
-        );
     }
 
     #[test]
@@ -1986,8 +2522,8 @@ mod tests {
     #[test]
     fn the_audit_log_is_append_only_and_holds_no_secrets() {
         let (store, alice, _) = store_with_two_users();
-        let workspace = store.user(alice.id).workspace(DEFAULT_WORKSPACE).unwrap();
-        let secret = workspace.create_token("ci", "cli").unwrap();
+        let workspace = store.user(alice.id);
+        let secret = workspace.create_token("ci", None, "cli").unwrap();
         workspace.revoke_token("ci", "cli").unwrap();
         let entries = store.audit_entries(10).unwrap();
         let actions: Vec<&str> = entries.iter().map(|entry| entry.action.as_str()).collect();
@@ -2005,6 +2541,174 @@ mod tests {
                 .is_err()
         );
         assert!(connection.execute("DELETE FROM audit_log", []).is_err());
+    }
+
+    /// design.md §11.1: the address pins, else the argument, else the
+    /// default; assignment is the boundary, and an unassigned workspace
+    /// looks like one that doesn't exist.
+    #[test]
+    fn a_call_uses_the_address_then_the_argument_then_the_default_workspace() {
+        let store = Store::open_in_memory().unwrap();
+        let owner = store.ensure_owner().unwrap();
+        let user = store.user(owner.id);
+        let blog = user
+            .create_workspace("Blog site", "blog-site", "cli")
+            .unwrap();
+        let default = user.default_workspace().unwrap().id();
+        user.create_token("laptop", None, "cli").unwrap();
+        let secret = user.create_token("ci", None, "cli").unwrap();
+        let agent = match store.authenticate_agent(secret.expose(), None).unwrap() {
+            Some(identity) => Principal::Agent(identity),
+            None => panic!("token didn't authenticate"),
+        };
+        let resolve = |pinned, argument| store.resolve_workspace(agent, pinned, argument).unwrap();
+
+        assert_eq!(resolve(None, None), Ok((owner.id, default)));
+        // Not assigned to the blog yet: the same answer as a made-up one.
+        assert_eq!(
+            resolve(None, Some("blog-site")),
+            Err(WorkspaceRefusal::Unknown)
+        );
+        assert_eq!(
+            resolve(None, Some("no-such")),
+            Err(WorkspaceRefusal::Unknown)
+        );
+        assert_eq!(
+            resolve(Some("blog-site"), None),
+            Err(WorkspaceRefusal::Unknown)
+        );
+
+        user.workspace("blog-site")
+            .unwrap()
+            .set_agent("ci", true, "cli")
+            .unwrap();
+        assert_eq!(resolve(None, Some("blog-site")), Ok((owner.id, blog.id)));
+        assert_eq!(resolve(Some("blog-site"), None), Ok((owner.id, blog.id)));
+        assert_eq!(
+            resolve(Some("blog-site"), Some("blog-site")),
+            Ok((owner.id, blog.id))
+        );
+        // The address wins and says so; the model can't override it.
+        assert_eq!(
+            resolve(Some("blog-site"), Some("default")),
+            Err(WorkspaceRefusal::Pinned)
+        );
+
+        // Out of the default: the plain address needs a name.
+        user.default_workspace()
+            .unwrap()
+            .set_agent("ci", false, "cli")
+            .unwrap();
+        assert_eq!(resolve(None, None), Err(WorkspaceRefusal::Required));
+        user.workspace("blog-site")
+            .unwrap()
+            .set_agent("ci", false, "cli")
+            .unwrap();
+        assert_eq!(resolve(None, None), Err(WorkspaceRefusal::NoWorkspace));
+
+        // Guests reach only workspaces with guest access on.
+        assert_eq!(
+            store
+                .resolve_workspace(Principal::Guest, Some("blog-site"), None)
+                .unwrap(),
+            Err(WorkspaceRefusal::Unknown)
+        );
+        assert!(!store.accepts_guests(Some("blog-site")).unwrap());
+        user.workspace("blog-site")
+            .unwrap()
+            .set_guest_agents(true, "cli")
+            .unwrap();
+        assert!(store.accepts_guests(Some("blog-site")).unwrap());
+        assert_eq!(
+            store
+                .resolve_workspace(Principal::Guest, None, Some("blog-site"))
+                .unwrap(),
+            Ok((owner.id, blog.id))
+        );
+        assert_eq!(
+            store
+                .resolve_workspace(Principal::Guest, None, None)
+                .unwrap(),
+            Ok((owner.id, default)),
+            "several workspaces may take guests at once"
+        );
+    }
+
+    /// design.md §11.2 and §11.5.
+    #[test]
+    fn workspaces_have_fixed_slugs_and_hold_assigned_agents_and_devices() {
+        let store = Store::open_in_memory().unwrap();
+        let owner = store.ensure_owner().unwrap();
+        let user = store.user(owner.id);
+        assert_eq!(user.suggest_slug("Blog site").unwrap(), "blog-site");
+        assert_eq!(user.suggest_slug("Default").unwrap(), "default-2");
+        assert_eq!(user.suggest_slug("  42 API!! ").unwrap(), "api-2");
+        for bad in ["Blog", "blog-", "a--b", "w", "api", "admin", "1blog", ""] {
+            assert!(!valid_slug(bad), "{bad}");
+            assert!(matches!(
+                user.create_workspace("X", bad, "cli"),
+                Err(StoreError::InvalidSlug(_))
+            ));
+        }
+        let blog = user
+            .create_workspace("Blog site", "blog-site", "cli")
+            .unwrap();
+        assert!(matches!(
+            user.create_workspace("Other", "blog-site", "cli"),
+            Err(StoreError::AlreadyExists(_))
+        ));
+
+        // New devices and agents join the default workspace.
+        user.add_browser_device("iphone", &[]).unwrap();
+        user.create_token("laptop", None, "cli").unwrap();
+        let default = user.default_workspace().unwrap();
+        assert_eq!(default.device_names().unwrap(), ["iphone"]);
+        assert_eq!(default.agent_names().unwrap(), ["laptop"]);
+
+        // "Limit access to": the only workspace, and it stays there.
+        user.create_token("ci", Some("blog-site"), "cli").unwrap();
+        let ci = user
+            .tokens()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == "ci")
+            .unwrap();
+        assert_eq!(
+            (ci.workspaces.as_slice(), ci.limited_to.as_deref()),
+            (&["blog-site".to_owned()][..], Some("blog-site"))
+        );
+        assert!(matches!(
+            default.set_agent("ci", true, "cli"),
+            Err(StoreError::Refused(_))
+        ));
+
+        // Renaming keeps the slug; the default can't be deleted, others can.
+        let blog_scope = user.workspace("blog-site").unwrap();
+        blog_scope.rename("Blog", "cli").unwrap();
+        assert_eq!(blog_scope.info().unwrap().slug, "blog-site");
+        assert!(matches!(default.delete("cli"), Err(StoreError::Refused(_))));
+        blog_scope.make_default("cli").unwrap();
+        assert!(
+            user.workspace("blog-site")
+                .unwrap()
+                .info()
+                .unwrap()
+                .is_default
+        );
+        assert!(
+            !user
+                .workspace(DEFAULT_WORKSPACE)
+                .unwrap()
+                .info()
+                .unwrap()
+                .is_default
+        );
+        user.workspace(DEFAULT_WORKSPACE)
+            .unwrap()
+            .delete("cli")
+            .unwrap();
+        assert_eq!(user.workspaces().unwrap().len(), 1);
+        assert_eq!(user.workspaces().unwrap()[0].id, blog.id);
     }
 
     #[cfg(unix)]

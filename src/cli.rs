@@ -26,7 +26,7 @@ use crate::provider::{
     CatalogScope, PrepareOptions, ProviderError, import_asset, inspect_provider, list_catalog,
     prepare_provider, remove_provider,
 };
-use crate::store::{DEFAULT_WORKSPACE, Store, StoreError, UserId, default_data_dir};
+use crate::store::{Store, StoreError, UserId, default_data_dir};
 
 /// Agent-controlled, user-policy-constrained local audio playback.
 #[derive(Debug, Parser)]
@@ -265,20 +265,20 @@ impl GuestArgs {
         let store = data.open()?;
         let user = sole_user(&store)?;
         let scope = store.user(user);
-        let workspace = scope.workspace(DEFAULT_WORKSPACE)?;
+        let workspace = scope.default_workspace()?;
         if let Some(on) = change {
             workspace.set_guest_agents(on, "cli")?;
         }
+        let slug = workspace.info()?.slug;
         Ok(if workspace.guest_agents()? {
-            "agents without a token: accepted (workspace `default`)\n".into()
+            format!("agents without a token: accepted (workspace `{slug}`)\n")
         } else {
-            "agents without a token: refused\n".into()
+            format!("agents without a token: refused (workspace `{slug}`)\n")
         })
     }
 }
 
-/// The owner, created on first use; phase 1 keeps every token in its
-/// `default` workspace.
+/// The owner, created on first use. New tokens join its default workspace.
 fn sole_user(store: &Store) -> Result<UserId, AccountCommandError> {
     Ok(store.ensure_owner()?.id)
 }
@@ -291,10 +291,7 @@ impl TokenArgs {
                 validate_name(&args.name)?;
                 let store = args.data.open()?;
                 let user = sole_user(&store)?;
-                let secret = store
-                    .user(user)
-                    .workspace(DEFAULT_WORKSPACE)?
-                    .create_token(&args.name, "cli")?;
+                let secret = store.user(user).create_token(&args.name, None, "cli")?;
                 Ok((
                     format!("{}\n", secret.expose()),
                     Some("This token is shown once; Agent Speak keeps only its hash."),
@@ -303,16 +300,13 @@ impl TokenArgs {
             TokenCommand::List(data) => {
                 let store = data.open()?;
                 let user = sole_user(&store)?;
-                let tokens = store.user(user).workspace(DEFAULT_WORKSPACE)?.tokens()?;
+                let tokens = store.user(user).tokens()?;
                 Ok((render_token_table(&tokens), None))
             }
             TokenCommand::Revoke(args) => {
                 let store = args.data.open()?;
                 let user = sole_user(&store)?;
-                store
-                    .user(user)
-                    .workspace(DEFAULT_WORKSPACE)?
-                    .revoke_token(&args.name, "cli")?;
+                store.user(user).revoke_token(&args.name, "cli")?;
                 Ok((format!("revoked token `{}`\n", args.name), None))
             }
         }

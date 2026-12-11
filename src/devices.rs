@@ -7,8 +7,8 @@
 //!   of the two: there is no implicit target (a failover system may come
 //!   later).
 //! - Agents see only the devices that can play now.
-//! - A workspace may be limited to some names and tags (§11). A device name
-//!   outside that list fails exactly like an unknown name, so an agent can't
+//! - A call reaches only the devices assigned to its workspace (§11.2). A
+//!   device outside it fails exactly like an unknown name, so an agent can't
 //!   probe for devices it isn't allowed to use.
 //! - Nothing listening is its own error, naming the selector. There's no
 //!   holding or falling back: the agent knows its own urgency.
@@ -26,9 +26,7 @@ use std::{
 use crate::{
     config::{DeviceSummary, OutputsConfig, ServerOutputKind},
     playback::{OutputDevice, OutputTarget, list_output_devices, stream::DeviceStreams},
-    store::{
-        DEFAULT_WORKSPACE, DeviceKind, SYSTEM_DEFAULT_HARDWARE_ID, Store, UserId, WorkspaceId,
-    },
+    store::{DeviceKind, SYSTEM_DEFAULT_HARDWARE_ID, Store, UserId, WorkspaceId},
 };
 
 /// How long one look at the host's outputs is reused.
@@ -108,33 +106,60 @@ impl Device {
     }
 }
 
-/// The device names and tags a workspace's agents may use. Empty means all
-/// of the user's devices.
+/// The devices a workspace's agents may use: those assigned to it. A
+/// server output with no saved settings has no row to assign yet, and
+/// counts as in the default workspace (design.md §11.2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Allowed {
+    /// Without a store (stdio, desktop): everything.
+    everything: bool,
     names: HashSet<String>,
-    tags: HashSet<String>,
+    /// The IDs that have a stored row; the rest are unsaved outputs.
+    stored: HashSet<String>,
+    unsaved_outputs: bool,
 }
 
 impl Allowed {
     pub fn all() -> Self {
+        Self {
+            everything: true,
+            ..Self::default()
+        }
+    }
+
+    /// Nothing at all: what a failing store must mean.
+    pub fn none() -> Self {
         Self::default()
     }
 
-    pub fn only(
-        names: impl IntoIterator<Item = String>,
-        tags: impl IntoIterator<Item = String>,
-    ) -> Self {
+    /// Exactly these device IDs.
+    pub fn only(names: impl IntoIterator<Item = String>) -> Self {
         Self {
             names: names.into_iter().collect(),
-            tags: tags.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// A workspace's assignments; `is_default` also admits unsaved outputs.
+    pub fn assigned(
+        names: impl IntoIterator<Item = String>,
+        stored: impl IntoIterator<Item = String>,
+        is_default: bool,
+    ) -> Self {
+        Self {
+            everything: false,
+            names: names.into_iter().collect(),
+            stored: stored.into_iter().collect(),
+            unsaved_outputs: is_default,
         }
     }
 
     pub fn permits(&self, device: &Device) -> bool {
-        (self.names.is_empty() && self.tags.is_empty())
+        self.everything
             || self.names.contains(&device.name)
-            || device.tags.iter().any(|tag| self.tags.contains(tag))
+            || (self.unsaved_outputs
+                && matches!(device.route, Route::Server(_))
+                && !self.stored.contains(&device.name))
     }
 }
 
@@ -440,6 +465,11 @@ impl DeviceDirectory {
         let _ = self.store.set(store);
     }
 
+    /// The store, on a web server.
+    pub fn store(&self) -> Option<Arc<Store>> {
+        self.store.get().cloned()
+    }
+
     fn discovered(&self) -> Arc<[OutputDevice]> {
         let mut cache = self
             .discovered
@@ -525,23 +555,23 @@ impl DeviceDirectory {
         };
         let directory = self.clone();
         let found = tokio::task::spawn_blocking(move || -> crate::store::Result<_> {
-            let (user, allowed) = match caller {
-                Some((user, workspace)) => {
-                    let allowed = store
-                        .user(user)
-                        .workspace_by_id(workspace)?
-                        .allowed_selectors()?;
-                    (user, allowed)
-                }
+            let (user, workspace) = match caller {
+                Some((user, workspace)) => (user, store.user(user).workspace_by_id(workspace)?),
                 None => {
                     let user = store.ensure_owner()?.id;
-                    let allowed = store
-                        .user(user)
-                        .workspace(DEFAULT_WORKSPACE)?
-                        .allowed_selectors()?;
-                    (user, allowed)
+                    (user, store.user(user).default_workspace()?)
                 }
             };
+            let stored_names = store
+                .user(user)
+                .devices()?
+                .into_iter()
+                .map(|device| device.name);
+            let allowed = Allowed::assigned(
+                workspace.device_names()?,
+                stored_names,
+                workspace.info()?.is_default,
+            );
             let outputs = merge_outputs(
                 &Self::overrides_from_store(&store, user)?,
                 &directory.discovered(),
@@ -550,7 +580,7 @@ impl DeviceDirectory {
         })
         .await;
         match found {
-            Ok(Ok((outputs, stored, (names, tags)))) => {
+            Ok(Ok((outputs, stored, allowed))) => {
                 let this_computer = self.groups.this_computer();
                 let browsers = self.groups.browsers();
                 let mut devices: Vec<Device> = outputs
@@ -573,10 +603,10 @@ impl DeviceDirectory {
                             route: Route::Browser(device.id),
                         }),
                 );
-                (devices, Allowed::only(names, tags))
+                (devices, allowed)
             }
             // The store failing must not widen access: nothing is reachable.
-            _ => (Vec::new(), Allowed::only([], [])),
+            _ => (Vec::new(), Allowed::none()),
         }
     }
 }
@@ -756,7 +786,7 @@ mod tests {
             device("desk", &["office", "default"], true),
             device("kitchen-tablet", &["kitchen", "default"], true),
         ];
-        let work = Allowed::only([], ["office".to_owned()]);
+        let work = Allowed::only(["desk".to_owned()]);
         let outside = Selector::Device("kitchen-tablet".into());
         let unknown = Selector::Device("no-such-device".into());
         assert_eq!(
@@ -767,7 +797,7 @@ mod tests {
             resolve(&devices, &work, &outside).unwrap_err().code(),
             resolve(&devices, &work, &unknown).unwrap_err().code()
         );
-        // Tags only reach the allowed devices.
+        // Tags only reach the devices in the workspace.
         assert_eq!(
             names(resolve(&devices, &work, &Selector::Tag("default".into()))),
             ["desk"]
@@ -777,7 +807,7 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].name, "desk");
 
-        let by_name = Allowed::only(["kitchen-tablet".to_owned()], []);
+        let by_name = Allowed::only(["kitchen-tablet".to_owned()]);
         assert_eq!(
             names(resolve(&devices, &by_name, &outside)),
             ["kitchen-tablet"]

@@ -1044,7 +1044,7 @@ fn the_web_ui_pages_and_their_actions() {
         ("/history", "What was said isn't kept"),
         ("/devices", "This computer"),
         ("/agents", "Accept agents without a key"),
-        ("/settings", "What agents can reach"),
+        ("/settings", "Activity log"),
         ("/fragments/activity", "Nothing playing"),
         ("/fragments/stop", "Stop all, nothing playing"),
     ] {
@@ -1235,21 +1235,12 @@ fn the_web_ui_pages_and_their_actions() {
     let (_, _, body) = play_test();
     assert!(body.contains("Playing on Desk"), "by display name: {body}");
 
-    // Settings: history (a switch and a choice), what agents can reach.
+    // Settings: history (a switch and a choice).
     assert_eq!(post("/settings/history", "keep_text=1").0, 303);
     assert_eq!(post("/settings/history", "retention=604800").0, 303);
     let (_, _, page) = get("/settings?open=history");
     assert!(page.contains("Activity and text · 7 days"), "{page}");
     assert!(!get("/history").2.contains("isn't kept"));
-    assert_eq!(post("/settings/reach", "change=tag:default").0, 303);
-    let (_, _, page) = get("/settings");
-    assert!(page.contains("Only some"));
-    assert!(
-        page.contains("Agents can reach: tag default"),
-        "the activity log"
-    );
-    assert_eq!(post("/settings/reach", "change=all").0, 303);
-    assert!(get("/settings").2.contains("All devices</strong>"));
 
     // The live feed is a Server-Sent Events stream.
     let (status, head, _) = exchange_briefly(port, "/events", &session);

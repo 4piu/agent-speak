@@ -625,8 +625,7 @@ async fn agent_name(store: &Arc<Store>, user: UserId, agent: &crate::activity::A
                 // As the admin pages name them.
                 store
                     .user(user)
-                    .workspace(crate::store::DEFAULT_WORKSPACE)
-                    .and_then(|workspace| workspace.tokens())
+                    .tokens()
                     .ok()?
                     .into_iter()
                     .find(|token| token.id == id)

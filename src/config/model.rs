@@ -342,6 +342,23 @@ pub struct EffectiveCapabilities {
     pub playback: PlaybackCapabilities,
     pub tts: TtsCapabilities,
     pub history_enabled: bool,
+    /// The workspace this call acts in, on a web server (design.md §11.1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceSummary>,
+    /// On the plain address: the workspaces this agent may name with the
+    /// `workspace` argument.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<WorkspaceSummary>,
+}
+
+/// A workspace as agents see it.
+#[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSummary {
+    /// What `workspace` takes; fixed.
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
 }
 
 /// A device as agents see it: the user's chosen name and tags, never a
@@ -466,6 +483,8 @@ impl ProfileConfig {
                 maximum_characters: self.tts.maximum_characters,
             },
             history_enabled: self.logging.history_enabled,
+            workspace: None,
+            workspaces: Vec::new(),
         }
     }
 
