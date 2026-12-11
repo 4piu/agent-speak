@@ -498,6 +498,8 @@ summary::-webkit-details-marker { display: none; }
 .option:hover, .option:focus-visible, .option.current { background: var(--accent-soft); }
 .option .mono { font-weight: 500; }
 .option .uses { font-size: 12px; color: var(--muted); }
+/* One run of text: the quotes hug the typed name. */
+.option.create { justify-content: flex-start; gap: 0; }
 .tag-field .popup { display: none; }
 .tag-field:focus-within .popup.has-options { display: flex; }
 
