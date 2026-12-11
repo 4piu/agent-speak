@@ -1,0 +1,5 @@
+# MSVC's linker gives up adding str0m's very long symbol names to the PDB
+# (LNK4319); truncating them, as the linker suggests, keeps the rest of the
+# debug information.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/DEBUG:LongSymbolTruncate"]
