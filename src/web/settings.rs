@@ -12,7 +12,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{activity::Activity, devices::DeviceGroups};
+use crate::{devices::DeviceGroups, store::HistoryPolicy};
 
 pub const SETTINGS_FILE: &str = "settings.toml";
 
@@ -21,7 +21,9 @@ const HEADER: &str = "# Written by Agent Speak's web UI (Settings). Read at star
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebSettings {
-    #[serde(default)]
+    /// Earlier versions' server-wide History: read once, carried over to
+    /// the workspaces (design.md §11.3), and not written again.
+    #[serde(default, skip_serializing)]
     pub history: HistorySettings,
     #[serde(default)]
     pub devices: DeviceGroupSettings,
@@ -37,7 +39,7 @@ pub struct DeviceGroupSettings {
     pub browsers: Option<bool>,
 }
 
-/// Settings › History. Missing values keep the built-in defaults.
+/// Settings › History of earlier versions.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistorySettings {
@@ -48,13 +50,10 @@ pub struct HistorySettings {
 }
 
 impl WebSettings {
-    /// What the activity log and the device groups are set to now.
-    pub fn current(activity: &Activity, groups: &DeviceGroups) -> Self {
+    /// What the device groups are set to now.
+    pub fn current(groups: &DeviceGroups) -> Self {
         Self {
-            history: HistorySettings {
-                keep_text: Some(activity.keep_text()),
-                retention_seconds: Some(activity.retention_seconds()),
-            },
+            history: HistorySettings::default(),
             devices: DeviceGroupSettings {
                 this_computer: Some(groups.this_computer()),
                 browsers: Some(groups.browsers()),
@@ -62,17 +61,26 @@ impl WebSettings {
         }
     }
 
-    pub fn apply(&self, activity: &Activity, groups: &DeviceGroups) {
-        if let Some(keep) = self.history.keep_text {
-            activity.set_keep_text(keep);
-        }
-        if let Some(seconds) = self.history.retention_seconds {
-            activity.set_retention_seconds(seconds);
-        }
+    pub fn apply(&self, groups: &DeviceGroups) {
         groups.set(
             self.devices.this_computer.unwrap_or(true),
             self.devices.browsers.unwrap_or(true),
         );
+    }
+
+    /// The History setting an earlier version saved, if any.
+    pub fn earlier_history(&self) -> Option<HistoryPolicy> {
+        if self.history == HistorySettings::default() {
+            return None;
+        }
+        let defaults = HistoryPolicy::default();
+        Some(HistoryPolicy {
+            keep_text: self.history.keep_text.unwrap_or(defaults.keep_text),
+            retention_seconds: self
+                .history
+                .retention_seconds
+                .unwrap_or(defaults.retention_seconds),
+        })
     }
 }
 
@@ -141,13 +149,9 @@ mod tests {
             "none saved yet"
         );
 
-        let activity = Activity::default();
-        activity.set_keep_text(true);
-        activity.set_retention_seconds(604_800);
         let groups = DeviceGroups::default();
         groups.set(true, false);
-        file.save(&WebSettings::current(&activity, &groups))
-            .unwrap();
+        file.save(&WebSettings::current(&groups)).unwrap();
         let text = fs::read_to_string(file.path()).unwrap();
         assert!(text.starts_with("# Written by Agent Speak"), "{text}");
         #[cfg(unix)]
@@ -157,12 +161,39 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
 
-        let restarted = Activity::default();
         let restarted_groups = DeviceGroups::default();
-        file.load().unwrap().apply(&restarted, &restarted_groups);
-        assert!(restarted.keep_text());
-        assert_eq!(restarted.retention_seconds(), 604_800);
+        file.load().unwrap().apply(&restarted_groups);
         assert!(restarted_groups.this_computer() && !restarted_groups.browsers());
+    }
+
+    /// History moved to each workspace (design.md §11.3): an earlier
+    /// version's setting is read so it can be carried over, then dropped.
+    #[test]
+    fn an_earlier_server_wide_history_setting_is_read_and_not_written_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = SettingsFile::new(directory.path());
+        fs::write(
+            file.path(),
+            "[history]\nkeep_text = true\nretention_seconds = 604800\n\n[devices]\nbrowsers = false\n",
+        )
+        .unwrap();
+        let saved = file.load().unwrap();
+        assert_eq!(
+            saved.earlier_history(),
+            Some(HistoryPolicy {
+                keep_text: true,
+                retention_seconds: 604_800
+            })
+        );
+        let groups = DeviceGroups::default();
+        saved.apply(&groups);
+        file.save(&WebSettings::current(&groups)).unwrap();
+        let text = fs::read_to_string(file.path()).unwrap();
+        assert!(
+            !text.contains("history") && text.contains("browsers = false"),
+            "{text}"
+        );
+        assert_eq!(file.load().unwrap().earlier_history(), None);
     }
 
     #[test]

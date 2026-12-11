@@ -4,10 +4,11 @@
 //!
 //! Activity is kept for a window (24 hours by default). Spoken text shows
 //! while an item is live; once it ends, the text is kept only when "Keep
-//! what was said" is on (off by default).
+//! speech text" is on (off by default). In web mode each workspace has its
+//! own setting (design.md §11.3); other items follow the server-wide one.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicI64, Ordering},
@@ -18,7 +19,10 @@ use time::OffsetDateTime;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use crate::playback::{LifecycleEvent, Namespace, PlaybackState};
+use crate::{
+    playback::{LifecycleEvent, Namespace, PlaybackState},
+    store::HistoryPolicy,
+};
 
 /// The most items kept, whatever the window.
 const MAXIMUM_ITEMS: usize = 1_000;
@@ -67,6 +71,8 @@ pub struct Activity {
     changes: broadcast::Sender<Uuid>,
     keep_text: Arc<AtomicBool>,
     retention: Arc<AtomicI64>,
+    /// Workspaces' own policies, by workspace ID.
+    policies: Arc<Mutex<HashMap<i64, HistoryPolicy>>>,
 }
 
 impl Default for Activity {
@@ -77,6 +83,7 @@ impl Default for Activity {
             changes,
             keep_text: Arc::default(),
             retention: Arc::new(AtomicI64::new(DEFAULT_RETENTION_SECONDS)),
+            policies: Arc::default(),
         }
     }
 }
@@ -124,11 +131,11 @@ impl Activity {
 
     fn update(&self, event: &LifecycleEvent) {
         {
-            let keep_text = self.keep_text.load(Ordering::Relaxed);
             let mut items = self.lock();
             let Some(item) = items.iter_mut().find(|item| item.id == event.playback_id) else {
                 return;
             };
+            let keep_text = self.policy(item.namespace).keep_text;
             item.state = event.state;
             item.error.clone_from(&event.error);
             if event.state.is_terminal() {
@@ -169,6 +176,56 @@ impl Activity {
         self.changes.subscribe()
     }
 
+    /// The policy an item in `namespace` follows.
+    pub fn policy(&self, namespace: Namespace) -> HistoryPolicy {
+        let server = HistoryPolicy {
+            keep_text: self.keep_text.load(Ordering::Relaxed),
+            retention_seconds: self.retention.load(Ordering::Relaxed),
+        };
+        match namespace {
+            Namespace::Local => server,
+            Namespace::Workspace(id) => self
+                .policies
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&id)
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// A workspace's policy, as set on the Workspaces tab. Turning text
+    /// off forgets the text its items kept.
+    pub fn set_policy(&self, workspace: i64, policy: HistoryPolicy) {
+        self.policies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(workspace, policy);
+        let mut items = self.lock();
+        if !policy.keep_text {
+            for item in items.iter_mut() {
+                if item.namespace == Namespace::Workspace(workspace)
+                    && item.state.is_terminal()
+                    && item.kind == ActivityKind::Speech
+                {
+                    item.text = None;
+                }
+            }
+        }
+        self.prune(&mut items);
+    }
+
+    /// Whether any items' text outlives their playback.
+    pub fn keeps_any_text(&self) -> bool {
+        self.keep_text()
+            || self
+                .policies
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .values()
+                .any(|policy| policy.keep_text)
+    }
+
     pub fn keep_text(&self) -> bool {
         self.keep_text.load(Ordering::Relaxed)
     }
@@ -195,13 +252,18 @@ impl Activity {
         self.prune(&mut items);
     }
 
+    /// Drop ended items past their workspace's window, and the oldest past
+    /// the cap.
     fn prune(&self, items: &mut VecDeque<ActivityItem>) {
-        let cutoff = now() - self.retention.load(Ordering::Relaxed);
-        while items.len() > MAXIMUM_ITEMS
-            || items
-                .front()
-                .is_some_and(|item| item.state.is_terminal() && item.created_at < cutoff)
-        {
+        let now = now();
+        let mut cutoffs: HashMap<Namespace, i64> = HashMap::new();
+        items.retain(|item| {
+            let cutoff = *cutoffs
+                .entry(item.namespace)
+                .or_insert_with(|| now - self.policy(item.namespace).kept_for());
+            !(item.state.is_terminal() && item.created_at < cutoff)
+        });
+        while items.len() > MAXIMUM_ITEMS {
             items.pop_front();
         }
     }
@@ -287,5 +349,48 @@ mod tests {
         let activity = Activity::default();
         activity.record(old);
         assert!(activity.recent(None, 10).is_empty());
+    }
+
+    /// design.md §11.3: each workspace keeps its own history: text only
+    /// where "Keep speech text" is on, for its chosen time; without text,
+    /// who, when and where stay for a day.
+    #[test]
+    fn each_workspace_keeps_history_by_its_own_setting() {
+        let activity = Activity::default();
+        let (work, home) = (1, 2);
+        activity.set_policy(
+            work,
+            HistoryPolicy {
+                keep_text: true,
+                retention_seconds: 3_600,
+            },
+        );
+        let ended = |workspace: i64, text: &str, age: i64| {
+            let mut ended = item(text);
+            ended.namespace = Namespace::Workspace(workspace);
+            ended.created_at = now() - age;
+            activity.record(ended.clone());
+            activity.update(&event(ended.id, PlaybackState::Completed));
+        };
+        ended(work, "work, recent", 60);
+        ended(work, "work, two hours ago", 7_200);
+        ended(home, "home, two hours ago", 7_200);
+        ended(home, "home, two days ago", 2 * 86_400);
+
+        let texts = |workspace: i64| -> Vec<Option<String>> {
+            activity
+                .recent(Some(Namespace::Workspace(workspace)), 10)
+                .into_iter()
+                .map(|item| item.text)
+                .collect()
+        };
+        assert_eq!(texts(work), [Some("work, recent".to_owned())]);
+        assert_eq!(texts(home), [None], "no text, kept for a day");
+        assert!(activity.keeps_any_text());
+
+        // Turning text off forgets what that workspace kept.
+        activity.set_policy(work, HistoryPolicy::default());
+        assert_eq!(texts(work), [None]);
+        assert!(!activity.keeps_any_text());
     }
 }

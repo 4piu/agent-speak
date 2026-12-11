@@ -4,7 +4,7 @@
 <main class="page">
 <a class="link-back" href="/">{{ crate::web::pages::icon("chevron-left", 16)|safe }}Activity</a>
 <h1>History</h1>
-{% if !keep_text %}<p class="empty">What was said isn't kept. <a href="/settings?open=history#history">Change</a></p>{% endif %}
+{% if !keep_text %}<p class="empty">What was said isn't kept. <a href="/workspaces">Change</a></p>{% endif %}
 <div class="pills" role="group" aria-label="Show">
 <a class="pill" href="/history" aria-current="{% if only_problems %}false{% else %}true{% endif %}">Everything</a>
 <a class="pill" href="/history?show=not-played" aria-current="{% if only_problems %}true{% else %}false{% endif %}">Didn't play</a>

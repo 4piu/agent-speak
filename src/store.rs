@@ -443,6 +443,12 @@ INSERT INTO device_workspaces (device_id, workspace_id)
                   WHERE s.workspace_id = w.id AND s.kind = 'tag' AND t.device_id = d.id);
 DROP TABLE workspace_selectors;
 "#,
+    // 4: history per workspace (design.md §11.3): keep speech text, and
+    // for how long; off keeps who, when and where for a day.
+    r#"
+ALTER TABLE workspaces ADD COLUMN keep_text INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workspaces ADD COLUMN retention_seconds INTEGER NOT NULL DEFAULT 86400;
+"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -532,6 +538,39 @@ pub struct Workspace {
     pub name: String,
     pub is_default: bool,
     pub guest_agents: bool,
+    pub history: HistoryPolicy,
+}
+
+/// How long a workspace keeps its activity, and whether with the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryPolicy {
+    /// Keep what was said; off keeps only who, when and where.
+    pub keep_text: bool,
+    /// How long items are kept while `keep_text` is on; off keeps them
+    /// for [`HistoryPolicy::WITHOUT_TEXT_SECONDS`].
+    pub retention_seconds: i64,
+}
+
+impl HistoryPolicy {
+    pub const WITHOUT_TEXT_SECONDS: i64 = 86_400;
+
+    /// How long an item is kept under this policy.
+    pub fn kept_for(self) -> i64 {
+        if self.keep_text {
+            self.retention_seconds
+        } else {
+            Self::WITHOUT_TEXT_SECONDS
+        }
+    }
+}
+
+impl Default for HistoryPolicy {
+    fn default() -> Self {
+        Self {
+            keep_text: false,
+            retention_seconds: Self::WITHOUT_TEXT_SECONDS,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -755,6 +794,46 @@ impl Store {
             "password.clear"
         };
         append_audit(&transaction, Some(user), None, actor, action, "")?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Every workspace's history policy, for the activity log.
+    pub fn history_policies(&self) -> Result<Vec<(WorkspaceId, HistoryPolicy)>> {
+        let connection = self.lock();
+        let mut statement =
+            connection.prepare("SELECT id, keep_text, retention_seconds FROM workspaces")?;
+        let policies = statement
+            .query_map([], |row| {
+                Ok((
+                    WorkspaceId(row.get(0)?),
+                    HistoryPolicy {
+                        keep_text: row.get(1)?,
+                        retention_seconds: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(policies)
+    }
+
+    /// Give every workspace one history policy: the server-wide History
+    /// setting of earlier versions, carried over once.
+    pub fn adopt_history_policy(&self, history: HistoryPolicy) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "UPDATE workspaces SET keep_text = ?1, retention_seconds = ?2",
+            params![history.keep_text, history.retention_seconds.max(60)],
+        )?;
+        append_audit(
+            &transaction,
+            None,
+            None,
+            "server",
+            "workspace.history",
+            "carried over",
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -1190,6 +1269,10 @@ fn workspace_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Workspace> {
         name: row.get(2)?,
         is_default: row.get(3)?,
         guest_agents: row.get(4)?,
+        history: HistoryPolicy {
+            keep_text: row.get(5)?,
+            retention_seconds: row.get(6)?,
+        },
     })
 }
 
@@ -1313,7 +1396,8 @@ impl<'a> UserScope<'a> {
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let connection = self.store.lock();
         let mut statement = connection.prepare(
-            "SELECT id, name, COALESCE(label, name), is_default, guest_agents FROM workspaces
+            "SELECT id, name, COALESCE(label, name), is_default, guest_agents, keep_text,
+                    retention_seconds FROM workspaces
              WHERE user_id = ?1 ORDER BY is_default DESC, COALESCE(label, name) COLLATE NOCASE",
         )?;
         let workspaces = statement
@@ -1372,6 +1456,7 @@ impl<'a> UserScope<'a> {
             name,
             is_default: false,
             guest_agents: false,
+            history: HistoryPolicy::default(),
         })
     }
 
@@ -1869,7 +1954,8 @@ impl WorkspaceScope<'_> {
         self.store
             .lock()
             .query_row(
-                "SELECT id, name, COALESCE(label, name), is_default, guest_agents FROM workspaces
+                "SELECT id, name, COALESCE(label, name), is_default, guest_agents, keep_text,
+                    retention_seconds FROM workspaces
                  WHERE id = ?1 AND user_id = ?2",
                 params![self.workspace.0, self.user.0],
                 workspace_row,
@@ -1984,6 +2070,39 @@ impl WorkspaceScope<'_> {
             "",
             actor,
         )
+    }
+
+    /// Keep speech text, and for how long (design.md §11.3).
+    pub fn set_history(&self, history: HistoryPolicy, actor: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE workspaces SET keep_text = ?3, retention_seconds = ?4
+             WHERE id = ?1 AND user_id = ?2",
+            params![
+                self.workspace.0,
+                self.user.0,
+                history.keep_text,
+                history.retention_seconds.max(60)
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("workspace".into()));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            "workspace.history",
+            &if history.keep_text {
+                format!("text {}s", history.retention_seconds)
+            } else {
+                "no text".to_owned()
+            },
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// The IDs of the devices in this workspace.

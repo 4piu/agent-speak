@@ -193,15 +193,30 @@ async fn run_transports(
                     .await??;
             // Settings changed in the web UI (design.md §9).
             let settings = agent_speak::web::settings::SettingsFile::new(&data_dir);
+            store.ensure_owner()?;
             match settings.load() {
-                Ok(saved) => saved.apply(server.activity(), server.devices().groups()),
+                Ok(saved) => {
+                    saved.apply(server.devices().groups());
+                    // History moved to each workspace (design.md §11.3).
+                    if let Some(history) = saved.earlier_history() {
+                        store.adopt_history_policy(history)?;
+                        let kept = agent_speak::web::settings::WebSettings::current(
+                            server.devices().groups(),
+                        );
+                        if let Err(error) = settings.save(&kept) {
+                            eprintln!("web settings {}: {error}", settings.path().display());
+                        }
+                    }
+                }
                 Err(error) => eprintln!(
                     "web settings {}: {error}; using the defaults until Settings is changed",
                     settings.path().display()
                 ),
             }
+            for (workspace, policy) in store.history_policies()? {
+                server.activity().set_policy(workspace.get(), policy);
+            }
             // Facts only, as with the listening lines (design.md §13.1).
-            store.ensure_owner()?;
             let signed_in = store.automatic_sign_in()?.is_some();
             let guests = store.accepts_guests(None)?;
             eprintln!(

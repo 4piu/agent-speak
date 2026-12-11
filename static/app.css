@@ -783,3 +783,10 @@ a.wide-button:hover { color: var(--text); }
 .workspaces .page-head { justify-content: flex-end; }
 .pill.dimmed { opacity: .5; }
 .pill.dimmed:hover, .pill.dimmed:focus-visible { opacity: .75; }
+.history-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.history-line form { display: contents; }
+button.check { border: 0; background: none; padding: 0; font: 500 14px Inter, sans-serif; color: var(--text); }
+button.check[aria-checked="true"] .box { border: 0; background: var(--accent); }
+button.check[aria-checked="true"] .box svg { visibility: visible; }
+button.check:focus-visible .box { box-shadow: 0 0 0 3px var(--accent-ring); }
+.select[data-disabled] { opacity: .5; pointer-events: none; }

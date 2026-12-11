@@ -92,7 +92,6 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/workspaces", get(workspaces).post(create_workspace))
         .route("/workspaces/{slug}/{action}", post(change_workspace))
         .route("/settings", get(settings))
-        .route("/settings/history", post(save_history_settings))
         .route("/events", get(events))
         .route("/setup/skip", post(skip_setup))
         .route("/fragments/activity", get(activity_fragment))
@@ -671,10 +670,8 @@ impl AppState {
     /// file couldn't be written (the change still holds until a restart).
     async fn save_settings(&self) -> bool {
         let file = self.setup.settings.clone();
-        let wanted = crate::web::settings::WebSettings::current(
-            self.setup.server.activity(),
-            self.setup.server.devices().groups(),
-        );
+        let wanted =
+            crate::web::settings::WebSettings::current(self.setup.server.devices().groups());
         matches!(
             tokio::task::spawn_blocking(move || file.save(&wanted)).await,
             Ok(Ok(()))
@@ -1346,7 +1343,7 @@ async fn history(
             live: state.live_count(),
             items,
             only_problems,
-            keep_text: activity.keep_text(),
+            keep_text: activity.keeps_any_text(),
         },
     )
 }
@@ -2047,6 +2044,9 @@ pub struct WorkspaceCard {
     pub devices: Vec<Chip>,
     pub agents: Vec<Chip>,
     pub guests: bool,
+    pub keep_text: bool,
+    pub retention: String,
+    pub retention_choices: Vec<Choice>,
     pub open: bool,
 }
 
@@ -2196,6 +2196,16 @@ async fn workspaces_page(
                 devices: device_chips,
                 agents: agent_chips,
                 guests: workspace.guest_agents,
+                keep_text: workspace.history.keep_text,
+                retention: retention_label(workspace.history.retention_seconds),
+                retention_choices: RETENTION_CHOICES
+                    .iter()
+                    .map(|&seconds| Choice {
+                        value: seconds.to_string(),
+                        label: retention_label(seconds),
+                        current: seconds == workspace.history.retention_seconds,
+                    })
+                    .collect(),
             }
         })
         .collect();
@@ -2268,6 +2278,11 @@ struct WorkspaceChange {
     /// A device or agent to put in or take out.
     #[serde(default)]
     item: String,
+    /// History: keep speech text (`1`/`0`) and for how long (seconds).
+    #[serde(default)]
+    keep_text: Option<String>,
+    #[serde(default)]
+    retention: Option<i64>,
 }
 
 async fn change_workspace(
@@ -2311,9 +2326,24 @@ async fn change_workspace(
         }
     }
     let target = slug.clone();
+    let activity = state.setup.server.activity().clone();
     let result = blocking(&state.store, move |store| {
         let workspace = store.user(user).workspace(&target)?;
         match action.as_str() {
+            "history" => {
+                let mut history = workspace.info()?.history;
+                if let Some(keep) = &form.keep_text {
+                    history.keep_text = keep == "1";
+                }
+                if let Some(seconds) = form.retention
+                    && RETENTION_CHOICES.contains(&seconds)
+                {
+                    history.retention_seconds = seconds;
+                }
+                workspace.set_history(history, &actor)?;
+                activity.set_policy(workspace.id().get(), history);
+                Ok(())
+            }
             "rename" => workspace.rename(&form.name, &actor),
             "default" => workspace.make_default(&actor),
             "delete" => workspace.delete(&actor),
@@ -2484,11 +2514,6 @@ struct SettingsPage {
     audio: String,
     proxies: Vec<String>,
     voice: String,
-    keep_text: bool,
-    retention: String,
-    retention_choices: Vec<Choice>,
-    /// The History change applies now but wasn't saved for a restart.
-    not_saved: bool,
     log: Vec<AuditRow>,
     version: &'static str,
     running_for: String,
@@ -2497,15 +2522,6 @@ struct SettingsPage {
 impl SettingsPage {
     pub fn is_open(&self, section: &str) -> bool {
         self.open == section
-    }
-
-    pub fn history_summary(&self) -> String {
-        let what = if self.keep_text {
-            "Activity and text"
-        } else {
-            "Activity only"
-        };
-        format!("{what} · {}", self.retention)
     }
 
     pub fn network_summary(&self) -> String {
@@ -2584,6 +2600,15 @@ fn audit_text(entry: &AuditEntry) -> String {
         "guest.enable" => "Allowed agents without a key".into(),
         "guest.disable" => "Refused agents without a key".into(),
         "reach.set" => format!("Agents can reach: {detail}"),
+        "workspace.create" => format!("Created workspace {detail}"),
+        "workspace.rename" => format!("Renamed a workspace to {detail}"),
+        "workspace.default" => "Changed the default workspace".into(),
+        "workspace.delete" => format!("Deleted workspace {detail}"),
+        "workspace.device.add" => format!("Added device {detail} to a workspace"),
+        "workspace.device.remove" => format!("Took device {detail} out of a workspace"),
+        "workspace.agent.add" => format!("Added agent {detail} to a workspace"),
+        "workspace.agent.remove" => format!("Took agent {detail} out of a workspace"),
+        "workspace.history" => "Changed a workspace's history".into(),
         other if detail.is_empty() => other.to_owned(),
         other => format!("{other} {detail}"),
     }
@@ -2593,8 +2618,6 @@ fn audit_text(entry: &AuditEntry) -> String {
 struct SettingsQuery {
     #[serde(default)]
     open: String,
-    #[serde(default)]
-    error: String,
 }
 
 async fn settings(
@@ -2627,12 +2650,9 @@ async fn settings(
         (Some(udp), None) => format!("udp {}", udp.port()),
         _ => "—".into(),
     };
-    let activity = state.setup.server.activity();
-    let retention = activity.retention_seconds();
     page(
         StatusCode::OK,
         SettingsPage {
-            not_saved: query.error == "save",
             nav: "settings",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
@@ -2645,16 +2665,6 @@ async fn settings(
                 .map(ToString::to_string)
                 .collect(),
             voice: state.setup.server.voice_summary(),
-            keep_text: activity.keep_text(),
-            retention: retention_label(retention),
-            retention_choices: RETENTION_CHOICES
-                .iter()
-                .map(|&seconds| Choice {
-                    value: seconds.to_string(),
-                    label: retention_label(seconds),
-                    current: seconds == retention,
-                })
-                .collect(),
             log: log
                 .iter()
                 .map(|entry| AuditRow {
@@ -2666,38 +2676,4 @@ async fn settings(
             running_for: span(now() - state.started.unix_timestamp()),
         },
     )
-}
-
-#[derive(Deserialize)]
-struct HistorySettingsForm {
-    keep_text: Option<String>,
-    retention: Option<i64>,
-}
-
-/// "Keep what was said" (a switch: acts at once) and "Keep for".
-async fn save_history_settings(
-    State(state): State<AppState>,
-    Extension(client): Extension<Client>,
-    headers: HeaderMap,
-    Form(form): Form<HistorySettingsForm>,
-) -> Response {
-    let _ = signed_in!(state, client, headers, "/settings");
-    let activity = state.setup.server.activity();
-    if let Some(keep) = form.keep_text {
-        activity.set_keep_text(keep == "1");
-    }
-    if let Some(seconds) = form.retention
-        && RETENTION_CHOICES.contains(&seconds)
-    {
-        activity.set_retention_seconds(seconds);
-    }
-    if !state.save_settings().await {
-        // In effect now, but not kept over a restart.
-        tracing::warn!(
-            path = %state.setup.settings.path().display(),
-            "history settings weren't saved"
-        );
-        return back("/settings?open=history&error=save#history");
-    }
-    back("/settings?open=history#history")
 }

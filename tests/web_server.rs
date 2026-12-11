@@ -1232,11 +1232,20 @@ fn the_web_ui_pages_and_their_actions() {
     let (_, _, body) = play_test();
     assert!(body.contains("Playing on Desk"), "by display name: {body}");
 
-    // Settings: history (a switch and a choice).
-    assert_eq!(post("/settings/history", "keep_text=1").0, 303);
-    assert_eq!(post("/settings/history", "retention=604800").0, 303);
-    let (_, _, page) = get("/settings?open=history");
-    assert!(page.contains("Activity and text · 7 days"), "{page}");
+    // History, per workspace (design.md §11.3): "Keep speech text for"
+    // a choice of time.
+    assert_eq!(post("/workspaces/default/history", "keep_text=1").0, 303);
+    assert_eq!(
+        post("/workspaces/default/history", "retention=604800").0,
+        303
+    );
+    let (_, _, page) = get("/workspaces?open=default");
+    assert!(
+        page.contains(
+            r#"role="checkbox" aria-checked="true"><span class="box" aria-hidden="true">"#
+        ) && page.contains("7 days"),
+        "{page}"
+    );
     assert!(!get("/history").2.contains("isn't kept"));
 
     // The live feed is a Server-Sent Events stream.
@@ -1244,27 +1253,40 @@ fn the_web_ui_pages_and_their_actions() {
     assert_eq!(status, 200);
     assert!(head.contains("content-type: text/event-stream"), "{head}");
 
-    // History settings are saved in the data directory and survive a
-    // restart; the user's profile is never written.
-    let saved = std::fs::read_to_string(data.join("settings.toml")).unwrap();
-    assert!(
-        saved.contains("keep_text = true") && saved.contains("retention_seconds = 604800"),
-        "{saved}"
-    );
+    // History is kept with each workspace and survives a restart; the
+    // user's profile is never written.
     assert_eq!(std::fs::read_to_string(&config).unwrap(), INERT_PROFILE);
     drop(server);
-    let server = start(&data, &config);
-    let port = server.port;
-    let (_, head, _) = exchange(port, "GET", "/", &[], "");
-    let session = cookie_from(&head).unwrap();
-    let (_, _, page) = exchange(
-        port,
-        "GET",
-        "/settings",
-        &[("Cookie", session.as_str())],
-        "",
-    );
-    assert!(page.contains("Activity and text · 7 days"), "{page}");
+    let restart = || {
+        let server = start(&data, &config);
+        let port = server.port;
+        let (_, head, _) = exchange(port, "GET", "/", &[], "");
+        let session = cookie_from(&head).unwrap();
+        let (_, _, page) = exchange(
+            port,
+            "GET",
+            "/workspaces?open=default",
+            &[("Cookie", session.as_str())],
+            "",
+        );
+        (server, page)
+    };
+    let (server, page) = restart();
+    assert!(page.contains("7 days"), "{page}");
+    drop(server);
+
+    // An earlier version's server-wide History setting is carried over to
+    // every workspace once, then no longer written (design.md §11.3).
+    std::fs::write(
+        data.join("settings.toml"),
+        "[history]\nkeep_text = true\nretention_seconds = 3600\n",
+    )
+    .unwrap();
+    let (server, page) = restart();
+    assert!(page.contains("1 hour"), "{page}");
+    let saved = std::fs::read_to_string(data.join("settings.toml")).unwrap();
+    assert!(!saved.contains("history"), "{saved}");
+    drop(server);
 }
 
 /// Open a streaming response and read only its head.

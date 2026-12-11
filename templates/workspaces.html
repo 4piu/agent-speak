@@ -54,6 +54,19 @@
 </div>
 </section>
 
+<section class="group">
+<h3>History</h3>
+<div class="history-line">
+<form method="post" action="/workspaces/{{ workspace.slug }}/history"><input type="hidden" name="keep_text" value="{% if workspace.keep_text %}0{% else %}1{% endif %}"><button class="check" type="submit" role="checkbox" aria-checked="{% if workspace.keep_text %}true{% else %}false{% endif %}"><span class="box" aria-hidden="true">{{ crate::web::pages::icon("check", 14)|safe }}</span>Keep speech text for</button></form>
+<details class="select"{% if !workspace.keep_text %} data-disabled{% endif %}><summary aria-label="Keep for">{{ workspace.retention }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+<form class="popup" method="post" action="/workspaces/{{ workspace.slug }}/history" role="listbox" aria-label="Keep for">
+{% for choice in workspace.retention_choices %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="retention" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
+</form>
+</details>
+<span class="info" title="Off keeps only who, when and where, for 24 hours." aria-label="About speech text" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span>
+</div>
+</section>
+
 {% if !workspace.is_default %}
 <div class="actions group-end">
 <form method="post" action="/workspaces/{{ workspace.slug }}/default"><button class="btn" type="submit">Make default</button></form>
