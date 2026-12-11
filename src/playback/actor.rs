@@ -302,10 +302,11 @@ struct CompletionMessage {
 }
 
 /// Tests: what a backend did with a notifier made by [`CompletionNotifier::for_test`].
-#[cfg(test)]
+/// Only the UtterPipe runtime's tests use it, and those run on Unix.
+#[cfg(all(test, unix))]
 pub(crate) struct NotifierProbe(Receiver<CompletionMessage>);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl NotifierProbe {
     /// The terminal event sent, if any (`None` also after `discard`).
     pub(crate) fn outcome(&self) -> Option<BackendCompletion> {
@@ -313,7 +314,7 @@ impl NotifierProbe {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl CompletionNotifier {
     pub(crate) fn for_test(playback_id: Uuid) -> (Self, NotifierProbe) {
         let (tx, rx) = crossbeam_channel::unbounded();
