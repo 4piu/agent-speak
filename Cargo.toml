@@ -60,6 +60,11 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 rmcp = { version = "3.1.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = "3.23.0"
 
+# Line tables only: backtraces keep file and line, and the Windows linker
+# stays within its debug-info limits (str0m's long symbol names).
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 strip = true
