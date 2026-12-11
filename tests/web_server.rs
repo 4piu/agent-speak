@@ -1232,6 +1232,18 @@ fn the_web_ui_pages_and_their_actions() {
     let (_, _, body) = play_test();
     assert!(body.contains("Playing on Desk"), "by display name: {body}");
 
+    // Engines (security-model.md §9.1): our engines are listed, and the
+    // browser can only name one of them.
+    let page = get("/settings?open=engines").2;
+    for name in ["eSpeak NG", "Pocket TTS", "OpenAI-compatible"] {
+        assert!(page.contains(name), "{page}");
+    }
+    assert_eq!(
+        post("/settings/engines/some-other-engine/install", "").0,
+        404
+    );
+    assert_eq!(post("/settings/engines/espeak-ng/run", "").0, 404);
+
     // History, per workspace (design.md §11.3): "Keep speech text for"
     // a choice of time.
     assert_eq!(post("/workspaces/default/history", "keep_text=1").0, 303);

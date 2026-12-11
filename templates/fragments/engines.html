@@ -1,0 +1,18 @@
+<div class="fold-body engines" id="engines-body"{% if engines.busy %} hx-get="/fragments/engines" hx-trigger="every 1s" hx-select="unset" hx-swap="outerHTML"{% endif %}>
+{% for row in engines.rows %}
+<div class="engine-row">
+<span class="two"><strong>{{ row.name }}</strong><span>{{ row.detail }}{% if row.in_use %} · In use{% endif %}</span></span>
+{% if let Some((text, percent)) = row.progress %}
+<span class="engine-progress"><progress max="100" value="{{ percent }}" aria-label="{{ text }}"></progress><span class="note">{{ text }}</span></span>
+{% else %}
+<span class="actions">
+{% if row.can_update %}<form method="post" action="/settings/engines/{{ row.slug }}/update"><button class="btn primary" type="submit">Update</button></form>{% endif %}
+{% if !row.installed && row.can_install %}<form method="post" action="/settings/engines/{{ row.slug }}/install"><button class="btn primary" type="submit">Install</button></form>{% endif %}
+{% if row.installed && !row.in_use %}<form method="post" action="/settings/engines/{{ row.slug }}/remove"><button class="btn danger" type="submit">Remove</button></form>{% endif %}
+</span>
+{% endif %}
+</div>
+{% if let Some(error) = row.error %}<div class="alert" role="alert">{{ error }}<form method="post" action="/settings/engines/{{ row.slug }}/dismiss"><button class="icon-btn small" type="submit" aria-label="Dismiss" title="Dismiss">{{ crate::web::pages::icon("x", 15)|safe }}</button></form></div>{% endif %}
+{% endfor %}
+<p class="note">Only versions this Agent Speak knows, checked before use.</p>
+</div>

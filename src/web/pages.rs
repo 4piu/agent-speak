@@ -70,6 +70,8 @@ struct AppState {
     store: Arc<Store>,
     setup: Arc<AppSetup>,
     started: OffsetDateTime,
+    /// Engine installs in progress, or ended with an error, by slug.
+    engine_jobs: Arc<std::sync::Mutex<HashMap<String, EngineJob>>>,
 }
 
 pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
@@ -78,6 +80,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         auth,
         setup: Arc::new(setup),
         started: OffsetDateTime::now_utc(),
+        engine_jobs: Arc::default(),
     };
     Router::new()
         .route("/", get(activity))
@@ -92,6 +95,8 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/workspaces", get(workspaces).post(create_workspace))
         .route("/workspaces/{slug}/{action}", post(change_workspace))
         .route("/settings", get(settings))
+        .route("/settings/engines/{slug}/{action}", post(change_engine))
+        .route("/fragments/engines", get(engines_fragment))
         .route("/events", get(events))
         .route("/setup/skip", post(skip_setup))
         .route("/fragments/activity", get(activity_fragment))
@@ -314,6 +319,9 @@ pub fn icon(name: &str, size: u32) -> String {
             r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
         }
         "check" => r#"<path d="M20 6 9 17l-5-5"/>"#,
+        "package" => {
+            r#"<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 2.004 0L20.7 7"/><path d="m7.5 4.27 9 5.15"/>"#
+        }
         "security" => {
             r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"#
         }
@@ -2510,6 +2518,7 @@ struct SettingsPage {
     can_sign_out: bool,
     live: usize,
     open: String,
+    engines: EnginesFold,
     addresses: Vec<Address>,
     audio: String,
     proxies: Vec<String>,
@@ -2609,9 +2618,263 @@ fn audit_text(entry: &AuditEntry) -> String {
         "workspace.agent.add" => format!("Added agent {detail} to a workspace"),
         "workspace.agent.remove" => format!("Took agent {detail} out of a workspace"),
         "workspace.history" => "Changed a workspace's history".into(),
+        "engine.install" => format!("Started installing {detail}"),
+        "engine.install.failed" => format!("Couldn't install {detail}"),
+        "engine.remove" => format!("Removed {detail}"),
         other if detail.is_empty() => other.to_owned(),
         other => format!("{other} {detail}"),
     }
+}
+
+// ---- Engines (design.md §9; security-model.md §9.1) -------------------------
+
+/// An install or update running, or one that ended with an error.
+#[derive(Clone, Debug)]
+pub struct EngineJob {
+    pub updating: bool,
+    pub version: &'static str,
+    pub done: u64,
+    pub total: u64,
+    pub error: Option<String>,
+}
+
+pub struct EngineRow {
+    pub slug: &'static str,
+    pub name: &'static str,
+    /// "0.3.0", "Not installed · 4 MB" or "Not built for this computer".
+    pub detail: String,
+    pub installed: bool,
+    pub can_install: bool,
+    pub can_update: bool,
+    /// The engine the profile speaks with: not removable here.
+    pub in_use: bool,
+    /// Running: the progress line and percentage.
+    pub progress: Option<(String, u64)>,
+    pub error: Option<String>,
+}
+
+pub struct EnginesFold {
+    pub rows: Vec<EngineRow>,
+    pub summary: String,
+    /// A job is running: the fold refreshes itself.
+    pub busy: bool,
+}
+
+#[derive(Template)]
+#[template(path = "fragments/engines.html")]
+struct EnginesFragment {
+    engines: EnginesFold,
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{} MB", bytes.div_ceil(1_000_000).max(1))
+}
+
+impl AppState {
+    fn engines_fold(&self) -> EnginesFold {
+        let installed = crate::engines::installed();
+        let jobs = self
+            .engine_jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let in_use = self.setup.server.engine_in_use();
+        let rows: Vec<EngineRow> = crate::engines::MANIFEST
+            .iter()
+            .map(|release| {
+                let version = installed.and_then(|engines| engines.version(release.slug));
+                let asset = release.asset();
+                let job = jobs.get(release.slug);
+                let running = job.filter(|job| job.error.is_none());
+                EngineRow {
+                    slug: release.slug,
+                    name: release.name,
+                    detail: match (&version, asset) {
+                        (Some(version), _) => version.clone(),
+                        (None, Some(asset)) => format!("Not installed · {}", megabytes(asset.size)),
+                        (None, None) => "Not built for this computer".into(),
+                    },
+                    installed: version.is_some(),
+                    can_install: installed.is_some() && asset.is_some() && running.is_none(),
+                    can_update: asset.is_some()
+                        && running.is_none()
+                        && version
+                            .as_deref()
+                            .is_some_and(|version| version != release.version),
+                    in_use: version.is_some() && in_use == Some(release.slug),
+                    progress: running.map(|job| {
+                        let verb = if job.updating {
+                            "Updating to"
+                        } else {
+                            "Installing"
+                        };
+                        let text = if job.done < job.total {
+                            format!(
+                                "{verb} {} · {} of {}",
+                                job.version,
+                                megabytes(job.done),
+                                megabytes(job.total)
+                            )
+                        } else {
+                            format!("{verb} {} · checking", job.version)
+                        };
+                        (text, (job.done * 100).checked_div(job.total).unwrap_or(0))
+                    }),
+                    error: job.and_then(|job| job.error.clone()),
+                }
+            })
+            .collect();
+        let count = rows.iter().filter(|row| row.installed).count();
+        let busy = rows.iter().filter(|row| row.progress.is_some()).count();
+        let mut summary = match count {
+            0 => "None installed".to_owned(),
+            count => format!("{count} installed"),
+        };
+        if busy > 0 {
+            summary.push_str(&format!(" · {} in progress", busy));
+        }
+        EnginesFold {
+            rows,
+            summary,
+            busy: busy > 0,
+        }
+    }
+}
+
+async fn engines_fragment(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
+    let _ = signed_in!(state, client, headers, "/settings");
+    page(
+        StatusCode::OK,
+        EnginesFragment {
+            engines: state.engines_fold(),
+        },
+    )
+}
+
+/// Install, update or remove one of our engines. The browser names only
+/// the engine; what is fetched, and its hash, come from the manifest.
+async fn change_engine(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path((slug, action)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/settings");
+    let user = session.user.id;
+    let actor = session.user.name.clone();
+    let (Some(engines), Some(release)) =
+        (crate::engines::installed(), crate::engines::release(&slug))
+    else {
+        return (StatusCode::NOT_FOUND, "no such engine\n").into_response();
+    };
+    let back_here = || done(&headers, "/settings?open=engines#engines");
+    match action.as_str() {
+        "install" | "update" => {
+            {
+                let mut jobs = state
+                    .engine_jobs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if jobs
+                    .get(release.slug)
+                    .is_some_and(|job| job.error.is_none())
+                {
+                    return back_here();
+                }
+                jobs.insert(
+                    release.slug.to_owned(),
+                    EngineJob {
+                        updating: engines.version(release.slug).is_some(),
+                        version: release.version,
+                        done: 0,
+                        total: release.asset().map_or(0, |asset| asset.size),
+                        error: None,
+                    },
+                );
+            }
+            let jobs = state.engine_jobs.clone();
+            let store = state.store.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = store.record(
+                    Some(user),
+                    &actor,
+                    "engine.install",
+                    &format!("{} {}", release.name, release.version),
+                );
+                let progress = |done: u64, total: u64| {
+                    if let Some(job) = jobs
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .get_mut(release.slug)
+                    {
+                        job.done = done;
+                        job.total = total;
+                    }
+                };
+                let result = engines.install(release.slug, &progress);
+                let mut jobs = jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                match result {
+                    Ok(()) => {
+                        jobs.remove(release.slug);
+                    }
+                    Err(error) => {
+                        tracing::warn!(engine = release.slug, %error, "engine install failed");
+                        let _ = store.record(
+                            Some(user),
+                            "server",
+                            "engine.install.failed",
+                            &format!("{}: {error}", release.name),
+                        );
+                        if let Some(job) = jobs.get_mut(release.slug) {
+                            job.error = Some(error.to_string());
+                        }
+                    }
+                }
+            });
+            back_here()
+        }
+        "remove" => {
+            if state.setup.server.engine_in_use() == Some(release.slug) {
+                return (
+                    StatusCode::CONFLICT,
+                    "the profile speaks with this engine\n",
+                )
+                    .into_response();
+            }
+            state
+                .engine_jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(release.slug);
+            let removed = tokio::task::spawn_blocking(move || {
+                engines.remove(release.slug)?;
+                let _ = store_record(&state.store, user, &actor, release.name);
+                Ok::<_, crate::engines::EngineError>(())
+            })
+            .await;
+            match removed {
+                Ok(Ok(())) => back_here(),
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, "something went wrong\n").into_response(),
+            }
+        }
+        "dismiss" => {
+            state
+                .engine_jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(release.slug);
+            back_here()
+        }
+        _ => (StatusCode::NOT_FOUND, "no such action\n").into_response(),
+    }
+}
+
+fn store_record(store: &Store, user: UserId, actor: &str, name: &str) -> Result<(), StoreError> {
+    store.record(Some(user), actor, "engine.remove", name)
 }
 
 #[derive(Deserialize, Default)]
@@ -2665,6 +2928,7 @@ async fn settings(
                 .map(ToString::to_string)
                 .collect(),
             voice: state.setup.server.voice_summary(),
+            engines: state.engines_fold(),
             log: log
                 .iter()
                 .map(|entry| AuditRow {

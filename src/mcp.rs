@@ -429,6 +429,16 @@ impl AgentSpeakServer {
         names
     }
 
+    /// The UtterPipe engine the profile uses, if any.
+    pub fn engine_in_use(&self) -> Option<&str> {
+        match &self.profile.tts.provider {
+            TtsProvider::Utterpipe(provider) if self.profile.tts.enabled => {
+                Some(provider.provider.as_str())
+            }
+            _ => None,
+        }
+    }
+
     /// Settings › Voice: the configured speech, read-only.
     pub fn voice_summary(&self) -> String {
         if !self.profile.tts.enabled {

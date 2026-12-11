@@ -18,6 +18,11 @@
 </div>
 </details>
 
+<details class="fold-card" id="engines"{% if is_open("engines") %} open{% endif %}>
+{% call head("package", "Engines", engines.summary) %}{% endcall %}
+{% include "fragments/engines.html" %}
+</details>
+
 <details class="fold-card" id="voice"{% if is_open("voice") %} open{% endif %}>
 {% call head("voice", "Voice", voice) %}{% endcall %}
 <div class="fold-body">
