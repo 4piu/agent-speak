@@ -33,14 +33,20 @@ pub(crate) fn constant_time_equal(left: &str, right: &str) -> bool {
         == 0
 }
 
+/// Create `path` holding `value` as JSON, private to this user. A reader
+/// sees no file or the whole file, never a partial one: the contents go to
+/// a temporary file beside it, which is then linked into place. Linking
+/// fails if `path` already exists, which then belongs to somebody else and
+/// stays untouched.
 pub(crate) fn write_private_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    let temporary = std::path::PathBuf::from(temporary);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    // A failed `create_new` means the path belongs to somebody else and must
-    // remain untouched. Cleanup begins only after this process creates it.
-    let mut file = options.open(path)?;
+    let mut file = options.open(&temporary)?;
     let result = (|| {
         let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
         file.write_all(&bytes)?;
@@ -55,11 +61,10 @@ pub(crate) fn write_private_json(path: &Path, value: &impl Serialize) -> io::Res
                 ));
             }
         }
-        Ok(())
+        drop(file);
+        fs::hard_link(&temporary, path)
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(path);
-    }
+    let _ = fs::remove_file(&temporary);
     result
 }
 
