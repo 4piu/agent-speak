@@ -9,7 +9,7 @@
 <span class="tile large">{{ crate::web::pages::icon(row.icon, 20)|safe }}</span>
 <span class="device-text">
 <span class="device-title" id="{{ row.anchor }}-title" data-live><span class="name">{{ row.label }}</span>{% if row.label != row.name %}<span class="device-id">{{ row.name }}</span>{% endif %}{% if row.system_default %}<span class="badge-pill green">System default</span>{% endif %}{% if !row.server %}<span class="badge-pill blue this-browser-note" hidden>This browser</span>{% endif %}{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
-<span class="device-sub" id="{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}</span>
+<span class="device-sub" id="{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}{% if row.no_workspace %}<span class="sep">·</span><span class="no-workspace">No workspace</span>{% endif %}</span>
 </span>
 <span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span>
 </button>

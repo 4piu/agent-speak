@@ -26,6 +26,16 @@
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <label class="panel-field"><span class="label">Name</span>
 <input class="text-field mono" name="name" required maxlength="64" placeholder="e.g. ci-runner" autocapitalize="none" spellcheck="false"></label>
+{% if workspaces.len() > 1 %}
+<div class="limit-line">
+<label class="check"><input type="checkbox" name="limit" value="1"><span class="box" aria-hidden="true">{{ crate::web::pages::icon("check", 14)|safe }}</span>Limit access to</label>
+<details class="select form-select" data-form-select><summary aria-label="Workspace"><span data-select-label>{% for choice in workspaces %}{% if choice.current %}{{ choice.label }}{% endif %}{% endfor %}</span>{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+<div class="popup" role="radiogroup" aria-label="Workspace">
+{% for choice in workspaces %}<label class="option"><input type="radio" name="workspace" value="{{ choice.value }}"{% if choice.current %} checked{% endif %}>{{ choice.label }}</label>{% endfor %}
+</div>
+</details>
+</div>
+{% endif %}
 <div class="actions"><button class="btn primary tall" type="submit">Connect</button></div>
 </form>
 
@@ -44,7 +54,7 @@
 <ul class="cards">
 {% for agent in agents %}
 <li><details class="fold-card">
-<summary><span class="title">{{ agent.name }}</span><span class="aside">{{ agent.last }}</span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<summary><span class="two-line"><span class="title">{{ agent.name }}</span><span class="where{% if agent.no_workspace %} warn{% endif %}">{{ agent.workspaces }}</span></span><span class="aside">{{ agent.last }}</span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 <div class="fold-body">
 <dl class="facts plain">
 <dt>Connected</dt><dd>{{ crate::web::pages::time_tag(agent.created_at, "date")|safe }}</dd>
@@ -58,16 +68,5 @@
 </ul>
 {% endif %}
 
-<div class="fold-card" id="guests">
-<div class="setting-row">
-<span class="text"><strong id="guests-label">Accept agents without a key</strong></span>
-<form method="post" action="/agents/guests"><input type="hidden" name="on" value="{% if guests %}0{% else %}1{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if guests %}true{% else %}false{% endif %}" aria-labelledby="guests-label"></button></form>
-</div>
-{% if !guest_commands.is_empty() %}
-<div class="fold-body">
-{% call command_set(guest_commands, "Agent tool, without a key") %}{% endcall %}
-</div>
-{% endif %}
-</div>
 </main>
 {% endblock %}

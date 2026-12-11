@@ -1322,6 +1322,20 @@ impl<'a> UserScope<'a> {
         Ok(workspaces)
     }
 
+    /// The IDs of this user's devices that are in no workspace.
+    pub fn devices_without_workspace(&self) -> Result<Vec<String>> {
+        let connection = self.store.lock();
+        let mut statement = connection.prepare(
+            "SELECT d.name FROM devices d WHERE d.user_id = ?1
+             AND NOT EXISTS (SELECT 1 FROM device_workspaces a WHERE a.device_id = d.id)
+             ORDER BY d.name",
+        )?;
+        let names = statement
+            .query_map(params![self.user.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
     /// A free slug made from a display name, for the New workspace form.
     pub fn suggest_slug(&self, name: &str) -> Result<String> {
         free_slug(&self.store.lock(), &slug_from(name))

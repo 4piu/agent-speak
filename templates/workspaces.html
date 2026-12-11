@@ -1,0 +1,67 @@
+{% extends "app.html" %}
+{% block title %}Workspaces · Agent Speak{% endblock %}
+{% macro copy_button() %}
+<div class="copy"><button class="icon-btn" type="button" data-copy-command aria-label="Copy address" title="Copy"><span data-copy-icon>{{ crate::web::pages::icon("copy", 18)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 18)|safe }}</span></button><span role="status" class="visually-hidden" data-copy-status></span></div>
+{% endmacro %}
+{% block main %}
+<main class="page settings workspaces">
+<div class="page-head">
+<h1 class="visually-hidden">Workspaces</h1>
+<button class="btn" type="button" data-expand="new-workspace" aria-controls="new-workspace" aria-expanded="{% if creating %}true{% else %}false{% endif %}">{{ crate::web::pages::icon("plus", 16)|safe }}New workspace</button>
+</div>
+
+<form class="connect-card" id="new-workspace" method="post" action="/workspaces"{% if !creating %} hidden{% endif %}>
+<h2>New workspace</h2>
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<label class="panel-field"><span class="label">Name</span>
+<input class="text-field" name="name" required maxlength="64" placeholder="e.g. Client work"></label>
+<label class="panel-field"><span class="label">ID <span class="info" title="Agents use it in the address. It can't change later." aria-label="About the ID" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<input class="text-field mono" name="slug" maxlength="32" placeholder="From the name" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></label>
+<div class="actions"><button class="btn primary tall" type="submit">Create</button></div>
+</form>
+
+{% for workspace in workspaces %}
+<details class="fold-card" id="ws-{{ workspace.slug }}"{% if workspace.open %} open{% endif %}>
+<summary><span class="tile large">{{ crate::web::pages::icon("grid", 20)|safe }}</span><span class="two"><span class="ws-title"><strong>{{ workspace.name }}</strong><button class="icon-btn small" type="button" data-expand="rename-{{ workspace.slug }}" aria-controls="rename-{{ workspace.slug }}" aria-expanded="false" aria-label="Rename {{ workspace.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button>{% if workspace.is_default %}<span class="badge-pill blue">Default</span>{% endif %}</span><span>{{ workspace.summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<div class="fold-body">
+<form class="rename" id="rename-{{ workspace.slug }}" method="post" action="/workspaces/{{ workspace.slug }}/rename" hidden>
+<input class="text-field" name="name" required maxlength="64" value="{{ workspace.name }}" aria-label="Name">
+<button class="btn primary" type="submit">Save</button>
+</form>
+
+<section class="group">
+<h3>Address{% if workspace.is_default %} <span class="info" title="Also used when an agent names no workspace." aria-label="About the default address" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span>{% endif %}</h3>
+<div class="address" data-commands><pre data-command="url">{{ workspace.url }}</pre>{% call copy_button() %}{% endcall %}</div>
+</section>
+
+<section class="group">
+<h3>Devices</h3>
+{% if workspace.devices.is_empty() %}<p class="note">No devices yet.</p>{% else %}
+<div class="pills" role="group" aria-label="Devices in {{ workspace.name }}">
+{% for chip in workspace.devices %}<form method="post" action="/workspaces/{{ workspace.slug }}/device"><input type="hidden" name="item" value="{{ chip.value }}"><input type="hidden" name="on" value="{% if chip.on %}0{% else %}1{% endif %}"><button class="pill" type="submit" aria-pressed="{% if chip.on %}true{% else %}false{% endif %}">{% if chip.on %}{{ crate::web::pages::icon("check", 14)|safe }}{% endif %}{{ chip.label }}</button></form>{% endfor %}
+</div>{% endif %}
+</section>
+
+<section class="group">
+<h3>Agents</h3>
+{% if workspace.agents.is_empty() %}<p class="note">No agents yet.</p>{% else %}
+<div class="pills" role="group" aria-label="Agents in {{ workspace.name }}">
+{% for chip in workspace.agents %}{% if chip.locked %}<span class="pill locked" aria-pressed="true" title="Limited to this workspace">{{ crate::web::pages::icon("check", 14)|safe }}{{ chip.label }}{{ crate::web::pages::icon("lock", 13)|safe }}</span>{% else %}<form method="post" action="/workspaces/{{ workspace.slug }}/agent"><input type="hidden" name="item" value="{{ chip.value }}"><input type="hidden" name="on" value="{% if chip.on %}0{% else %}1{% endif %}"><button class="pill" type="submit" aria-pressed="{% if chip.on %}true{% else %}false{% endif %}">{% if chip.on %}{{ crate::web::pages::icon("check", 14)|safe }}{% endif %}{{ chip.label }}</button></form>{% endif %}{% endfor %}
+</div>{% endif %}
+<div class="setting-row">
+<span class="text"><span class="label-line"><span id="guests-{{ workspace.slug }}">Anonymous agents</span><span class="info" title="MCP clients that send no authentication header." aria-label="About anonymous agents" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span></span>
+<form method="post" action="/workspaces/{{ workspace.slug }}/guests"><input type="hidden" name="on" value="{% if workspace.guests %}0{% else %}1{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if workspace.guests %}true{% else %}false{% endif %}" aria-labelledby="guests-{{ workspace.slug }}"></button></form>
+</div>
+</section>
+
+{% if !workspace.is_default %}
+<div class="actions group-end">
+<form method="post" action="/workspaces/{{ workspace.slug }}/default"><button class="btn" type="submit">Make default</button></form>
+<form method="post" action="/workspaces/{{ workspace.slug }}/delete"><button class="btn danger" type="submit">{{ crate::web::pages::icon("trash", 16)|safe }}Delete</button></form>
+</div>
+{% endif %}
+</div>
+</details>
+{% endfor %}
+</main>
+{% endblock %}

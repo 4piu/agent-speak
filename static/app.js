@@ -75,6 +75,11 @@ document.addEventListener("click", (event) => {
   // device card closes the others.
   const toggle = target.closest("[data-expand]");
   if (toggle) {
+    // A button in a fold's title (Rename) mustn't also fold it.
+    if (toggle.closest("summary")) {
+      event.preventDefault();
+      toggle.closest("details").open = true;
+    }
     const panel = document.getElementById(toggle.dataset.expand);
     if (panel) {
       const opening = panel.hidden;
@@ -149,6 +154,15 @@ document.addEventListener("click", (event) => {
     const quote = showAll.parentElement.querySelector("[data-clamp]");
     const open = quote.classList.toggle("clamped") === false;
     showAll.textContent = open ? "Show less" : "Show all";
+    return;
+  }
+
+  // A select inside a form: the chosen option shows and the list closes.
+  const option = target.closest("[data-form-select] .option");
+  if (option) {
+    const select = option.closest("[data-form-select]");
+    select.querySelector("[data-select-label]").textContent = option.textContent.trim();
+    select.removeAttribute("open");
     return;
   }
 

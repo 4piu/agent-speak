@@ -741,3 +741,41 @@ a.wide-button:hover { color: var(--text); }
   .history-list .facts { margin-left: 0; }
   .settings .fold-card > summary .tile { display: none; }
 }
+
+/* Workspaces (design.md §11.3) */
+.workspaces .ws-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.icon-btn.small { width: 28px; height: 28px; border: 0; background: none; color: var(--muted); }
+.icon-btn.small:hover { color: var(--text); }
+.workspaces .fold-body { display: flex; flex-direction: column; gap: 16px; }
+.workspaces .group { display: flex; flex-direction: column; gap: 12px; padding-top: 16px; border-top: 1px solid var(--divider); }
+.workspaces .group:first-of-type { padding-top: 0; border-top: 0; }
+.workspaces .group h3 { margin: 0; display: flex; align-items: center; gap: 2px; font-size: 15px; font-weight: 600; }
+.workspaces .group-end { padding-top: 16px; border-top: 1px solid var(--divider); }
+.workspaces .setting-row .text { color: var(--text-2); }
+.workspaces .label-line { display: flex; align-items: center; gap: 2px; }
+.workspaces .rename { display: flex; gap: 8px; align-items: center; }
+.workspaces .rename .text-field { max-width: 320px; }
+.address { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.address pre { flex: 1; min-width: 0; margin: 0; font: 13px "JetBrains Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.address .copy .icon-btn { width: 36px; height: 36px; border: 0; background: none; color: var(--text-2); }
+.pill.locked { cursor: default; }
+.pills form { display: contents; }
+
+/* Connect agent: Limit access to (design.md §11.2) */
+.limit-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.check { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; font-weight: 500; cursor: pointer; position: relative; }
+.check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.check .box { flex: none; width: 20px; height: 20px; box-sizing: border-box; border-radius: 5px; border: 2px solid var(--switch-off); background: var(--surface); color: #fff; display: flex; align-items: center; justify-content: center; }
+.check .box svg { visibility: hidden; }
+.check input:checked + .box { border: 0; background: var(--accent); }
+.check input:checked + .box svg { visibility: visible; }
+.check input:focus-visible + .box { box-shadow: 0 0 0 3px var(--accent-ring); }
+.limit-line:has(.check input:not(:checked)) .form-select { opacity: .5; pointer-events: none; }
+.form-select .option { display: flex; align-items: center; min-height: 40px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
+.form-select .option input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.form-select .option:has(input:checked) { background: var(--accent-soft); color: var(--accent-strong); }
+.fold-card > summary .two-line { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.fold-card > summary .where { font-size: 13px; color: var(--muted); }
+.fold-card > summary .where.warn, .no-workspace { color: var(--amber-text); font-weight: 500; }
+.workspaces .fold-card > summary .two .ws-title { font-size: 16px; color: var(--text); }
+.workspaces .page-head { justify-content: flex-end; }

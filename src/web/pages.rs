@@ -89,6 +89,8 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/agents", get(agents).post(connect_agent))
         .route("/agents/guests", post(set_guests))
         .route("/agents/{name}/remove", post(remove_agent))
+        .route("/workspaces", get(workspaces).post(create_workspace))
+        .route("/workspaces/{slug}/{action}", post(change_workspace))
         .route("/settings", get(settings))
         .route("/settings/history", post(save_history_settings))
         .route("/events", get(events))
@@ -192,7 +194,9 @@ async fn blocking<T: Send + 'static>(
         Ok(Err(
             error @ (StoreError::AlreadyExists(_)
             | StoreError::InvalidName(_)
-            | StoreError::InvalidLabel),
+            | StoreError::InvalidLabel
+            | StoreError::InvalidSlug(_)
+            | StoreError::Refused(_)),
         )) => Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{error}\n")).into_response()),
         Ok(Err(error)) => {
             tracing::warn!(%error, "web UI store error");
@@ -285,6 +289,12 @@ pub fn icon(name: &str, size: u32) -> String {
             r#"<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>"#
         }
         "plus" => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
+        "grid" => {
+            r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"#
+        }
+        "lock" => {
+            r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
+        }
         "qr" => {
             r#"<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#
         }
@@ -462,6 +472,8 @@ pub struct DeviceRow {
     /// Tags in use elsewhere, for the tag field's suggestions.
     pub suggestions: Vec<TagRow>,
     pub open: bool,
+    /// In no workspace: no agent can reach it (design.md §11.2).
+    pub no_workspace: bool,
 }
 
 impl DeviceRow {
@@ -732,6 +744,7 @@ impl AppState {
                     seen: String::new(),
                     suggestions: Vec::new(),
                     open: false,
+                    no_workspace: false,
                 }
             })
             .collect();
@@ -796,9 +809,20 @@ impl AppState {
                         name: device.name,
                         suggestions: Vec::new(),
                         open: false,
+                        no_workspace: false,
                     }
                 }),
         );
+        let store = self.store.clone();
+        let unassigned =
+            tokio::task::spawn_blocking(move || store.user(user).devices_without_workspace())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+        for row in &mut rows {
+            row.no_workspace = unassigned.contains(&row.name);
+        }
         rows
     }
 
@@ -825,6 +849,7 @@ impl AppState {
                 &row.connection,
             )
                 .hash(&mut hasher);
+            row.no_workspace.hash(&mut hasher);
         }
         hasher.finish()
     }
@@ -1827,6 +1852,9 @@ pub struct AgentRow {
     pub last: String,
     pub created_at: i64,
     pub from: String,
+    /// "Default · Client work", "Limited to Client work" or "No workspace".
+    pub workspaces: String,
+    pub no_workspace: bool,
 }
 
 pub struct Command {
@@ -1842,9 +1870,8 @@ struct AgentsPage {
     can_sign_out: bool,
     live: usize,
     agents: Vec<AgentRow>,
-    guests: bool,
-    /// How to connect without a key, while that is allowed.
-    guest_commands: Vec<Command>,
+    /// "Limit access to" choices; the form hides it with one workspace.
+    workspaces: Vec<Choice>,
     /// Shown once, right after connecting.
     connected: Option<String>,
     commands: Vec<Command>,
@@ -1912,18 +1939,16 @@ fn mcp_url(headers: &HeaderMap, client: &Client) -> String {
 async fn agents_page(
     state: &AppState,
     user: UserId,
-    url: &str,
     connected: Option<(String, Vec<Command>)>,
     error: Option<String>,
     open_form: bool,
 ) -> Response {
     let listed = blocking(&state.store, move |store| {
-        let tokens = store.user(user).tokens()?;
-        let guests = store.accepts_guests(None)?;
-        Ok((tokens, guests))
+        let scope = store.user(user);
+        Ok((scope.tokens()?, scope.workspaces()?))
     })
     .await;
-    let (tokens, guests) = match listed {
+    let (tokens, workspaces) = match listed {
         Ok(listed) => listed,
         Err(response) => return response,
     };
@@ -1953,20 +1978,348 @@ async fn agents_page(
                     },
                     created_at: token.created_at,
                     from: token.last_used_from.unwrap_or_else(|| "—".into()),
+                    no_workspace: token.workspaces.is_empty(),
+                    workspaces: {
+                        let name = |slug: &str| {
+                            workspaces
+                                .iter()
+                                .find(|workspace| workspace.slug == slug)
+                                .map_or_else(|| slug.to_owned(), |workspace| workspace.name.clone())
+                        };
+                        match &token.limited_to {
+                            Some(slug) => format!("Limited to {}", name(slug)),
+                            None if token.workspaces.is_empty() => "No workspace".into(),
+                            None => token
+                                .workspaces
+                                .iter()
+                                .map(|slug| name(slug))
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                        }
+                    },
                 })
                 .collect(),
-            guest_commands: if guests {
-                connect_commands(url, None)
-            } else {
-                Vec::new()
+            // Preselect the first workspace that isn't the default: limiting
+            // to the default is the rarer choice.
+            workspaces: {
+                let first = workspaces
+                    .iter()
+                    .position(|workspace| !workspace.is_default)
+                    .unwrap_or(0);
+                workspaces
+                    .iter()
+                    .enumerate()
+                    .map(|(index, workspace)| Choice {
+                        value: workspace.slug.clone(),
+                        label: workspace.name.clone(),
+                        current: index == first,
+                    })
+                    .collect()
             },
-            guests,
             connected,
             commands,
             asking: open_form || error.is_some(),
             error,
         },
     )
+}
+
+// ---- Workspaces -----------------------------------------------------------
+
+/// One choice chip on a workspace: a device or agent in it or not.
+pub struct Chip {
+    pub value: String,
+    pub label: String,
+    pub on: bool,
+    /// An agent limited to this workspace: shown, not changeable here.
+    pub locked: bool,
+}
+
+pub struct WorkspaceCard {
+    pub slug: String,
+    pub name: String,
+    pub is_default: bool,
+    pub url: String,
+    pub summary: String,
+    pub devices: Vec<Chip>,
+    pub agents: Vec<Chip>,
+    pub guests: bool,
+    pub open: bool,
+}
+
+#[derive(Template)]
+#[template(path = "workspaces.html")]
+struct WorkspacesPage {
+    nav: &'static str,
+    can_sign_out: bool,
+    live: usize,
+    workspaces: Vec<WorkspaceCard>,
+    error: Option<String>,
+    /// Show the New workspace form open.
+    creating: bool,
+}
+
+#[derive(Deserialize, Default)]
+struct WorkspacesQuery {
+    #[serde(default)]
+    open: String,
+    #[serde(default)]
+    error: String,
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+async fn workspaces(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Query(query): Query<WorkspacesQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/workspaces");
+    let user = session.user.id;
+    let error = match query.error.as_str() {
+        "" => None,
+        "exists" => Some("That ID is taken.".to_owned()),
+        "id" => Some(
+            "IDs use lowercase letters, digits and single hyphens, starting with a letter."
+                .to_owned(),
+        ),
+        "name" => Some("A name is 1 to 64 characters.".to_owned()),
+        _ => Some("That didn't work.".to_owned()),
+    };
+    workspaces_page(
+        &state,
+        user,
+        &mcp_url(&headers, &client),
+        &query.open,
+        error,
+    )
+    .await
+}
+
+async fn workspaces_page(
+    state: &AppState,
+    user: UserId,
+    url: &str,
+    open: &str,
+    error: Option<String>,
+) -> Response {
+    let loaded = blocking(&state.store, move |store| {
+        let scope = store.user(user);
+        let mut found = Vec::new();
+        for workspace in scope.workspaces()? {
+            let inside = scope.workspace_by_id(workspace.id)?;
+            found.push((workspace, inside.device_names()?, inside.agent_names()?));
+        }
+        let stored: Vec<String> = scope
+            .devices()?
+            .into_iter()
+            .map(|device| device.name)
+            .collect();
+        Ok((found, scope.tokens()?, stored))
+    })
+    .await;
+    let (found, tokens, stored) = match loaded {
+        Ok(loaded) => loaded,
+        Err(response) => return response,
+    };
+    let rows: Vec<DeviceRow> = state
+        .device_rows(user)
+        .await
+        .into_iter()
+        .filter(|row| !row.hidden)
+        .collect();
+    let base = url.trim_end_matches('/');
+    let cards = found
+        .into_iter()
+        .map(|(workspace, devices, agents)| {
+            // An output with no saved settings counts as in the default.
+            let device_in = |row: &DeviceRow| {
+                devices.contains(&row.name)
+                    || (workspace.is_default && row.server && !stored.contains(&row.name))
+            };
+            let device_chips: Vec<Chip> = rows
+                .iter()
+                .map(|row| Chip {
+                    value: row.name.clone(),
+                    label: row.label.clone(),
+                    on: device_in(row),
+                    locked: false,
+                })
+                .collect();
+            let agent_chips: Vec<Chip> = tokens
+                .iter()
+                .filter(|token| {
+                    token
+                        .limited_to
+                        .as_ref()
+                        .is_none_or(|slug| *slug == workspace.slug)
+                })
+                .map(|token| Chip {
+                    value: token.name.clone(),
+                    label: token.name.clone(),
+                    on: agents.contains(&token.name),
+                    locked: token.limited_to.is_some(),
+                })
+                .collect();
+            let devices_on = device_chips.iter().filter(|chip| chip.on).count();
+            let agents_on = agent_chips.iter().filter(|chip| chip.on).count();
+            WorkspaceCard {
+                url: if workspace.is_default {
+                    base.to_owned()
+                } else {
+                    format!("{base}/w/{}", workspace.slug)
+                },
+                summary: format!(
+                    "{} · {}",
+                    plural(devices_on, "device", "devices"),
+                    plural(agents_on, "agent", "agents")
+                ),
+                open: if open.is_empty() {
+                    workspace.is_default
+                } else {
+                    open == workspace.slug
+                },
+                slug: workspace.slug,
+                name: workspace.name,
+                is_default: workspace.is_default,
+                devices: device_chips,
+                agents: agent_chips,
+                guests: workspace.guest_agents,
+            }
+        })
+        .collect();
+    page(
+        if error.is_some() {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::OK
+        },
+        WorkspacesPage {
+            nav: "workspaces",
+            can_sign_out: state.can_sign_out().await,
+            live: state.live_count(),
+            workspaces: cards,
+            creating: open == "new",
+            error,
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct NewWorkspaceForm {
+    name: String,
+    /// Blank: made from the name.
+    #[serde(default)]
+    slug: String,
+}
+
+async fn create_workspace(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<NewWorkspaceForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/workspaces");
+    let user = session.user.id;
+    let actor = session.user.name.clone();
+    let created = tokio::task::spawn_blocking({
+        let store = state.store.clone();
+        move || {
+            let scope = store.user(user);
+            let slug = match form.slug.trim() {
+                "" => scope.suggest_slug(&form.name)?,
+                typed => typed.to_owned(),
+            };
+            scope.create_workspace(&form.name, &slug, &actor)
+        }
+    })
+    .await;
+    match created {
+        Ok(Ok(workspace)) => back(&format!(
+            "/workspaces?open={}#ws-{}",
+            workspace.slug, workspace.slug
+        )),
+        Ok(Err(StoreError::AlreadyExists(_))) => back("/workspaces?open=new&error=exists"),
+        Ok(Err(StoreError::InvalidSlug(_))) => back("/workspaces?open=new&error=id"),
+        Ok(Err(StoreError::InvalidLabel)) => back("/workspaces?open=new&error=name"),
+        _ => back("/workspaces?open=new&error=other"),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct WorkspaceChange {
+    /// Rename: the new display name.
+    #[serde(default)]
+    name: String,
+    /// Switches and chips: `1` on, else off.
+    #[serde(default)]
+    on: String,
+    /// A device or agent to put in or take out.
+    #[serde(default)]
+    item: String,
+}
+
+async fn change_workspace(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path((slug, action)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<WorkspaceChange>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/workspaces");
+    let user = session.user.id;
+    let actor = session.user.name.clone();
+    let on = form.on == "1";
+    // An output with no saved settings has no row to assign yet: save its
+    // current settings first (it then starts out in the default).
+    if action == "device" {
+        let output = state
+            .setup
+            .server
+            .devices()
+            .server_outputs(Some(user))
+            .await
+            .into_iter()
+            .find(|output| output.name == form.item && !output.saved);
+        if let Some(output) = output {
+            let settings = ServerOutputSettings {
+                hardware_id: output.hardware_id,
+                name: output.name,
+                label: output.label,
+                tags: output.tags,
+                enabled: output.enabled,
+                hidden: output.hidden,
+            };
+            if let Err(response) = blocking(&state.store, move |store| {
+                store.user(user).save_server_output(&settings)
+            })
+            .await
+            {
+                return response;
+            }
+        }
+    }
+    let target = slug.clone();
+    let result = blocking(&state.store, move |store| {
+        let workspace = store.user(user).workspace(&target)?;
+        match action.as_str() {
+            "rename" => workspace.rename(&form.name, &actor),
+            "default" => workspace.make_default(&actor),
+            "delete" => workspace.delete(&actor),
+            "guests" => workspace.set_guest_agents(on, &actor),
+            "device" => workspace.set_device(&form.item, on, &actor),
+            "agent" => workspace.set_agent(&form.item, on, &actor),
+            _ => Err(StoreError::NotFound(format!("action `{action}`"))),
+        }
+    })
+    .await;
+    match result {
+        Ok(()) => back(&format!("/workspaces?open={slug}#ws-{slug}")),
+        Err(response) => response,
+    }
 }
 
 #[derive(Deserialize)]
@@ -1983,21 +2336,18 @@ async fn agents(
     headers: HeaderMap,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/agents");
-    let url = mcp_url(&headers, &client);
-    agents_page(
-        &state,
-        session.user.id,
-        &url,
-        None,
-        None,
-        query.connect == "1",
-    )
-    .await
+    agents_page(&state, session.user.id, None, None, query.connect == "1").await
 }
 
 #[derive(Deserialize)]
 struct ConnectForm {
     name: String,
+    /// "Limit access to" ticked: `1`.
+    #[serde(default)]
+    limit: String,
+    /// The workspace to limit it to.
+    #[serde(default)]
+    workspace: String,
 }
 
 async fn connect_agent(
@@ -2010,9 +2360,15 @@ async fn connect_agent(
     let user = session.user.id;
     let name = form.name.trim().to_owned();
     let actor = session.user.name.clone();
+    let limited_to =
+        (form.limit == "1" && !form.workspace.is_empty()).then(|| form.workspace.clone());
     let created = blocking(&state.store, {
-        let name = name.clone();
-        move |store| store.user(user).create_token(&name, None, &actor)
+        let (name, limited_to) = (name.clone(), limited_to.clone());
+        move |store| {
+            store
+                .user(user)
+                .create_token(&name, limited_to.as_deref(), &actor)
+        }
     })
     .await;
     let secret = match created {
@@ -2023,20 +2379,16 @@ async fn connect_agent(
             } else {
                 "Use letters, digits, “.”, “_” or “-”, starting with a letter or digit.".to_owned()
             };
-            return agents_page(
-                &state,
-                user,
-                &mcp_url(&headers, &client),
-                None,
-                Some(message),
-                false,
-            )
-            .await;
+            return agents_page(&state, user, None, Some(message), false).await;
         }
     };
-    let url = mcp_url(&headers, &client);
+    // A limited agent's command names its workspace's address (§11.2).
+    let url = match &limited_to {
+        Some(slug) => format!("{}/w/{slug}", mcp_url(&headers, &client)),
+        None => mcp_url(&headers, &client),
+    };
     let commands = connect_commands(&url, Some(secret.expose()));
-    let mut response = agents_page(&state, user, &url, Some((name, commands)), None, false).await;
+    let mut response = agents_page(&state, user, Some((name, commands)), None, false).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),

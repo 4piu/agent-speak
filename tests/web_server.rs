@@ -1028,14 +1028,6 @@ fn the_web_ui_pages_and_their_actions() {
         "other browsers still see it"
     );
     assert_eq!(post("/agents/guests", "on=1").0, 303);
-    // Allowed without a key, Agents shows the commands that need none.
-    let agents = get("/agents").2;
-    assert!(
-        agents.contains(&format!(
-            "claude mcp add --transport http agent-speak http://127.0.0.1:{port}/mcp</pre>"
-        )),
-        "{agents}"
-    );
 
     // Every page renders, with no inline script or style (the CSP forbids
     // them).
@@ -1043,7 +1035,8 @@ fn the_web_ui_pages_and_their_actions() {
         ("/", r#"id="activity""#),
         ("/history", "What was said isn't kept"),
         ("/devices", "This computer"),
-        ("/agents", "Accept agents without a key"),
+        ("/agents", "Connect agent"),
+        ("/workspaces", "Anonymous agents"),
         ("/settings", "Activity log"),
         ("/fragments/activity", "Nothing playing"),
         ("/fragments/stop", "Stop all, nothing playing"),
@@ -1116,9 +1109,13 @@ fn the_web_ui_pages_and_their_actions() {
     assert_eq!(post("/agents", "name=ci-runner").0, 200);
     assert_eq!(post("/agents/ci-runner/remove", "").0, 303);
     assert!(!get("/agents").2.contains(">ci-runner<"));
-    // Agents without a key: a switch.
-    assert_eq!(post("/agents/guests", "on=0").0, 303);
-    assert!(get("/agents").2.contains("aria-checked=\"false\""));
+    // Anonymous agents: a switch on each workspace.
+    assert_eq!(post("/workspaces/default/guests", "on=0").0, 303);
+    assert!(
+        get("/workspaces")
+            .2
+            .contains("aria-checked=\"false\" aria-labelledby=\"guests-default\"")
+    );
 
     // No System default device: the OS's default output is marked, and it
     // starts on while no output has settings; other hardware starts off.
@@ -1381,4 +1378,169 @@ fn shutdown_ends_open_live_feeds() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// One MCP session at `path`: initialize, then each call returns the body.
+fn mcp_session(port: u16, path: &str, bearer: Option<&str>) -> impl Fn(&str) -> (u16, String) {
+    let mut headers = vec![
+        ("Content-Type".to_owned(), "application/json".to_owned()),
+        (
+            "Accept".to_owned(),
+            "application/json, text/event-stream".to_owned(),
+        ),
+    ];
+    if let Some(bearer) = bearer {
+        headers.push(("Authorization".to_owned(), bearer.to_owned()));
+    }
+    let send = {
+        let (path, headers) = (path.to_owned(), headers.clone());
+        move |extra: &[(String, String)], body: &str| {
+            let all: Vec<(&str, &str)> = headers
+                .iter()
+                .chain(extra)
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            exchange(port, "POST", &path, &all, body)
+        }
+    };
+    let (status, head, body) = send(&[], INITIALIZE);
+    assert_eq!(status, 200, "{path}: {head}{body}");
+    let id = head
+        .lines()
+        .find_map(|line| line.strip_prefix("mcp-session-id: "))
+        .map(|id| id.trim().to_owned());
+    let session: Vec<(String, String)> = id
+        .map(|id| vec![("Mcp-Session-Id".to_owned(), id)])
+        .unwrap_or_default();
+    send(
+        &session,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    );
+    move |call: &str| {
+        let (status, _, body) = send(&session, call);
+        (status, body)
+    }
+}
+
+fn capabilities_call(workspace: Option<&str>) -> String {
+    let arguments = match workspace {
+        Some(slug) => format!(r#"{{"workspace":"{slug}"}}"#),
+        None => "{}".to_owned(),
+    };
+    format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"get_audio_capabilities","arguments":{arguments}}}}}"#
+    )
+}
+
+/// design.md §11.1: a call's workspace comes from the address, else the
+/// `workspace` argument, else the default; the agent's assignments are
+/// the boundary. Managed on the Workspaces tab (§11.3).
+#[test]
+fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let created = agent_speak(&["token", "create", "ci"], &data, None);
+    let bearer = format!(
+        "Bearer {}",
+        String::from_utf8(created.stdout).unwrap().trim()
+    );
+    let server = start(&data, &config);
+    let port = server.port;
+    let origin = format!("http://127.0.0.1:{port}");
+    let (_, head, _) = exchange(port, "GET", "/", &[], "");
+    let session = cookie_from(&head).unwrap();
+    let get = |path: &str| exchange(port, "GET", path, &[("Cookie", session.as_str())], "");
+    let post = |path: &str, body: &str| {
+        exchange(
+            port,
+            "POST",
+            path,
+            &[
+                ("Cookie", session.as_str()),
+                ("Origin", origin.as_str()),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body,
+        )
+    };
+
+    // A new workspace: the slug comes from the name and is its address.
+    let (status, head, _) = post("/workspaces", "name=Blog+site&slug=");
+    assert_eq!(status, 303, "{head}");
+    assert!(
+        head.contains("location: /workspaces?open=blog-site"),
+        "{head}"
+    );
+    let page = get("/workspaces").2;
+    assert!(
+        page.contains(&format!("{origin}/mcp/w/blog-site</pre>")),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!("{origin}/mcp</pre>")),
+        "the default's address"
+    );
+
+    // The plain address: the default, and the workspaces it may name.
+    let plain = mcp_session(port, "/mcp", Some(&bearer));
+    let (_, body) = plain(&capabilities_call(None));
+    assert!(body.contains(r#""workspace":{"id":"default""#), "{body}");
+    assert!(!body.contains("blog-site"), "not assigned yet: {body}");
+    let (_, body) = plain(&capabilities_call(Some("blog-site")));
+    assert!(body.contains("unknown_workspace"), "{body}");
+    let pinned = mcp_session(port, "/mcp/w/blog-site", Some(&bearer));
+    assert!(
+        pinned(&capabilities_call(None))
+            .1
+            .contains("unknown_workspace")
+    );
+
+    // Assigned on the Workspaces tab, the address and the argument work.
+    assert_eq!(post("/workspaces/blog-site/agent", "item=ci&on=1").0, 303);
+    let (_, body) = pinned(&capabilities_call(None));
+    assert!(body.contains(r#""workspace":{"id":"blog-site""#), "{body}");
+    assert!(
+        !body.contains(r#""workspaces""#),
+        "a pinned address lists none: {body}"
+    );
+    let (_, body) = plain(&capabilities_call(Some("blog-site")));
+    assert!(body.contains(r#""workspace":{"id":"blog-site""#), "{body}");
+    // The address wins and says so.
+    assert!(
+        pinned(&capabilities_call(Some("default")))
+            .1
+            .contains("workspace_pinned")
+    );
+
+    // Anonymous agents: per workspace.
+    let guest = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/event-stream"),
+    ];
+    assert_eq!(request(port, "POST", "/mcp", &guest, INITIALIZE).0, 200);
+    assert_eq!(
+        request(port, "POST", "/mcp/w/blog-site", &guest, INITIALIZE).0,
+        401
+    );
+    assert_eq!(post("/workspaces/blog-site/guests", "on=1").0, 303);
+    assert_eq!(
+        request(port, "POST", "/mcp/w/blog-site", &guest, INITIALIZE).0,
+        200
+    );
+    assert_eq!(
+        request(port, "POST", "/mcp/w/Not_A_Slug", &guest, INITIALIZE).0,
+        404
+    );
+
+    // "Limit access to": the command names the workspace's address, and
+    // the agent shows as limited.
+    let (status, _, page) = post("/agents", "name=pinned&limit=1&workspace=blog-site");
+    assert_eq!(status, 200);
+    assert!(
+        page.contains(&format!("agent-speak {origin}/mcp/w/blog-site")),
+        "{page}"
+    );
+    assert!(get("/agents").2.contains("Limited to Blog site"));
 }
