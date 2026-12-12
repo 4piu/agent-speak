@@ -23,17 +23,6 @@
 {% include "fragments/engines.html" %}
 </details>
 
-<details class="fold-card" id="voice"{% if is_open("voice") %} open{% endif %}>
-{% call head("voice", "Voice", voice) %}{% endcall %}
-<div class="fold-body">
-<p class="muted">Set in your profile file.</p>
-<div class="test-line">
-<form method="post" action="/test" hx-post="/test" hx-target="#test-result" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="btn" type="submit">{{ crate::web::pages::icon("play", 16)|safe }}Play test</button></form>
-<span class="test-result" id="test-result" role="status"></span>
-</div>
-</div>
-</details>
-
 <details class="fold-card" id="log"{% if is_open("log") %} open{% endif %}>
 <summary><span class="tile large">{{ crate::web::pages::icon("activity", 20)|safe }}</span><span class="two"><strong>Activity log</strong><span>{% if let Some(last) = log.first() %}Last change {{ crate::web::pages::time_tag(last.at, "clock")|safe }}{% else %}Nothing yet{% endif %}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 <div class="fold-body">

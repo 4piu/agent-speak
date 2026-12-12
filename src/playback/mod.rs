@@ -24,6 +24,6 @@ pub use audio::{
     list_output_devices,
 };
 pub use tts::{
-    NativeSystemBackend, SystemBackend, SystemTts, SystemVoice, TtsAdapter, TtsCapabilities,
-    list_system_voices,
+    EngineVoice, NativeSystemBackend, SystemBackend, SystemTts, SystemVoice, TtsAdapter,
+    TtsCapabilities, list_system_voices,
 };

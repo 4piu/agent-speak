@@ -450,6 +450,12 @@ DROP TABLE workspace_selectors;
 ALTER TABLE workspaces ADD COLUMN keep_text INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE workspaces ADD COLUMN retention_seconds INTEGER NOT NULL DEFAULT 86400;
 "#,
+    // 5: a voice per workspace (design.md §9): an installed engine and one
+    // of its voices; none speaks with the profile file's engine.
+    r#"
+ALTER TABLE workspaces ADD COLUMN voice_engine TEXT;
+ALTER TABLE workspaces ADD COLUMN voice_id TEXT;
+"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -540,6 +546,16 @@ pub struct Workspace {
     pub is_default: bool,
     pub guest_agents: bool,
     pub history: HistoryPolicy,
+    /// `None`: the profile file's engine.
+    pub voice: Option<WorkspaceVoice>,
+}
+
+/// A workspace's voice: an installed engine (`engines::MANIFEST` slug) and
+/// one of its voices, which the engine module turns into engine options.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WorkspaceVoice {
+    pub engine: String,
+    pub voice: String,
 }
 
 /// How long a workspace keeps its activity, and whether with the text.
@@ -837,6 +853,27 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// The voice a workspace speaks with; `None`: the profile file's.
+    pub fn workspace_voice(&self, workspace: WorkspaceId) -> Result<Option<WorkspaceVoice>> {
+        let found = self
+            .lock()
+            .query_row(
+                "SELECT voice_engine, voice_id FROM workspaces WHERE id = ?1",
+                params![workspace.0],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(match found {
+            Some((Some(engine), Some(voice))) => Some(WorkspaceVoice { engine, voice }),
+            _ => None,
+        })
     }
 
     /// Whether a request without a token may go on: some workspace takes
@@ -1274,6 +1311,10 @@ fn workspace_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Workspace> {
             keep_text: row.get(5)?,
             retention_seconds: row.get(6)?,
         },
+        voice: match (row.get::<_, Option<String>>(7)?, row.get(8)?) {
+            (Some(engine), Some(voice)) => Some(WorkspaceVoice { engine, voice }),
+            _ => None,
+        },
     })
 }
 
@@ -1398,7 +1439,7 @@ impl<'a> UserScope<'a> {
         let connection = self.store.lock();
         let mut statement = connection.prepare(
             "SELECT id, name, COALESCE(label, name), is_default, guest_agents, keep_text,
-                    retention_seconds FROM workspaces
+                    retention_seconds, voice_engine, voice_id FROM workspaces
              WHERE user_id = ?1 ORDER BY is_default DESC, COALESCE(label, name) COLLATE NOCASE",
         )?;
         let workspaces = statement
@@ -1458,6 +1499,7 @@ impl<'a> UserScope<'a> {
             is_default: false,
             guest_agents: false,
             history: HistoryPolicy::default(),
+            voice: None,
         })
     }
 
@@ -1956,7 +1998,7 @@ impl WorkspaceScope<'_> {
             .lock()
             .query_row(
                 "SELECT id, name, COALESCE(label, name), is_default, guest_agents, keep_text,
-                    retention_seconds FROM workspaces
+                    retention_seconds, voice_engine, voice_id FROM workspaces
                  WHERE id = ?1 AND user_id = ?2",
                 params![self.workspace.0, self.user.0],
                 workspace_row,
@@ -2101,6 +2143,38 @@ impl WorkspaceScope<'_> {
             } else {
                 "no text".to_owned()
             },
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Speak with `voice`, or with the profile file's engine.
+    pub fn set_voice(&self, voice: Option<&WorkspaceVoice>, actor: &str) -> Result<()> {
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE workspaces SET voice_engine = ?3, voice_id = ?4
+             WHERE id = ?1 AND user_id = ?2",
+            params![
+                self.workspace.0,
+                self.user.0,
+                voice.map(|voice| &voice.engine),
+                voice.map(|voice| &voice.voice)
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("workspace".into()));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            "workspace.voice",
+            &voice.map_or_else(
+                || "profile".to_owned(),
+                |voice| format!("{} {}", voice.engine, voice.voice),
+            ),
         )?;
         transaction.commit()?;
         Ok(())
@@ -2769,6 +2843,36 @@ mod tests {
     }
 
     /// design.md §11.2 and §11.5.
+    /// design.md §9: a workspace speaks with the profile file's engine
+    /// until it picks an installed engine and voice, which it keeps.
+    #[test]
+    fn a_workspace_keeps_its_voice_and_starts_on_the_profile_engine() {
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().join("server");
+        let store = Store::open(&data).unwrap();
+        let owner = store.create_user("owner", None, true).unwrap();
+        let workspace = store.user(owner.id).default_workspace().unwrap();
+        assert_eq!(workspace.info().unwrap().voice, None);
+
+        let voice = WorkspaceVoice {
+            engine: "pocket-tts".into(),
+            voice: "alba".into(),
+        };
+        workspace.set_voice(Some(&voice), "owner").unwrap();
+        let id = workspace.id();
+        drop(store);
+        let store = Store::open(&data).unwrap();
+        assert_eq!(store.workspace_voice(id).unwrap(), Some(voice));
+
+        store
+            .user(owner.id)
+            .default_workspace()
+            .unwrap()
+            .set_voice(None, "owner")
+            .unwrap();
+        assert_eq!(store.workspace_voice(id).unwrap(), None);
+    }
+
     #[test]
     fn workspaces_have_fixed_slugs_and_hold_assigned_agents_and_devices() {
         let store = Store::open_in_memory().unwrap();

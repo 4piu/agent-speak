@@ -38,6 +38,8 @@ pub enum PlaybackSource {
     Speech {
         text: String,
         utterance_options: Map<String, Value>,
+        /// The workspace's engine and voice; `None`: the profile file's.
+        voice: Option<std::sync::Arc<super::tts::EngineVoice>>,
     },
 }
 
@@ -94,6 +96,27 @@ impl PlaybackJob {
             source: PlaybackSource::Speech {
                 text: text.into(),
                 utterance_options,
+                voice: None,
+            },
+            gain,
+            output_target,
+        }
+    }
+
+    /// Speech with a workspace's engine and voice (design.md §9).
+    pub fn speech_with_voice_to(
+        id: Uuid,
+        text: impl Into<String>,
+        voice: std::sync::Arc<super::tts::EngineVoice>,
+        gain: f32,
+        output_target: OutputTarget,
+    ) -> Self {
+        Self {
+            id,
+            source: PlaybackSource::Speech {
+                text: text.into(),
+                utterance_options: Map::new(),
+                voice: Some(voice),
             },
             gain,
             output_target,

@@ -571,7 +571,7 @@ summary::-webkit-details-marker { display: none; }
 .select { position: relative; }
 .select > summary { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 12px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface); font: 14px Inter, sans-serif; color: var(--text); }
 .select[open] > summary { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.select .popup { left: auto; right: 0; min-width: 180px; }
+.select .popup { left: auto; right: 0; min-width: 180px; max-height: min(60vh, 420px); overflow-y: auto; overscroll-behavior: contain; }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .alert { margin: 0; }
 .note { margin: 0; }

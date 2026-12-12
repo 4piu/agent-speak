@@ -1,11 +1,11 @@
 //! Policy-shaped MCP tools and request validation.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(windows)]
@@ -50,9 +50,9 @@ use crate::{
     devices::{self, DeviceDirectory, Route, Selector},
     history::{HistoryMetadata, HistoryRecorder},
     playback::{
-        ConcurrencyMode, Delivery, Namespace, OutputTarget, PlaybackError, PlaybackHandle,
-        PlaybackJob, PlaybackState, PreparedAudio, RodioAudio, SystemBackend, SystemTts,
-        TtsAdapter, TtsCapabilities, stream::DeviceStreams,
+        ConcurrencyMode, Delivery, EngineVoice, Namespace, OutputTarget, PlaybackError,
+        PlaybackHandle, PlaybackJob, PlaybackState, PreparedAudio, RodioAudio, SystemBackend,
+        SystemTts, TtsAdapter, TtsCapabilities, stream::DeviceStreams,
     },
     provider::{UtterPipeTts, projected_utterance_options_schema, validate_utterance_options},
     store::{Principal, UserId, WorkspaceId, WorkspaceRefusal},
@@ -156,6 +156,199 @@ impl TtsAdapter for ConfiguredTts {
     }
 }
 
+/// How long an installed engine may sit unused before it stops; the next
+/// speech starts it again (design.md §9).
+const ENGINE_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// Everything that speaks: the profile file's engine, and the installed
+/// engines workspaces chose, one process per distinct start configuration,
+/// started when first needed (design.md §9).
+struct Speech {
+    profile: Option<ConfiguredTts>,
+    /// Installed engines can run: web mode with a data directory.
+    engines_allowed: bool,
+    engines: HashMap<String, RunningEngine>,
+    /// Which engine each started playback is on; `None`: the profile's.
+    routes: HashMap<Uuid, Option<String>>,
+    output: Option<RodioAudio>,
+    maximum_characters: usize,
+    maximum_audio_seconds: u64,
+}
+
+struct RunningEngine {
+    tts: UtterPipeTts,
+    last_used: Instant,
+}
+
+impl Speech {
+    /// The running process for `voice`, started if need be.
+    fn engine(&mut self, voice: &EngineVoice) -> Result<&mut UtterPipeTts, PlaybackError> {
+        let key = voice.process_key();
+        if !self.engines.contains_key(&key) {
+            if !self.engines_allowed {
+                return Err(PlaybackError::Backend(
+                    "installed engines are unavailable here".into(),
+                ));
+            }
+            let output = self
+                .output
+                .as_ref()
+                .ok_or_else(|| PlaybackError::Backend("audio output is unavailable".into()))?;
+            let config = crate::config::TtsConfig {
+                enabled: true,
+                provider: TtsProvider::Utterpipe(crate::config::UtterPipeTtsConfig {
+                    provider: voice.engine.clone(),
+                    audio_deliveries: Vec::new(),
+                    provider_environment: Vec::new(),
+                    provider_options: voice.provider_options.clone(),
+                    utterance_options: voice.utterance_options.clone(),
+                    agent_utterance_options: Vec::new(),
+                }),
+                maximum_characters: self.maximum_characters,
+            };
+            let tts = UtterPipeTts::new_with_audio(
+                config,
+                self.maximum_audio_seconds,
+                output.shared_client(),
+            )?;
+            self.engines.insert(
+                key.clone(),
+                RunningEngine {
+                    tts,
+                    last_used: Instant::now(),
+                },
+            );
+        }
+        let running = self.engines.get_mut(&key).expect("just started");
+        running.last_used = Instant::now();
+        Ok(&mut running.tts)
+    }
+
+    /// Stop engines nothing has used for [`ENGINE_IDLE`].
+    fn stop_idle(&mut self) {
+        let busy: HashSet<&String> = self.routes.values().flatten().collect();
+        let idle: Vec<String> = self
+            .engines
+            .iter()
+            .filter(|(key, running)| {
+                !busy.contains(key) && running.last_used.elapsed() >= ENGINE_IDLE
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in idle {
+            self.engines.remove(&key);
+        }
+    }
+
+    fn profile(&mut self) -> Result<&mut ConfiguredTts, PlaybackError> {
+        self.profile
+            .as_mut()
+            .ok_or_else(|| PlaybackError::Backend("speech is off in the profile file".into()))
+    }
+
+    fn routed(&mut self, playback_id: Uuid) -> Result<&mut dyn TtsAdapter, PlaybackError> {
+        match self.routes.get(&playback_id).cloned().flatten() {
+            Some(key) => self
+                .engines
+                .get_mut(&key)
+                .map(|running| &mut running.tts as &mut dyn TtsAdapter)
+                .ok_or_else(|| PlaybackError::Backend("the engine has stopped".into())),
+            None => Ok(self.profile()? as &mut dyn TtsAdapter),
+        }
+    }
+}
+
+impl TtsAdapter for Speech {
+    fn capabilities(&self) -> TtsCapabilities {
+        match &self.profile {
+            Some(tts) => tts.capabilities(),
+            None => TtsCapabilities {
+                voice_id: None,
+                completion_observable: true,
+                stoppable: true,
+                volume_controllable: true,
+            },
+        }
+    }
+
+    fn speak(
+        &mut self,
+        text: String,
+        gain: f32,
+        completion: crate::playback::CompletionNotifier,
+    ) -> Result<(), PlaybackError> {
+        let playback_id = completion.playback_id();
+        self.profile()?.speak(text, gain, completion)?;
+        self.routes.insert(playback_id, None);
+        Ok(())
+    }
+
+    fn speak_to(
+        &mut self,
+        text: String,
+        gain: f32,
+        target: &OutputTarget,
+        completion: crate::playback::CompletionNotifier,
+    ) -> Result<(), PlaybackError> {
+        let playback_id = completion.playback_id();
+        self.profile()?.speak_to(text, gain, target, completion)?;
+        self.routes.insert(playback_id, None);
+        Ok(())
+    }
+
+    fn speak_with_options_to(
+        &mut self,
+        text: String,
+        utterance_options: serde_json::Map<String, serde_json::Value>,
+        gain: f32,
+        target: &OutputTarget,
+        completion: crate::playback::CompletionNotifier,
+    ) -> Result<(), PlaybackError> {
+        let playback_id = completion.playback_id();
+        self.profile()?
+            .speak_with_options_to(text, utterance_options, gain, target, completion)?;
+        self.routes.insert(playback_id, None);
+        Ok(())
+    }
+
+    fn speak_with_voice_to(
+        &mut self,
+        text: String,
+        utterance_options: serde_json::Map<String, serde_json::Value>,
+        voice: Option<&EngineVoice>,
+        gain: f32,
+        target: &OutputTarget,
+        completion: crate::playback::CompletionNotifier,
+    ) -> Result<(), PlaybackError> {
+        self.stop_idle();
+        let Some(voice) = voice else {
+            return self.speak_with_options_to(text, utterance_options, gain, target, completion);
+        };
+        let playback_id = completion.playback_id();
+        self.engine(voice)?.speak_with_options_to(
+            text,
+            utterance_options,
+            gain,
+            target,
+            completion,
+        )?;
+        self.routes.insert(playback_id, Some(voice.process_key()));
+        Ok(())
+    }
+
+    fn stop(&mut self, playback_id: Uuid) -> Result<(), PlaybackError> {
+        self.routed(playback_id)?.stop(playback_id)
+    }
+
+    fn finished(&mut self, playback_id: Uuid) {
+        if let Ok(tts) = self.routed(playback_id) {
+            tts.finished(playback_id);
+        }
+        self.routes.remove(&playback_id);
+        self.stop_idle();
+    }
+}
+
 /// Who is calling: from the web guards' identity on an HTTP request, else a
 /// local caller (stdio, the desktop transport).
 #[derive(Clone, Debug)]
@@ -246,6 +439,10 @@ impl AgentSpeakServer {
                 .audio_cues
                 .iter()
                 .any(|cue| cue.kind == AudioCueKind::Speech);
+        // Workspaces may speak with installed engines (web mode, §9).
+        let engines_allowed =
+            profile.permissions.arbitrary_text && crate::engines::installed().is_some();
+        let maximum_characters = profile.tts.maximum_characters;
         let tts_config = profile.tts.clone();
         let maximum_audio_seconds = profile.playback.maximum_audio_seconds;
         let maximum_queue_items = profile.playback.maximum_queue_items;
@@ -257,7 +454,7 @@ impl AgentSpeakServer {
                 maximum_queue_items,
                 maximum_mix_streams,
                 move || {
-                    let output = (audio_enabled || tts_enabled)
+                    let output = (audio_enabled || tts_enabled || engines_allowed)
                         .then(|| RodioAudio::with_streams(actor_streams))
                         .transpose()?;
                     let audio = audio_enabled.then(|| {
@@ -266,7 +463,7 @@ impl AgentSpeakServer {
                             .expect("enabled output service")
                             .shared_client()
                     });
-                    let (tts, utterance_options_schema) = if tts_enabled {
+                    let (profile_tts, utterance_options_schema) = if tts_enabled {
                         Some(match &tts_config.provider {
                             TtsProvider::System(system) => (
                                 ConfiguredTts::System(SystemTts::new_with_audio(
@@ -301,6 +498,15 @@ impl AgentSpeakServer {
                     } else {
                         (None, None)
                     };
+                    let tts = (profile_tts.is_some() || engines_allowed).then(|| Speech {
+                        profile: profile_tts,
+                        engines_allowed,
+                        engines: HashMap::new(),
+                        routes: HashMap::new(),
+                        output: output.as_ref().map(RodioAudio::shared_client),
+                        maximum_characters,
+                        maximum_audio_seconds,
+                    });
                     Ok((SystemBackend::new(audio, tts), utterance_options_schema))
                 },
             )?;
@@ -389,11 +595,20 @@ impl AgentSpeakServer {
     /// Home's test sentence, credited to the web UI. Returns how many
     /// devices it went to.
     /// Returns the IDs of the devices it plays on.
-    pub async fn speak_from_web(&self, text: &str) -> Vec<String> {
-        let caller = Caller {
+    pub async fn speak_from_web(
+        &self,
+        text: &str,
+        workspace: Option<(UserId, WorkspaceId)>,
+    ) -> Vec<String> {
+        let mut caller = Caller {
             agent: AgentRef::Client(Some(Arc::from("Web UI"))),
             ..Caller::LOCAL
         };
+        // A workspace's Play test: its devices, with its voice.
+        if let Some((user, id)) = workspace {
+            caller.namespace = Namespace::Workspace(id.get());
+            caller.workspace = Some((user, id));
+        }
         // Home's test: one sentence on every device that can play now.
         let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
         let names: Vec<String> = devices
@@ -436,26 +651,6 @@ impl AgentSpeakServer {
                 Some(provider.provider.as_str())
             }
             _ => None,
-        }
-    }
-
-    /// Settings › Voice: the configured speech, read-only.
-    pub fn voice_summary(&self) -> String {
-        if !self.profile.tts.enabled {
-            return "Speech is off".into();
-        }
-        match &self.profile.tts.provider {
-            TtsProvider::System(system) if system.voice_id.is_empty() => "System voice".into(),
-            TtsProvider::System(system) => format!("System voice · {}", system.voice_id),
-            TtsProvider::Utterpipe(provider) => {
-                let voice = ["voice", "voice_id", "speaker"]
-                    .iter()
-                    .find_map(|key| provider.provider_options.get(*key)?.as_str());
-                match voice {
-                    Some(voice) => format!("{} · {voice}", provider.provider),
-                    None => provider.provider.clone(),
-                }
-            }
         }
     }
 
@@ -854,6 +1049,44 @@ impl AgentSpeakServer {
         }
     }
 
+    /// The engine voice the caller's workspace chose; `None`: the profile
+    /// file's engine (design.md §9).
+    async fn workspace_voice(
+        &self,
+        caller: &Caller,
+    ) -> Result<Option<Arc<EngineVoice>>, ToolFailure> {
+        let (Some((_, workspace)), Some(store)) = (caller.workspace, self.directory.store()) else {
+            return Ok(None);
+        };
+        let stored = tokio::task::spawn_blocking(move || store.workspace_voice(workspace))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                ToolFailure::new(
+                    "playback_unavailable",
+                    "the server's store is unavailable",
+                    true,
+                )
+            })?;
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let unavailable = |message: String| ToolFailure::new("voice_unavailable", message, false);
+        let installed = crate::engines::installed()
+            .and_then(|engines| engines.version(&stored.engine))
+            .is_some();
+        if !installed {
+            return Err(unavailable(format!(
+                "this workspace's engine, {}, isn't installed",
+                stored.engine
+            )));
+        }
+        crate::engines::engine_voice(&stored, &crate::engines::settings())
+            .map(|voice| Some(Arc::new(voice)))
+            .map_err(unavailable)
+    }
+
     /// Which workspaces a web caller may name, and the one this call uses.
     async fn workspace_summaries(
         &self,
@@ -1064,7 +1297,14 @@ impl AgentSpeakServer {
             Ok(caller) => caller,
             Err(failure) => return failure.into_result(),
         };
-        if !self.profile.permissions.arbitrary_text || !self.profile.tts.enabled {
+        let voice = match self.workspace_voice(&caller).await {
+            Ok(voice) => voice,
+            Err(failure) => return failure.into_result(),
+        };
+        // An installed engine speaks even when the profile's speech is off.
+        if !self.profile.permissions.arbitrary_text
+            || (voice.is_none() && !self.profile.tts.enabled)
+        {
             return ToolFailure::new(
                 "permission_denied",
                 "arbitrary speech is not enabled by startup policy",
@@ -1112,6 +1352,15 @@ impl AgentSpeakServer {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        // The options agents may pass are the profile engine's (§9).
+        if voice.is_some() && !utterance_options.is_empty() {
+            return ToolFailure::new(
+                "invalid_utterance_options",
+                "this workspace's voice takes no utterance options",
+                false,
+            )
+            .into_result();
+        }
         if let Err(message) = validate_utterance_options(
             &utterance_options,
             self.utterance_options_schema.as_ref().as_ref(),
@@ -1136,13 +1385,22 @@ impl AgentSpeakServer {
         let jobs = targets
             .into_iter()
             .map(|(name, target)| {
-                let job = PlaybackJob::speech_with_options_to(
-                    playback_id,
-                    input.text.clone(),
-                    utterance_options.clone(),
-                    gain as f32,
-                    target,
-                );
+                let job = match &voice {
+                    Some(voice) => PlaybackJob::speech_with_voice_to(
+                        playback_id,
+                        input.text.clone(),
+                        voice.clone(),
+                        gain as f32,
+                        target,
+                    ),
+                    None => PlaybackJob::speech_with_options_to(
+                        playback_id,
+                        input.text.clone(),
+                        utterance_options.clone(),
+                        gain as f32,
+                        target,
+                    ),
+                };
                 (name, job)
             })
             .collect();

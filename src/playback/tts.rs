@@ -30,6 +30,27 @@ pub struct SystemVoice {
     pub is_default: bool,
 }
 
+/// An installed engine started with `provider_options`, speaking with
+/// `utterance_options`: what a workspace's voice comes to (design.md §9).
+/// Workspaces whose voices start an engine the same way share one process.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineVoice {
+    pub engine: String,
+    pub provider_options: toml::Table,
+    pub utterance_options: toml::Table,
+}
+
+impl EngineVoice {
+    /// Which running engine process can speak this voice.
+    pub fn process_key(&self) -> String {
+        format!(
+            "{}\u{0}{}",
+            self.engine,
+            toml::to_string(&self.provider_options).unwrap_or_default()
+        )
+    }
+}
+
 pub trait TtsAdapter: 'static {
     fn capabilities(&self) -> TtsCapabilities;
 
@@ -54,6 +75,24 @@ pub trait TtsAdapter: 'static {
                     "system TTS does not support explicit output routing".into(),
                 ))
             }
+        }
+    }
+
+    /// Speak with a workspace's engine voice, or the configured engine.
+    fn speak_with_voice_to(
+        &mut self,
+        text: String,
+        utterance_options: Map<String, Value>,
+        voice: Option<&EngineVoice>,
+        gain: f32,
+        target: &OutputTarget,
+        completion: CompletionNotifier,
+    ) -> Result<(), PlaybackError> {
+        match voice {
+            None => self.speak_with_options_to(text, utterance_options, gain, target, completion),
+            Some(_) => Err(PlaybackError::Backend(
+                "installed engines are unavailable here".into(),
+            )),
         }
     }
 
@@ -130,13 +169,15 @@ where
             PlaybackSource::Speech {
                 text,
                 utterance_options,
+                voice,
             } => self
                 .tts
                 .as_mut()
                 .ok_or_else(|| PlaybackError::Backend("system TTS is disabled".into()))?
-                .speak_with_options_to(
+                .speak_with_voice_to(
                     text,
                     utterance_options,
+                    voice.as_deref(),
                     job.gain,
                     &output_target,
                     completion,

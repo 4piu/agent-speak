@@ -274,3 +274,12 @@ document.addEventListener("toggle", (event) => {
 }, true);
 document.addEventListener("htmx:afterSwap", () => rememberedFolds(document));
 rememberedFolds(document);
+
+// A long select list opens at its current choice.
+document.addEventListener("toggle", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLDetailsElement) || !select.open || !select.classList.contains("select")) return;
+  const popup = select.querySelector(".popup");
+  const current = select.querySelector(".popup .option.current");
+  if (popup && current) popup.scrollTop = current.offsetTop - popup.clientHeight / 2 + current.offsetHeight / 2;
+}, true);

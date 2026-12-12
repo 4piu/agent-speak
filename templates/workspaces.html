@@ -55,6 +55,31 @@
 </section>
 
 <section class="group">
+<h3>Voice</h3>
+<div class="setting-row">
+<span class="text">Engine</span>
+<details class="select"><summary aria-label="Engine">{{ workspace.engine }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+<form class="popup" method="post" action="/workspaces/{{ workspace.slug }}/voice" role="listbox" aria-label="Engine">
+{% for choice in workspace.engine_choices %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="engine" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
+</form>
+</details>
+</div>
+{% if !workspace.voice_choices.is_empty() %}<div class="setting-row">
+<span class="text">Voice</span>
+<details class="select"><summary aria-label="Voice">{{ workspace.voice }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+<form class="popup" method="post" action="/workspaces/{{ workspace.slug }}/voice" role="listbox" aria-label="Voice">
+{% for choice in workspace.voice_choices %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="voice" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
+</form>
+</details>
+</div>{% endif %}
+{% if let Some(note) = workspace.voice_note %}<p class="note">{{ note }}</p>{% endif %}
+<div class="test-line">
+<form method="post" action="/workspaces/{{ workspace.slug }}/test" hx-post="/workspaces/{{ workspace.slug }}/test" hx-target="#test-result-{{ workspace.slug }}" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="btn" type="submit">{{ crate::web::pages::icon("play", 16)|safe }}Play test</button></form>
+<span class="test-result" id="test-result-{{ workspace.slug }}" role="status"></span>
+</div>
+</section>
+
+<section class="group">
 <h3>History</h3>
 <div class="history-line">
 <form method="post" action="/workspaces/{{ workspace.slug }}/history"><input type="hidden" name="keep_text" value="{% if workspace.keep_text %}0{% else %}1{% endif %}"><button class="check" type="submit" role="checkbox" aria-checked="{% if workspace.keep_text %}true{% else %}false{% endif %}"><span class="box" aria-hidden="true">{{ crate::web::pages::icon("check", 14)|safe }}</span>Keep speech text for</button></form>

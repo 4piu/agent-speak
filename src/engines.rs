@@ -211,6 +211,206 @@ pub enum EngineError {
 /// Download progress: bytes so far, of the archive's size.
 pub type Progress<'a> = &'a dyn Fn(u64, u64);
 
+/// The one model Pocket TTS 0.3 speaks with (its SPEC, provider options).
+pub const POCKET_TTS_MODEL: &str = "pocket-tts-english-2026-04-q8";
+
+/// Server-wide engine settings, edited in Settings › Engines.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineSettings {
+    #[serde(
+        default,
+        rename = "openai-http",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub openai: Option<OpenAiEndpoint>,
+}
+
+/// Where the OpenAI-compatible engine sends speech.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenAiEndpoint {
+    /// Ends in `/v1`.
+    pub base_url: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for OpenAiEndpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OpenAiEndpoint")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+static SETTINGS: std::sync::RwLock<EngineSettings> =
+    std::sync::RwLock::new(EngineSettings { openai: None });
+
+/// The engine settings speech uses from now on.
+pub fn set_settings(settings: EngineSettings) {
+    *SETTINGS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
+}
+
+pub fn settings() -> EngineSettings {
+    SETTINGS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// What a workspace's voice comes to: the engine's start options and the
+/// options each utterance carries (design.md §9). eSpeak NG and
+/// OpenAI-compatible take the voice per utterance; Pocket TTS fixes it
+/// when it starts, so each Pocket voice is its own process.
+pub fn engine_voice(
+    voice: &crate::store::WorkspaceVoice,
+    settings: &EngineSettings,
+) -> Result<crate::playback::EngineVoice, String> {
+    let table = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), toml::Value::from(*value)))
+            .collect::<toml::Table>()
+    };
+    let (provider_options, utterance_options) = match voice.engine.as_str() {
+        "espeak-ng" => (toml::Table::new(), table(&[("voice", &voice.voice)])),
+        "openai-http" => {
+            let endpoint = settings
+                .openai
+                .as_ref()
+                .ok_or("set the OpenAI-compatible endpoint in Settings › Engines")?;
+            let mut provider =
+                table(&[("base_url", &endpoint.base_url), ("model", &endpoint.model)]);
+            // Only a loopback IP literal may be plain HTTP (its SPEC).
+            if endpoint.base_url.starts_with("https://") {
+                provider.insert("transport".into(), "remote_https".into());
+            }
+            if let Some(key) = &endpoint.api_key {
+                provider.insert("api_key".into(), key.as_str().into());
+            }
+            (provider, table(&[("voice", &voice.voice)]))
+        }
+        "pocket-tts" => (
+            table(&[("model", POCKET_TTS_MODEL), ("voice", &voice.voice)]),
+            toml::Table::new(),
+        ),
+        other => return Err(format!("{other} isn't an engine Agent Speak installs")),
+    };
+    Ok(crate::playback::EngineVoice {
+        engine: voice.engine.clone(),
+        provider_options,
+        utterance_options,
+    })
+}
+
+/// One voice an engine offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineVoiceChoice {
+    /// What the workspace stores (`WorkspaceVoice::voice`).
+    pub id: String,
+    pub name: String,
+}
+
+/// The voices OpenAI's speech API offers; the engine has no catalog, and
+/// compatible servers commonly accept these names.
+const OPENAI_VOICES: &[&str] = &[
+    "alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse",
+];
+
+static VOICE_CACHE: std::sync::Mutex<Vec<(String, Vec<EngineVoiceChoice>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The voices an installed engine offers, in its catalog's order. eSpeak
+/// NG's built-in list is read once per version; Pocket TTS's installed
+/// voices are read each time, as installing one changes them.
+pub fn voices(slug: &str) -> Result<Vec<EngineVoiceChoice>, String> {
+    if slug == "openai-http" {
+        return Ok(OPENAI_VOICES
+            .iter()
+            .map(|voice| EngineVoiceChoice {
+                id: (*voice).to_owned(),
+                name: (*voice).to_owned(),
+            })
+            .collect());
+    }
+    let version = installed()
+        .and_then(|engines| engines.version(slug))
+        .ok_or_else(|| format!("{slug} isn't installed"))?;
+    let cache_key = format!("{slug} {version}");
+    let cached = slug == "espeak-ng";
+    if cached
+        && let Some((_, voices)) = VOICE_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .find(|(key, _)| *key == cache_key)
+    {
+        return Ok(voices.clone());
+    }
+    let tts = crate::config::TtsConfig {
+        enabled: true,
+        provider: crate::config::TtsProvider::Utterpipe(crate::config::UtterPipeTtsConfig {
+            provider: slug.to_owned(),
+            audio_deliveries: Vec::new(),
+            provider_environment: Vec::new(),
+            provider_options: toml::Table::new(),
+            utterance_options: toml::Table::new(),
+            agent_utterance_options: Vec::new(),
+        }),
+        maximum_characters: 1,
+    };
+    let catalog = crate::provider::list_engine_catalog(
+        &tts,
+        "voices",
+        crate::provider::CatalogScope::Installed,
+        false,
+    )
+    .map_err(|error| error.to_string())?;
+    let voices: Vec<EngineVoiceChoice> = catalog["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            // A voice item sets `voice`, per utterance or at start.
+            let id = ["utterance_options_patch", "provider_options_patch"]
+                .iter()
+                .find_map(|patch| item[*patch]["voice"].as_str())?;
+            Some(EngineVoiceChoice {
+                id: id.to_owned(),
+                name: item["name"].as_str().unwrap_or(id).to_owned(),
+            })
+        })
+        .collect();
+    if cached {
+        VOICE_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((cache_key, voices.clone()));
+    }
+    Ok(voices)
+}
+
+/// The voice a workspace gets on choosing `slug`.
+pub fn default_voice(slug: &str, voices: &[EngineVoiceChoice]) -> Option<String> {
+    let preferred = match slug {
+        "espeak-ng" => "gmw/en",
+        "openai-http" => "alloy",
+        _ => "",
+    };
+    voices
+        .iter()
+        .find(|voice| voice.id == preferred)
+        .or_else(|| voices.first())
+        .map(|voice| voice.id.clone())
+}
+
 static INSTALLED: OnceLock<Engines> = OnceLock::new();
 
 /// Use engines installed in this data directory (web mode). Installed
@@ -506,6 +706,62 @@ fn check(executable: &Path, slug: &str) -> Result<(), EngineError> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use crate::store::WorkspaceVoice;
+
+    fn voice(engine: &str, voice: &str) -> WorkspaceVoice {
+        WorkspaceVoice {
+            engine: engine.into(),
+            voice: voice.into(),
+        }
+    }
+
+    /// design.md §9: eSpeak NG and OpenAI-compatible take the voice per
+    /// utterance, so every voice shares one process; Pocket TTS fixes it at
+    /// start, so each of its voices is a process of its own.
+    #[test]
+    fn voices_share_a_process_unless_the_engine_fixes_the_voice_at_start() {
+        let settings = EngineSettings {
+            openai: Some(OpenAiEndpoint {
+                base_url: "https://speech.example/v1".into(),
+                model: "tts-1".into(),
+                api_key: Some("sk-test".into()),
+            }),
+        };
+        let key = |engine: &str, name: &str| {
+            engine_voice(&voice(engine, name), &settings)
+                .unwrap()
+                .process_key()
+        };
+        assert_eq!(key("espeak-ng", "gmw/en"), key("espeak-ng", "roa/fr"));
+        assert_eq!(key("openai-http", "alloy"), key("openai-http", "nova"));
+        assert_ne!(key("pocket-tts", "alba"), key("pocket-tts", "marius"));
+
+        let espeak = engine_voice(&voice("espeak-ng", "roa/fr"), &settings).unwrap();
+        assert_eq!(espeak.utterance_options["voice"].as_str(), Some("roa/fr"));
+        let pocket = engine_voice(&voice("pocket-tts", "alba"), &settings).unwrap();
+        assert_eq!(pocket.provider_options["voice"].as_str(), Some("alba"));
+        assert_eq!(
+            pocket.provider_options["model"].as_str(),
+            Some(POCKET_TTS_MODEL)
+        );
+        // A remote endpoint needs the HTTPS transport (the engine's SPEC).
+        let openai = engine_voice(&voice("openai-http", "nova"), &settings).unwrap();
+        assert_eq!(
+            openai.provider_options["transport"].as_str(),
+            Some("remote_https")
+        );
+        assert_eq!(openai.provider_options["api_key"].as_str(), Some("sk-test"));
+    }
+
+    /// The OpenAI-compatible engine can't speak until Settings has its
+    /// endpoint; nothing outside our engines is accepted.
+    #[test]
+    fn a_voice_needs_its_engine_settings_and_one_of_our_engines() {
+        let none = EngineSettings::default();
+        assert!(engine_voice(&voice("openai-http", "alloy"), &none).is_err());
+        assert!(engine_voice(&voice("say", "x"), &none).is_err());
+    }
+
     use std::{
         collections::HashMap,
         io::{BufRead, BufReader},

@@ -53,13 +53,24 @@ fn configured(
 }
 
 fn start(config: &ValidatedConfig, session: SessionKind) -> Result<Client, ProviderError> {
-    let (slug, tts) = configured(config)?;
+    start_engine(configured(config)?.1, session)
+}
+
+/// Start an UtterPipe engine as `tts` describes: the profile's, or an
+/// installed engine a workspace uses.
+fn start_engine(
+    tts: &crate::config::TtsConfig,
+    session: SessionKind,
+) -> Result<Client, ProviderError> {
+    let provider = tts
+        .utterpipe()
+        .ok_or_else(|| ProviderError::Configuration("not an UtterPipe engine".into()))?;
+    let slug = provider.provider.as_str();
     let executable = discover_provider(slug)?;
     let (data, cache) = provider_directories(slug)?;
     if session != SessionKind::Inspect {
         ensure_provider_directories(&data, &cache)?;
     }
-    let provider = tts.utterpipe().expect("validated provider");
     let mut client = Client::spawn(&executable, slug, session, &provider.provider_environment)?;
     if session != SessionKind::Inspect {
         client.initialize(tts, &data, &cache)?;
@@ -88,7 +99,17 @@ pub fn list_catalog(
     scope: CatalogScope,
     refresh: bool,
 ) -> Result<Value, ProviderError> {
-    with_management_client(config, |client| {
+    list_engine_catalog(configured(config)?.1, catalog_id, scope, refresh)
+}
+
+/// A catalog of the engine `tts` describes, every page of it.
+pub fn list_engine_catalog(
+    tts: &crate::config::TtsConfig,
+    catalog_id: &str,
+    scope: CatalogScope,
+    refresh: bool,
+) -> Result<Value, ProviderError> {
+    with_engine_management(tts, |client| {
         if !client.info.capabilities.catalog {
             return Err(ProviderError::Configuration(
                 "configured provider does not advertise catalogs".into(),
@@ -640,7 +661,14 @@ fn with_management_client(
     config: &ValidatedConfig,
     operation: impl FnOnce(&mut Client) -> Result<Value, ProviderError>,
 ) -> Result<Value, ProviderError> {
-    let mut client = start(config, SessionKind::Management)?;
+    with_engine_management(configured(config)?.1, operation)
+}
+
+fn with_engine_management(
+    tts: &crate::config::TtsConfig,
+    operation: impl FnOnce(&mut Client) -> Result<Value, ProviderError>,
+) -> Result<Value, ProviderError> {
+    let mut client = start_engine(tts, SessionKind::Management)?;
     let result = operation(&mut client);
     let shutdown = client.shutdown();
     match result {

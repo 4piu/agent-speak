@@ -1590,6 +1590,16 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     );
     assert!(get("/agents").2.contains("Limited to Blog site"));
 
+    // Voice (design.md §9): a workspace starts on the profile file's
+    // engine; only an installed engine can be chosen.
+    let page = get("/workspaces").2;
+    assert!(page.contains("Profile file"), "{page}");
+    assert!(page.contains(r#"value="profile" role="option" aria-selected="true""#));
+    let (status, _, page) = post("/workspaces/blog-site/voice", "engine=espeak-ng");
+    assert_eq!(status, 422);
+    assert!(page.contains("espeak-ng isn't installed"), "{page}");
+    assert_eq!(post("/workspaces/blog-site/voice", "engine=profile").0, 303);
+
     // A device that can't play right now (switched off itself, or its
     // group switched off) stays listed and assignable, dimmed (user,
     // 2026-12-11).

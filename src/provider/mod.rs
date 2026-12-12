@@ -15,8 +15,8 @@ pub use client::{
 };
 pub use discovery::discover_provider;
 pub use management::{
-    CatalogScope, PrepareOptions, import_asset, inspect_provider, list_catalog, prepare_provider,
-    remove_provider, render_json, validate_provider,
+    CatalogScope, PrepareOptions, import_asset, inspect_provider, list_catalog,
+    list_engine_catalog, prepare_provider, remove_provider, render_json, validate_provider,
 };
 pub use runtime::UtterPipeTts;
 

@@ -93,6 +93,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/agents/guests", post(set_guests))
         .route("/agents/{name}/remove", post(remove_agent))
         .route("/workspaces", get(workspaces).post(create_workspace))
+        .route("/workspaces/{slug}/test", post(workspace_test))
         .route("/workspaces/{slug}/{action}", post(change_workspace))
         .route("/settings", get(settings))
         .route("/settings/engines/{slug}/{action}", post(change_engine))
@@ -1203,7 +1204,7 @@ async fn test_sentence(
     let ids = state
         .setup
         .server
-        .speak_from_web("Hello from Agent Speak.")
+        .speak_from_web("Hello from Agent Speak.", None)
         .await;
     if !headers.contains_key("hx-request") {
         return back("/");
@@ -2055,7 +2056,112 @@ pub struct WorkspaceCard {
     pub keep_text: bool,
     pub retention: String,
     pub retention_choices: Vec<Choice>,
+    /// Voice: the engine and voice it speaks with (design.md §9).
+    pub engine: String,
+    pub engine_choices: Vec<Choice>,
+    pub voice: String,
+    pub voice_choices: Vec<Choice>,
+    /// Why it can't speak as chosen, if it can't.
+    pub voice_note: Option<String>,
     pub open: bool,
+}
+
+/// The value the Engine select sends for the profile file's engine.
+const PROFILE_ENGINE: &str = "profile";
+
+/// Installed engines and their voices, for the Workspaces page.
+/// An installed engine's slug and name, and its voices (or why not).
+type EngineEntry = (
+    &'static str,
+    &'static str,
+    Result<Vec<crate::engines::EngineVoiceChoice>, String>,
+);
+
+struct InstalledVoices(Vec<EngineEntry>);
+
+impl InstalledVoices {
+    async fn load() -> Self {
+        let found = tokio::task::spawn_blocking(|| {
+            crate::engines::MANIFEST
+                .iter()
+                .filter(|release| {
+                    crate::engines::installed()
+                        .and_then(|engines| engines.version(release.slug))
+                        .is_some()
+                })
+                .map(|release| {
+                    (
+                        release.slug,
+                        release.name,
+                        crate::engines::voices(release.slug),
+                    )
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+        Self(found)
+    }
+
+    /// The Voice group of a workspace that chose `chosen`.
+    fn card(
+        &self,
+        chosen: Option<&crate::store::WorkspaceVoice>,
+    ) -> (String, Vec<Choice>, String, Vec<Choice>, Option<String>) {
+        let current = chosen.map_or(PROFILE_ENGINE, |voice| voice.engine.as_str());
+        let mut engines = vec![Choice {
+            value: PROFILE_ENGINE.into(),
+            label: "Profile file".into(),
+            current: current == PROFILE_ENGINE,
+        }];
+        engines.extend(self.0.iter().map(|(slug, name, _)| Choice {
+            value: (*slug).into(),
+            label: (*name).into(),
+            current: current == *slug,
+        }));
+        let Some(chosen) = chosen else {
+            return (
+                "Profile file".into(),
+                engines,
+                String::new(),
+                Vec::new(),
+                None,
+            );
+        };
+        let Some((_, name, voices)) = self.0.iter().find(|(slug, ..)| *slug == chosen.engine)
+        else {
+            let name = crate::engines::release(&chosen.engine)
+                .map_or(chosen.engine.as_str(), |release| release.name);
+            return (
+                name.into(),
+                engines,
+                chosen.voice.clone(),
+                Vec::new(),
+                Some(format!("{name} isn't installed.")),
+            );
+        };
+        let mut note = crate::engines::engine_voice(chosen, &crate::engines::settings()).err();
+        let voices = match voices {
+            Ok(voices) => voices.as_slice(),
+            Err(error) => {
+                note.get_or_insert_with(|| error.clone());
+                &[]
+            }
+        };
+        let label = voices
+            .iter()
+            .find(|voice| voice.id == chosen.voice)
+            .map_or(chosen.voice.clone(), |voice| voice.name.clone());
+        let choices = voices
+            .iter()
+            .map(|voice| Choice {
+                value: voice.id.clone(),
+                label: voice.name.clone(),
+                current: voice.id == chosen.voice,
+            })
+            .collect();
+        ((*name).into(), engines, label, choices, note)
+    }
 }
 
 #[derive(Template)]
@@ -2145,6 +2251,7 @@ async fn workspaces_page(
     let groups = state.setup.server.devices().groups();
     let (computer_on, browsers_on) = (groups.this_computer(), groups.browsers());
     let base = url.trim_end_matches('/');
+    let installed_voices = InstalledVoices::load().await;
     let cards = found
         .into_iter()
         .map(|(workspace, devices, agents)| {
@@ -2182,6 +2289,8 @@ async fn workspaces_page(
                 .collect();
             let devices_on = device_chips.iter().filter(|chip| chip.on).count();
             let agents_on = agent_chips.iter().filter(|chip| chip.on).count();
+            let (engine, engine_choices, voice, voice_choices, voice_note) =
+                installed_voices.card(workspace.voice.as_ref());
             WorkspaceCard {
                 url: if workspace.is_default {
                     base.to_owned()
@@ -2189,7 +2298,7 @@ async fn workspaces_page(
                     format!("{base}/w/{}", workspace.slug)
                 },
                 summary: format!(
-                    "{} · {}",
+                    "{} · {} · {engine}",
                     plural(devices_on, "device", "devices"),
                     plural(agents_on, "agent", "agents")
                 ),
@@ -2214,6 +2323,11 @@ async fn workspaces_page(
                         current: seconds == workspace.history.retention_seconds,
                     })
                     .collect(),
+                engine,
+                engine_choices,
+                voice,
+                voice_choices,
+                voice_note,
             }
         })
         .collect();
@@ -2291,6 +2405,75 @@ struct WorkspaceChange {
     keep_text: Option<String>,
     #[serde(default)]
     retention: Option<i64>,
+    /// Voice: an installed engine's slug, or `profile`.
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    voice: Option<String>,
+}
+
+/// An installed engine and one of its voices; without a voice, the
+/// engine's default one.
+fn chosen_voice(
+    engine: &str,
+    voice: Option<String>,
+) -> Result<crate::store::WorkspaceVoice, String> {
+    let installed = crate::engines::installed()
+        .and_then(|engines| engines.version(engine))
+        .is_some();
+    if !installed {
+        return Err(format!("{engine} isn't installed"));
+    }
+    let voices = crate::engines::voices(engine)?;
+    let voice = match voice {
+        Some(voice) if voices.iter().any(|offered| offered.id == voice) => voice,
+        Some(_) => return Err("that voice isn't offered".into()),
+        None => crate::engines::default_voice(engine, &voices)
+            .ok_or("this engine has no voices installed")?,
+    };
+    Ok(crate::store::WorkspaceVoice {
+        engine: engine.to_owned(),
+        voice,
+    })
+}
+
+/// A workspace's Play test: a sentence on its devices, in its voice.
+async fn workspace_test(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/workspaces");
+    let user = session.user.id;
+    let target = slug.clone();
+    let workspace = match blocking(&state.store, move |store| {
+        Ok(store.user(user).workspace(&target)?.id())
+    })
+    .await
+    {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let ids = state
+        .setup
+        .server
+        .speak_from_web("Hello from Agent Speak.", Some((user, workspace)))
+        .await;
+    if !headers.contains_key("hx-request") {
+        return back(&format!("/workspaces?open={slug}#ws-{slug}"));
+    }
+    let labels = state.device_labels(user).await;
+    let devices: Vec<String> = ids
+        .iter()
+        .map(|id| labels.get(id).cloned().unwrap_or_else(|| id.clone()))
+        .collect();
+    page(
+        StatusCode::OK,
+        TestResult {
+            devices: devices.join(", "),
+        },
+    )
 }
 
 async fn change_workspace(
@@ -2351,6 +2534,24 @@ async fn change_workspace(
                 workspace.set_history(history, &actor)?;
                 activity.set_policy(workspace.id().get(), history);
                 Ok(())
+            }
+            "voice" => {
+                let chosen = match (form.engine.as_deref(), form.voice) {
+                    (Some(PROFILE_ENGINE), _) => None,
+                    (Some(engine), voice) => {
+                        Some(chosen_voice(engine, voice).map_err(StoreError::Refused)?)
+                    }
+                    (None, Some(voice)) => {
+                        let engine = workspace
+                            .info()?
+                            .voice
+                            .ok_or_else(|| StoreError::Refused("choose an engine first".into()))?
+                            .engine;
+                        Some(chosen_voice(&engine, Some(voice)).map_err(StoreError::Refused)?)
+                    }
+                    (None, None) => return Err(StoreError::NotFound("voice".into())),
+                };
+                workspace.set_voice(chosen.as_ref(), &actor)
             }
             "rename" => workspace.rename(&form.name, &actor),
             "default" => workspace.make_default(&actor),
@@ -2522,7 +2723,6 @@ struct SettingsPage {
     addresses: Vec<Address>,
     audio: String,
     proxies: Vec<String>,
-    voice: String,
     log: Vec<AuditRow>,
     version: &'static str,
     running_for: String,
@@ -2618,6 +2818,10 @@ fn audit_text(entry: &AuditEntry) -> String {
         "workspace.agent.add" => format!("Added agent {detail} to a workspace"),
         "workspace.agent.remove" => format!("Took agent {detail} out of a workspace"),
         "workspace.history" => "Changed a workspace's history".into(),
+        "workspace.voice" if detail == "profile" => {
+            "Set a workspace to speak with the profile file's engine".into()
+        }
+        "workspace.voice" => format!("Changed a workspace's voice to {detail}"),
         "engine.install" => format!("Started installing {detail}"),
         "engine.install.failed" => format!("Couldn't install {detail}"),
         "engine.remove" => format!("Removed {detail}"),
@@ -2927,7 +3131,6 @@ async fn settings(
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
-            voice: state.setup.server.voice_summary(),
             engines: state.engines_fold(),
             log: log
                 .iter()
