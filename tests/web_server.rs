@@ -1239,7 +1239,9 @@ fn the_web_ui_pages_and_their_actions() {
     assert_eq!(status, 200);
     assert!(head.contains("cache-control: no-store"));
     assert!(page.contains("Connect “laptop-claude”"), "{page}");
-    assert!(page.contains("claude mcp add --transport http agent-speak"));
+    // User scope: the agent works in every project, not only the folder
+    // the command ran in (Claude Code's default).
+    assert!(page.contains("claude mcp add --scope user --transport http agent-speak"));
     assert!(page.contains("--bearer-token-env-var AGENT_SPEAK_TOKEN"));
     assert!(page.contains("Bearer ask_agent_"));
     let (_, _, page) = get("/agents");

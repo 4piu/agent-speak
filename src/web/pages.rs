@@ -2061,7 +2061,7 @@ fn connect_commands(url: &str, key: Option<&str>) -> Vec<Command> {
             Command {
                 tool: "claude",
                 label: "Claude Code",
-                text: format!("claude mcp add --transport http agent-speak {url}"),
+                text: format!("claude mcp add --scope user --transport http agent-speak {url}"),
             },
             Command {
                 tool: "codex",
@@ -2080,7 +2080,7 @@ fn connect_commands(url: &str, key: Option<&str>) -> Vec<Command> {
             tool: "claude",
             label: "Claude Code",
             text: format!(
-                "claude mcp add --transport http agent-speak {url} \\\n  --header \"Authorization: Bearer {key}\""
+                "claude mcp add --scope user --transport http agent-speak {url} \\\n  --header \"Authorization: Bearer {key}\""
             ),
         },
         Command {
