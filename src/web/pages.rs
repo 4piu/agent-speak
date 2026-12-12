@@ -2935,6 +2935,18 @@ pub struct PocketVoiceRow {
     pub users: Vec<String>,
 }
 
+/// `candidate` is a later version than `installed` (dotted numbers). A
+/// newer dev build installed by hand isn't "updated" back (design.md §9).
+fn newer_version(candidate: &str, installed: &str) -> bool {
+    let parts = |version: &str| -> Vec<u64> {
+        version
+            .split('.')
+            .map(|part| part.parse().unwrap_or(0))
+            .collect()
+    };
+    parts(candidate) > parts(installed)
+}
+
 /// A license as people know it.
 fn license_label(id: &str) -> String {
     match id {
@@ -3073,7 +3085,7 @@ impl AppState {
                         && running.is_none()
                         && version
                             .as_deref()
-                            .is_some_and(|version| version != release.version),
+                            .is_some_and(|version| newer_version(release.version, version)),
                     users: users.get(release.slug).cloned().unwrap_or_default(),
                     confirm_remove: version.is_some() && removing == Some(release.slug),
                     editable: version.is_some()
@@ -3675,4 +3687,17 @@ async fn settings_page(
             running_for: span(now() - state.started.unix_timestamp()),
         },
     )
+}
+
+#[cfg(test)]
+mod version_tests {
+    /// Update is offered only toward a later release, never back from a
+    /// dev build that is ahead of the manifest.
+    #[test]
+    fn update_is_offered_only_for_a_later_version() {
+        assert!(super::newer_version("0.3.1", "0.3.0"));
+        assert!(super::newer_version("0.10.0", "0.9.9"));
+        assert!(!super::newer_version("0.3.0", "0.3.1"));
+        assert!(!super::newer_version("0.3.0", "0.3.0"));
+    }
 }
