@@ -90,6 +90,9 @@ pub enum ServerOutputKind {
 #[serde(deny_unknown_fields)]
 pub struct PermissionsConfig {
     pub arbitrary_text: bool,
+    /// Removed (2026-12-12): playing any local file an agent names. Kept
+    /// so existing profiles with `false` still load; `true` is refused.
+    #[serde(default, skip_serializing)]
     pub arbitrary_local_audio: bool,
 }
 
@@ -377,7 +380,6 @@ pub struct DeviceSummary {
 #[serde(deny_unknown_fields)]
 pub struct EffectivePermissions {
     pub arbitrary_text: bool,
-    pub arbitrary_local_audio: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -422,7 +424,6 @@ impl ProfileConfig {
     pub fn derive_capabilities(&self) -> EffectiveCapabilities {
         let has_audio_cues = !self.audio_cues.is_empty();
         let arbitrary_text = self.permissions.arbitrary_text && self.tts.enabled;
-        let arbitrary_local_audio = self.permissions.arbitrary_local_audio;
 
         let mut tools = vec![
             "cancel_playback".to_owned(),
@@ -435,18 +436,12 @@ impl ProfileConfig {
         if arbitrary_text {
             tools.push("speak_text".to_owned());
         }
-        if arbitrary_local_audio {
-            tools.push("play_audio_source".to_owned());
-        }
 
         EffectiveCapabilities {
             schema_version: self.schema_version,
             profile_name: self.profile_name.clone(),
             tools,
-            permissions: EffectivePermissions {
-                arbitrary_text,
-                arbitrary_local_audio,
-            },
+            permissions: EffectivePermissions { arbitrary_text },
             audio_cues_available: has_audio_cues,
             audio: AudioCapabilities {
                 formats: ["wav", "mp3", "flac", "ogg_vorbis"]

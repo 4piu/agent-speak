@@ -59,14 +59,13 @@ use crate::{
     web::McpCaller,
 };
 
-const TOOL_NAMES: [&str; 7] = [
+const TOOL_NAMES: [&str; 6] = [
     "cancel_playback",
     "get_audio_capabilities",
     "get_playback_status",
     "list_audio_cues",
     "play_audio_cue",
     "speak_text",
-    "play_audio_source",
 ];
 
 const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Every playback call must say where to play: `device` or `tag`, exactly one, from the devices get_audio_capabilities lists (only devices that can play now are listed). `device` takes a device's `id` (stable) or its `name` (a display name the user may change; any case). If nothing is listening there, the call fails with nothing_listening and nothing is queued. Each device has its own queue: enqueue waits behind that device's active playback; interrupt stops what that device is playing, starts the replacement, and retains its queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in that device's FIFO. A tag plays one item on every listening device carrying it; it is playing once any device starts it, and terminal once every device is done. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; completed means the audio was played out on at least one device, not that anyone heard it; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
@@ -465,11 +464,10 @@ impl AgentSpeakServer {
         preflight_config_media(config.profile())?;
 
         let profile = config.profile();
-        let audio_enabled = profile.permissions.arbitrary_local_audio
-            || profile
-                .audio_cues
-                .iter()
-                .any(|cue| cue.kind == AudioCueKind::AudioFile);
+        let audio_enabled = profile
+            .audio_cues
+            .iter()
+            .any(|cue| cue.kind == AudioCueKind::AudioFile);
         let tts_enabled = (profile.permissions.arbitrary_text && profile.tts.enabled)
             || profile
                 .audio_cues
@@ -957,29 +955,6 @@ impl AgentSpeakServer {
         prepare_audio_path(path, duration_limit(&self.profile)).map_err(ToolFailure::from_playback)
     }
 
-    fn prepare_arbitrary_audio(&self, requested: &Path) -> Result<PreparedAudio, ToolFailure> {
-        if !is_local_absolute_input(requested) {
-            return Err(ToolFailure::new(
-                "invalid_path",
-                "path must be an absolute local file path, not a network or device path",
-                false,
-            ));
-        }
-
-        // Open once, reject non-local targets behind links, then decoder-
-        // preflight and retain the same handle for playback. Replacing the path
-        // cannot redirect a later step to a different file.
-        let file = open_audio_file(requested).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                ToolFailure::new("file_not_found", "audio file was not found", false)
-            } else {
-                ToolFailure::new("invalid_path", "audio path could not be opened", false)
-            }
-        })?;
-        prepare_opened_audio(file, requested, duration_limit(&self.profile))
-            .map_err(ToolFailure::from_playback)
-    }
-
     fn result<T: Serialize>(value: &T) -> CallToolResult {
         match serde_json::to_value(value) {
             Ok(value) => CallToolResult::structured(value),
@@ -1087,21 +1062,6 @@ impl AgentSpeakServer {
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         self.speak_text_as(Caller::of(&context), Parameters(input))
-            .await
-    }
-
-    #[tool(
-        name = "play_audio_source",
-        description = "Audibly play an absolute local regular audio file when the user requests it. This is a non-idempotent side effect: success means queue acceptance, not completed or audible playback, so do not repeat it merely because completion is unconfirmed. Omit optional fields to use configured defaults.",
-        annotations(title = "Play Local Audio File", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_type::<AcceptanceOutput>()
-    )]
-    async fn play_audio_source(
-        &self,
-        Parameters(input): Parameters<PlaySourceInput>,
-        context: RequestContext<RoleServer>,
-    ) -> CallToolResult {
-        self.play_audio_source_as(Caller::of(&context), Parameters(input))
             .await
     }
 }
@@ -1512,89 +1472,6 @@ impl AgentSpeakServer {
         }
     }
 
-    async fn play_audio_source_as(
-        &self,
-        caller: Caller,
-        Parameters(input): Parameters<PlaySourceInput>,
-    ) -> CallToolResult {
-        let caller = match self.settle(caller, input.workspace.clone()).await {
-            Ok(caller) => caller,
-            Err(failure) => return failure.into_result(),
-        };
-        if !self.profile.permissions.arbitrary_local_audio {
-            return ToolFailure::new(
-                "permission_denied",
-                "arbitrary local audio is not enabled by startup policy",
-                false,
-            )
-            .into_result();
-        }
-        let (gain, concurrency) = match self.resolve_playback_options(
-            input.gain,
-            input.concurrency,
-            self.profile.playback.default_gain,
-        ) {
-            Ok(options) => options,
-            Err(error) => return error.into_result(),
-        };
-        let (kind, text) = (ActivityKind::Audio, None);
-        let (targets, tag) = match self
-            .resolve_devices(&caller, input.device, input.tag, kind, text)
-            .await
-        {
-            Ok(found) => found,
-            Err(error) => return error.into_result(),
-        };
-        let device_names = targets
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        // Each device reads the file through its own preflighted handle.
-        let mut prepared = Vec::with_capacity(targets.len());
-        for (name, target) in targets {
-            match self.prepare_arbitrary_audio(&input.path) {
-                Ok(audio) => prepared.push((name, audio, target)),
-                Err(error) => return error.into_result(),
-            }
-        }
-        let history_metadata = HistoryMetadata {
-            tool: "play_audio_source",
-            source_kind: "arbitrary_local_audio",
-            cue_id: None,
-            gain,
-            concurrency: concurrency_name(concurrency),
-            device: device_names,
-            spoken_text: None,
-        };
-        let playback_id = Uuid::new_v4();
-        let jobs = prepared
-            .into_iter()
-            .map(|(name, audio, target)| {
-                (
-                    name,
-                    PlaybackJob::audio_to(playback_id, audio, gain as f32, target),
-                )
-            })
-            .collect();
-
-        match self
-            .accept(
-                &caller,
-                playback_id,
-                jobs,
-                concurrency,
-                history_metadata,
-                None,
-                tag,
-            )
-            .await
-        {
-            Ok(output) => Self::result(&output),
-            Err(error) => error.into_result(),
-        }
-    }
-
     fn job_for_audio_cue(
         &self,
         playback_id: Uuid,
@@ -1701,33 +1578,6 @@ struct SpeakTextInput {
         description = "Provider-defined per-utterance controls explicitly granted at startup"
     )]
     utterance_options: Option<BTreeMap<String, serde_json::Value>>,
-    #[schemars(
-        description = "Omit for the configured default; otherwise use a normalized gain within the advertised policy range"
-    )]
-    gain: Option<f64>,
-    #[schemars(
-        description = "Omit for the configured default; enqueue waits behind active playback, interrupt stops all active items before starting this one, and mix overlaps up to the advertised stream limit"
-    )]
-    concurrency: Option<PolicyConcurrency>,
-    #[schemars(
-        description = "One device by its `id` or `name` as listed in get_audio_capabilities; prefer the `id`. Give this or `tag` (exactly one)"
-    )]
-    device: Option<String>,
-    #[schemars(
-        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
-    )]
-    tag: Option<String>,
-    #[schemars(
-        description = "On the plain server address only: the `id` of one of the workspaces listed by get_audio_capabilities. Omit for the default workspace"
-    )]
-    workspace: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PlaySourceInput {
-    #[schemars(description = "Absolute path to the local regular audio file the user requested")]
-    path: PathBuf,
     #[schemars(
         description = "Omit for the configured default; otherwise use a normalized gain within the advertised policy range"
     )]
@@ -2155,7 +2005,7 @@ tags = ["default"]
         AgentSpeakServer::from_parts(config, playback, None, DeviceStreams::default())
     }
 
-    fn profile_source(arbitrary_text: bool, arbitrary_audio: bool, cue: bool) -> String {
+    fn profile_source(arbitrary_text: bool, cue: bool) -> String {
         let cue = if cue {
             r#"
 [[audio_cues]]
@@ -2175,7 +2025,7 @@ profile_name = "contract-test"
 
 [permissions]
 arbitrary_text = {arbitrary_text}
-arbitrary_local_audio = {arbitrary_audio}
+arbitrary_local_audio = false
 
 [playback]
 minimum_gain = 0.0
@@ -2246,7 +2096,7 @@ history_include_spoken_text = false
     #[test]
     fn profile_matrix_shapes_the_complete_tool_surface() {
         let directory = tempfile::tempdir().unwrap();
-        let all = profile_server(&profile_source(true, true, true), directory.path());
+        let all = profile_server(&profile_source(true, true), directory.path());
         assert_eq!(
             all.registered_tool_names(),
             vec![
@@ -2255,13 +2105,11 @@ history_include_spoken_text = false
                 "get_playback_status",
                 "list_audio_cues",
                 "play_audio_cue",
-                "play_audio_source",
                 "speak_text",
             ]
         );
 
-        let inspection_only =
-            profile_server(&profile_source(false, false, false), directory.path());
+        let inspection_only = profile_server(&profile_source(false, false), directory.path());
         assert_eq!(
             inspection_only.registered_tool_names(),
             vec![
@@ -2275,7 +2123,7 @@ history_include_spoken_text = false
     #[test]
     fn mix_policy_maps_to_the_actor_and_advertises_its_stream_limit() {
         let directory = tempfile::tempdir().unwrap();
-        let source = profile_source(true, false, false)
+        let source = profile_source(true, false)
             .replace(
                 "default_concurrency = \"enqueue\"",
                 "default_concurrency = \"mix\"",
@@ -2319,7 +2167,7 @@ history_include_spoken_text = false
     #[tokio::test]
     async fn devices_resolve_by_name_or_tag_without_exposing_hardware_ids() {
         let directory = tempfile::tempdir().unwrap();
-        let source = profile_source(true, false, false).replace(
+        let source = profile_source(true, false).replace(
             SYSTEM_OUTPUTS,
             r#"[[outputs.devices]]
 name = "speakers"
@@ -2400,56 +2248,6 @@ tags = ["office"]
             !json.contains("wasapi") && !json.contains("test:speakers"),
             "hardware IDs never reach the model"
         );
-    }
-
-    #[tokio::test]
-    async fn arbitrary_audio_accepts_any_local_regular_file() {
-        let config_directory = tempfile::tempdir().unwrap();
-        let server = profile_server(&profile_source(false, true, false), config_directory.path());
-        let first_directory = tempfile::tempdir().unwrap();
-        let second_directory = tempfile::tempdir().unwrap();
-        let paths = [
-            first_directory.path().join("first.wav"),
-            second_directory.path().join("second.wav"),
-        ];
-        for path in &paths {
-            fs::write(path, silent_wav()).unwrap();
-            let accepted = server
-                .play_audio_source_as(
-                    Caller::LOCAL,
-                    Parameters(PlaySourceInput {
-                        workspace: None,
-                        path: path.clone(),
-                        gain: None,
-                        concurrency: None,
-                        device: Some("system".into()),
-                        tag: None,
-                    }),
-                )
-                .await;
-            assert_eq!(accepted.is_error, Some(false));
-            assert_eq!(accepted.structured_content.unwrap()["status"], "accepted");
-        }
-
-        let missing = server
-            .play_audio_source_as(
-                Caller::LOCAL,
-                Parameters(PlaySourceInput {
-                    workspace: None,
-                    path: config_directory.path().join("missing.wav"),
-                    gain: None,
-                    concurrency: None,
-                    device: Some("system".into()),
-                    tag: None,
-                }),
-            )
-            .await;
-        assert_eq!(missing.is_error, Some(true));
-        assert_eq!(
-            missing.structured_content.unwrap()["error"]["code"],
-            "file_not_found"
-        );
-        server.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -2741,7 +2539,7 @@ tags = ["office"]
         fs::write(&path, silent_wav()).unwrap();
         let source = format!(
             "{}\n[[audio_cues]]\nid = \"mutable\"\nkind = \"audio_file\"\nsource = \"mutable.wav\"\ndescription = \"\"\ndefault_gain = 0.4\n",
-            profile_source(false, false, false)
+            profile_source(false, false)
         );
         let server = profile_server(&source, directory.path());
 
@@ -2786,7 +2584,7 @@ tags = ["office"]
     #[tokio::test]
     async fn opted_in_history_records_arbitrary_speech_without_blocking_acceptance() {
         let directory = tempfile::tempdir().unwrap();
-        let source = profile_source(true, false, false).replace(
+        let source = profile_source(true, false).replace(
             "history_enabled = false\nhistory_include_spoken_text = false",
             "history_enabled = true\nhistory_path = \"history.jsonl\"\nhistory_include_spoken_text = true",
         );
@@ -3120,7 +2918,7 @@ tags = ["office"]
     #[tokio::test]
     async fn mcp_projects_and_enforces_the_startup_utterance_schema() {
         let directory = tempfile::tempdir().unwrap();
-        let source = profile_source(true, false, false).replace(
+        let source = profile_source(true, false).replace(
             "provider = \"system\"\nmaximum_characters = 300\n\n[tts.provider_options]\nvoice_id = \"\"",
             "provider = \"utterpipe-fake\"\nmaximum_characters = 300\nagent_utterance_options = [\"speed\"]",
         );

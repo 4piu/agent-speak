@@ -33,6 +33,12 @@ pub fn resolve_and_validate(
     let mut issues = Vec::new();
 
     validate_general(&profile, &mut issues);
+    if profile.permissions.arbitrary_local_audio {
+        issues.push(ValidationIssue::new(
+            "permissions.arbitrary_local_audio",
+            "was removed: agents can no longer play arbitrary local files; use audio cues, or set it to false",
+        ));
+    }
     validate_playback(&profile, &mut issues);
     validate_tts(&profile, &mut issues);
     validate_outputs(&profile, &mut issues);

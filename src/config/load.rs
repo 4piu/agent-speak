@@ -627,8 +627,7 @@ speed = 1.1"#,
                 "profile_name": "default",
                 "tools": ["cancel_playback", "get_audio_capabilities", "get_playback_status", "speak_text"],
                 "permissions": {
-                    "arbitrary_text": true,
-                    "arbitrary_local_audio": false
+                    "arbitrary_text": true
                 },
                 "audio_cues_available": false,
                 "audio": {
@@ -958,6 +957,34 @@ retries = 2
         );
     }
 
+    /// Playing any local file an agent names was removed (design.md §9):
+    /// existing profiles saying `false` still load, `true` is refused
+    /// rather than quietly ignored.
+    #[test]
+    fn arbitrary_local_audio_is_refused_but_false_still_loads() {
+        let directory = tempfile::tempdir().unwrap();
+        let layer = directory.path().join("profile.toml");
+        fs::write(&layer, "[permissions]\narbitrary_local_audio = false\n").unwrap();
+        let config = load_discovered_config_from(std::slice::from_ref(&layer))
+            .unwrap()
+            .unwrap();
+        assert!(
+            !config
+                .capabilities()
+                .tools
+                .iter()
+                .any(|tool| tool.contains("audio_source"))
+        );
+        fs::write(&layer, "[permissions]\narbitrary_local_audio = true\n").unwrap();
+        let error = load_discovered_config_from(&[layer])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("arbitrary_local_audio") && error.contains("removed"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn partial_user_and_project_layers_extend_built_in_defaults() {
         let directory = tempfile::tempdir().unwrap();
@@ -979,7 +1006,6 @@ voice = "alba"
             r#"
 [permissions]
 arbitrary_text = false
-arbitrary_local_audio = true
 "#,
         )
         .unwrap();
@@ -992,7 +1018,6 @@ arbitrary_local_audio = true
         assert_eq!(profile.playback.default_gain, 0.4);
         assert!(profile.outputs.devices.is_empty());
         assert!(!profile.permissions.arbitrary_text);
-        assert!(profile.permissions.arbitrary_local_audio);
         let provider = profile.tts.utterpipe().unwrap();
         assert_eq!(provider.provider, "pocket-tts");
         assert_eq!(provider.provider_options["voice"].as_str(), Some("alba"));

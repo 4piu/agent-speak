@@ -4,7 +4,6 @@ profile_name = "text-notifications"
 # Controls which arbitrary content MCP clients may play.
 [permissions]
 arbitrary_text = true
-arbitrary_local_audio = false
 
 # Sets gain, queueing, and decoded-audio safety limits.
 [playback]

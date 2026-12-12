@@ -166,7 +166,7 @@ a terminal appears to wait forever. To get the first sound:
 ## Configuration
 
 Configuration covers MCP host registration and Agent Speak TOML profiles. A
-profile is required for audio cues, arbitrary local audio, history, fixed output
+profile is required for audio cues, history, fixed output
 routing, or a non-default TTS provider.
 
 ### Register with an MCP host
@@ -376,7 +376,6 @@ as `enabled` and `maximum_characters` stays directly under `[tts]`.
 # project/.agent-speak.toml
 [permissions]
 arbitrary_text = true
-arbitrary_local_audio = false
 ```
 
 Known relative `logging.history_path` and audio-cue `source` paths resolve from
@@ -404,7 +403,7 @@ Start from one of these complete examples:
 
 | Section | Purpose |
 | --- | --- |
-| `[permissions]` | Allow arbitrary text or arbitrary local audio |
+| `[permissions]` | Allow arbitrary text |
 | `[playback]` | Set gain, queueing, concurrency, and duration limits |
 | `[[outputs.devices]]` | Name this machine's audio outputs and tag them; every playback call names a `device` (name) or a `tag`; `get_audio_capabilities` lists only devices that can play now. With no outputs listed, the OS's current default output is switched on |
 | `[tts]` | Select the provider, audio policy, provider permissions, and text limit |
@@ -412,9 +411,9 @@ Start from one of these complete examples:
 | `[[audio_cues]]` | Define approved speech or audio-file actions |
 
 Relative audio-file cue sources and history paths are resolved from the profile's directory.
-Audio-file cues do not require `arbitrary_local_audio = true`; that permission
-controls the separate `play_audio_source` MCP tool. The examples demonstrate
-both speech and audio-file cues.
+Agents play only the audio files your cues name; they can't ask for any
+other file. (`arbitrary_local_audio` was removed; a profile setting it to
+`true` is refused.) The examples demonstrate both speech and audio-file cues.
 
 ### UtterPipe provider configuration
 
@@ -505,7 +504,6 @@ it cannot decode.
 | `list_audio_cues` | List configured audio cue IDs and descriptions |
 | `play_audio_cue` | Play a configured speech or audio-file cue |
 | `speak_text` | Speak arbitrary text when enabled |
-| `play_audio_source` | Play an arbitrary local audio file when enabled |
 
 Calls are fire-and-forget: acceptance means the item entered the playback
 queue, not that it finished or was audible. Each output device has its own
@@ -541,8 +539,7 @@ source paths, output identities, or provider diagnostics. Treat the descriptor
 as a same-user secret and let the launching integration choose and protect its
 path. Agent Speak removes it on orderly shutdown.
 
-Enabling `arbitrary_local_audio` lets the agent try any absolute local regular
-file readable by the Agent Speak process. Playback history is disabled by
+Playback history is disabled by
 default. Selecting a provider authorizes that native executable to run with
 your user privileges; process separation is not a sandbox, and a remote
 provider may receive every spoken text. Review [SECURITY.md](SECURITY.md).
