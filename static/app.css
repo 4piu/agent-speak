@@ -850,3 +850,6 @@ dialog.modal p { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
 [data-theme-cycle][data-current="dark"] [data-show="dark"] { display: inline-flex; }
 .pills .pill .icon { margin-right: 6px; vertical-align: -3px; }
 .command-set { display: flex; flex-direction: column; gap: 12px; }
+/* A label with an info icon: the icon centred on the text, not its baseline. */
+.label:has(> .info) { display: inline-flex; align-items: center; gap: 2px; }
+.label > .info { width: 22px; height: 22px; margin: -4px 0; }
