@@ -838,3 +838,9 @@ dialog.modal { border: 1px solid var(--border); border-radius: 12px; padding: 20
 dialog.modal::backdrop { background: rgb(0 0 0 / .45); }
 dialog.modal h3 { margin: 0 0 8px; font-size: 16px; }
 dialog.modal p { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
+/* The header theme button shows the current choice's icon. */
+[data-theme-cycle] [data-show] { display: none; }
+[data-theme-cycle][data-current="auto"] [data-show="auto"],
+[data-theme-cycle][data-current="light"] [data-show="light"],
+[data-theme-cycle][data-current="dark"] [data-show="dark"] { display: inline-flex; }
+.pills .pill .icon { margin-right: 6px; vertical-align: -3px; }

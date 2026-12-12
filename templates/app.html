@@ -23,7 +23,7 @@
 <div class="app-actions">
 <button class="sound-button" id="sound-button" type="button" aria-pressed="false" hidden><span data-sound-play>{{ crate::web::pages::icon("play", 14)|safe }}</span><span data-sound-stop hidden>{{ crate::web::pages::icon("stop", 14)|safe }}</span><span data-sound-label>Listen</span></button>
 <div id="stop" hx-get="/fragments/stop" hx-trigger="sse:activity" hx-target="this" hx-select="unset" hx-swap="innerHTML">{% include "fragments/stop.html" %}</div>
-<button class="icon-button" type="button" data-theme-cycle aria-label="Theme: Auto" title="Theme: Auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</button>
+<button class="icon-button" type="button" data-theme-cycle data-current="auto" aria-label="Theme: Auto" title="Theme: Auto"><span data-show="auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</span><span data-show="light">{{ crate::web::pages::icon("sun", 20)|safe }}</span><span data-show="dark">{{ crate::web::pages::icon("moon", 20)|safe }}</span></button>
 {% if can_sign_out %}<form method="post" action="/logout" hx-boost="false"><button class="icon-button" type="submit" aria-label="Sign out" title="Sign out">{{ crate::web::pages::icon("log-out", 20)|safe }}</button></form>{% endif %}
 </div>
 </div>

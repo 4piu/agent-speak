@@ -44,9 +44,9 @@
 {% call head("sun", "Appearance", "Auto, Light or Dark, for this browser") %}{% endcall %}
 <div class="fold-body">
 <div class="pills" role="group" aria-label="Theme">
-<button class="pill" type="button" data-theme-choice="auto" aria-pressed="true">Auto</button>
-<button class="pill" type="button" data-theme-choice="light" aria-pressed="false">Light</button>
-<button class="pill" type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+<button class="pill" type="button" data-theme-choice="auto" aria-pressed="true">{{ crate::web::pages::icon("sun-moon", 16)|safe }}Auto</button>
+<button class="pill" type="button" data-theme-choice="light" aria-pressed="false">{{ crate::web::pages::icon("sun", 16)|safe }}Light</button>
+<button class="pill" type="button" data-theme-choice="dark" aria-pressed="false">{{ crate::web::pages::icon("moon", 16)|safe }}Dark</button>
 </div>
 </div>
 </details>
