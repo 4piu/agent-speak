@@ -417,8 +417,8 @@ function paintSlider(track) {
   const inputs = track.querySelectorAll(".slider");
   const values = [...inputs].map((input) => Number(input.value));
   const [low, high] = inputs.length === 2 ? values : [0, values[0]];
-  track.style.setProperty("--low", `${low}%`);
-  track.style.setProperty("--high", `${high}%`);
+  track.style.setProperty("--low", String(low / 100));
+  track.style.setProperty("--high", String(high / 100));
   const output = track.closest(".slider-row")?.querySelector(".slider-value");
   if (output) output.textContent = inputs.length === 2 ? `${low}–${high}%` : `${high}%`;
 }
