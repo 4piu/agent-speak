@@ -42,6 +42,13 @@ jobs:
           rustup toolchain install 1.89.0 --profile minimal --target "$TARGET"
           rustup default 1.89.0
 
+      # Compiled dependencies, kept even when a run fails so a re-run of
+      # the same tag picks up where it stopped. Our own crate always
+      # rebuilds.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ env.TARGET }}
+          cache-on-failure: true
       - name: Install Linux audio dependency
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
 
@@ -113,6 +120,13 @@ jobs:
           rustup toolchain install 1.89.0 --profile minimal --target $env:TARGET
           rustup default 1.89.0
 
+      # Compiled dependencies, kept even when a run fails so a re-run of
+      # the same tag picks up where it stopped. Our own crate always
+      # rebuilds.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ env.TARGET }}
+          cache-on-failure: true
       - name: Verify tag matches package version
         shell: pwsh
         run: |
@@ -192,6 +206,13 @@ jobs:
           rustup toolchain install 1.89.0 --profile minimal --target "$TARGET"
           rustup default 1.89.0
 
+      # Compiled dependencies, kept even when a run fails so a re-run of
+      # the same tag picks up where it stopped. Our own crate always
+      # rebuilds.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ env.TARGET }}
+          cache-on-failure: true
       - name: Verify tag matches package version
         run: |
           package_id="$(cargo pkgid --locked -p agent-speak)"

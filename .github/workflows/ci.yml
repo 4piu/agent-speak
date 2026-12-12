@@ -3,6 +3,8 @@ name: CI
 # Pushes run the tests on Linux. Windows and macOS run them only when the
 # workflow is started by hand (`gh workflow run CI --ref <branch>`).
 # Formatting and lint run locally before each commit (scripts/pre-commit).
+# Compiled dependencies are cached between runs; our own crate always
+# rebuilds.
 
 on:
   push:
@@ -27,6 +29,7 @@ jobs:
       - name: Check installer syntax
         run: sh -n install.sh
       - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
       - name: Install Linux audio dependency
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Test
@@ -48,6 +51,7 @@ jobs:
           ) | Out-Null
           if ($errors.Count -ne 0) { throw ($errors -join [Environment]::NewLine) }
       - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --locked --all-targets
 
@@ -71,5 +75,8 @@ jobs:
       - name: Check installer syntax
         run: sh -n install.sh
       - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
       - name: Test
         run: cargo test --locked --all-targets
