@@ -978,3 +978,9 @@ wa-option.more { border-top: 1px solid var(--border); margin-top: 4px; padding-t
   .app-nav.at-end { -webkit-mask-image: none; mask-image: none; }
 }
 .setting-row > form { display: contents; }
+/* wa-switch looks like the app's .switch: off is a solid grey track with a
+   white knob, not the theme's pale outline, which read as disabled. */
+wa-switch { --width: 48px; --height: 28px; --thumb-size: 22px; }
+wa-switch::part(control) { background: var(--switch-off); border-color: var(--switch-off); }
+wa-switch::part(thumb) { background: #fff; box-shadow: none; }
+wa-switch:state(checked)::part(control) { background: var(--accent); border-color: var(--accent); }
