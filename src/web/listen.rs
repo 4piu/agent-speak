@@ -223,6 +223,8 @@ struct ListenPage<'a> {
     known_tags: Vec<String>,
     /// Show the code form rather than sign-in.
     with_code: bool,
+    /// The only user: sign-in asks just for the password.
+    account: Option<String>,
     error: Option<String>,
 }
 
@@ -235,6 +237,7 @@ impl ListenPage<'_> {
             name,
             known_tags: Vec::new(),
             with_code: !signed_in,
+            account: None,
             error,
         }
     }
@@ -322,6 +325,7 @@ async fn listen_page(
                 name: "",
                 known_tags: Vec::new(),
                 with_code: false,
+                account: None,
                 error: None,
             },
         );
@@ -341,7 +345,7 @@ async fn listen_page(
     let Some(session) = session else {
         // Sign in, or use a code (ListenSignIn board).
         let error = match query.error.as_str() {
-            "signin" => Some("Wrong username or password.".to_owned()),
+            "signin" => Some("Wrong password.".to_owned()),
             "wait" => Some(format!(
                 "Too many attempts. Try again in {} s.",
                 query.seconds.max(1)
@@ -350,6 +354,10 @@ async fn listen_page(
         };
         let mut view = ListenPage::form(false, "", error);
         view.with_code = query.with == "code";
+        view.account = state.auth.only_user().await;
+        if view.account.is_none() && view.error.as_deref() == Some("Wrong password.") {
+            view.error = Some("Wrong username or password.".into());
+        }
         return page(StatusCode::OK, view);
     };
     let user = session.user.id;

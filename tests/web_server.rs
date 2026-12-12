@@ -380,12 +380,15 @@ fn signing_in_and_out_of_the_web_ui() {
         403
     );
 
+    // One user: the form asks only for the password (design.md §10.2).
+    let login = exchange(port, "GET", "/login", &[], "").2;
+    assert!(!login.contains("Username"), "{login}");
     let (status, head) = request(
         port,
         "POST",
         "/login",
         &form,
-        "name=admin&password=a+long+enough+passphrase",
+        "password=a+long+enough+passphrase",
     );
     assert_eq!(status, 303, "{head}");
     assert!(
@@ -531,15 +534,21 @@ fn settings_account_lists_sign_ins_and_changes_the_password() {
     let (status, _, page) = post(
         "/settings/account/password",
         &here,
-        "current=wrong-password-1&password=another+long+passphrase",
+        "current=wrong-password-1&password=another+long+passphrase&confirm=another+long+passphrase",
     );
     assert_eq!(status, 422);
     assert!(page.contains("Wrong current password."), "{page}");
     let phone = sign_in(iphone, "a long enough passphrase");
+    let (status, _, _) = post(
+        "/settings/account/password",
+        &here,
+        "current=a+long+enough+passphrase&password=another+long+passphrase&confirm=another+long+passphras",
+    );
+    assert_eq!(status, 422, "a mistyped confirmation is refused");
     let (status, head, _) = post(
         "/settings/account/password",
         &here,
-        "current=a+long+enough+passphrase&password=another+long+passphrase",
+        "current=a+long+enough+passphrase&password=another+long+passphrase&confirm=another+long+passphrase",
     );
     assert_eq!(status, 303, "{head}");
     let renewed = cookie_from(&head).expect("this browser stays signed in");
@@ -999,7 +1008,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert!(
         get("/listen?error=signin", "")
             .2
-            .contains("Wrong username or password.")
+            .contains("Wrong password.")
     );
     let (status, head, _) = post(
         "/login",

@@ -135,10 +135,10 @@
 <input type="hidden" name="next" value="/listen">
 <div class="phone-card fields">
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<div class="field">
+{% if let Some(account) = account %}<input type="text" name="name" value="{{ account }}" autocomplete="username" hidden>{% else %}<div class="field">
 <label class="field-label" for="username">Username</label>
 <input class="phone-input" id="username" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-</div>
+</div>{% endif %}
 <div class="field">
 <label class="field-label" for="password">Password</label>
 <input class="phone-input" id="password" name="password" type="password" autocomplete="current-password" required>

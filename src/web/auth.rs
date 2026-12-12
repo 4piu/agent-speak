@@ -80,6 +80,17 @@ impl AuthState {
         .ok()?
     }
 
+    /// The only user's name, while there is one user: the sign-in forms
+    /// then ask only for the password.
+    pub(crate) async fn only_user(&self) -> Option<String> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.only_user())
+            .await
+            .ok()?
+            .ok()?
+            .map(|user| user.name)
+    }
+
     /// Whether signing in needs a password right now.
     pub(crate) async fn needs_password(&self) -> bool {
         let store = self.store.clone();
@@ -301,6 +312,8 @@ fn decoy_hash() -> &'static str {
 #[template(path = "login.html")]
 struct LoginPage<'a> {
     name: &'a str,
+    /// The only user: no username field, just the password.
+    account: Option<String>,
     error: Option<String>,
 }
 
@@ -326,6 +339,7 @@ pub async fn login_page(
         StatusCode::OK,
         LoginPage {
             name: "",
+            account: auth.only_user().await,
             error: None,
         },
     )
@@ -333,6 +347,8 @@ pub async fn login_page(
 
 #[derive(Deserialize)]
 pub struct LoginForm {
+    /// Not asked while there is one user.
+    #[serde(default)]
     name: String,
     password: String,
     /// `/listen` when signing in from the phone page; back there after.
@@ -344,9 +360,13 @@ pub async fn login(
     State(auth): State<AuthState>,
     axum::Extension(client): axum::Extension<Client>,
     headers: HeaderMap,
-    Form(form): Form<LoginForm>,
+    Form(mut form): Form<LoginForm>,
 ) -> Response {
     let browser = browser_of(&headers);
+    let account = auth.only_user().await;
+    if let Some(only) = &account {
+        form.name = only.clone();
+    }
     let keys = throttle_keys(&form.name, client.address);
     let from_listen = form.next == "/listen";
     if let Some(wait) = auth.throttle.wait(&keys) {
@@ -358,6 +378,7 @@ pub async fn login(
             StatusCode::TOO_MANY_REQUESTS,
             LoginPage {
                 name: &form.name,
+                account: account.clone(),
                 error: Some(format!("Too many attempts. Try again in {seconds} s.")),
             },
         );
@@ -421,7 +442,12 @@ pub async fn login(
                 StatusCode::UNAUTHORIZED,
                 LoginPage {
                     name: &form.name,
-                    error: Some("Wrong username or password.".into()),
+                    account: account.clone(),
+                    error: Some(if account.is_some() {
+                        "Wrong password.".into()
+                    } else {
+                        "Wrong username or password.".into()
+                    }),
                 },
             )
         }
