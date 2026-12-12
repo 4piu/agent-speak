@@ -60,7 +60,7 @@
 <span class="text">Engine</span>
 <details class="select"><summary aria-label="Engine">{{ workspace.engine }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
 <form class="popup" method="post" action="/workspaces/{{ workspace.slug }}/voice" role="listbox" aria-label="Engine">
-{% for choice in workspace.engine_choices %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="engine" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
+{% for choice in workspace.engine_choices %}{% if choice.disabled %}<span class="option disabled{% if choice.current %} current{% endif %}" role="option" aria-disabled="true" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</span>{% else %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="engine" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endif %}{% endfor %}
 </form>
 </details>
 </div>
@@ -69,6 +69,7 @@
 <details class="select"><summary aria-label="Voice">{{ workspace.voice }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
 <form class="popup" method="post" action="/workspaces/{{ workspace.slug }}/voice" role="listbox" aria-label="Voice">
 {% for choice in workspace.voice_choices %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="voice" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
+{% if workspace.more_voices %}<a class="option more" href="/settings?open=engines&amp;edit=pocket-tts#engines">More voices…</a>{% endif %}
 </form>
 </details>
 </div>{% endif %}

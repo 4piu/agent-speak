@@ -1590,15 +1590,20 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     );
     assert!(get("/agents").2.contains("Limited to Blog site"));
 
-    // Voice (design.md §9): a workspace starts on the profile file's
-    // engine; only an installed engine can be chosen.
+    // Voice (design.md §9): a workspace starts on OS default. Here
+    // nothing speaks for it, so it is shown greyed out and can't be
+    // chosen; only an installed engine can be.
     let page = get("/workspaces").2;
-    assert!(page.contains("Profile file"), "{page}");
-    assert!(page.contains(r#"value="profile" role="option" aria-selected="true""#));
+    assert!(
+        page.contains(r#"<span class="option disabled current" role="option" aria-disabled="true" aria-selected="true">OS default</span>"#),
+        "{page}"
+    );
     let (status, _, page) = post("/workspaces/blog-site/voice", "engine=espeak-ng");
     assert_eq!(status, 422);
     assert!(page.contains("espeak-ng isn't installed"), "{page}");
-    assert_eq!(post("/workspaces/blog-site/voice", "engine=profile").0, 303);
+    let (status, _, page) = post("/workspaces/blog-site/voice", "engine=profile");
+    assert_eq!(status, 422);
+    assert!(page.contains("OS default can"), "{page}");
 
     // A device that can't play right now (switched off itself, or its
     // group switched off) stays listed and assignable, dimmed (user,

@@ -78,6 +78,9 @@ pub trait TtsAdapter: 'static {
         }
     }
 
+    /// Stop the installed engine `engine` (with `voice`, if given).
+    fn stop_engine(&mut self, _engine: &str, _voice: Option<&str>) {}
+
     /// Speak with a workspace's engine voice, or the configured engine.
     fn speak_with_voice_to(
         &mut self,
@@ -226,6 +229,12 @@ where
                 }
             }
             None => {}
+        }
+    }
+
+    fn stop_engine(&mut self, engine: &str, voice: Option<&str>) {
+        if let Some(tts) = self.tts.as_mut() {
+            tts.stop_engine(engine, voice);
         }
     }
 

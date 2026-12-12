@@ -284,6 +284,10 @@ pub trait PlaybackBackend: 'static {
     /// Release per-item backend state after a terminal callback.
     fn finished(&mut self, _playback_id: Uuid) {}
 
+    /// Stop the installed engine `engine`'s processes (only those started
+    /// with `voice`, if given): it is being removed.
+    fn stop_engine(&mut self, _engine: &str, _voice: Option<&str>) {}
+
     fn shutdown(&mut self) -> Result<(), PlaybackError> {
         Ok(())
     }
@@ -313,6 +317,11 @@ enum ActorMessage {
     EmergencyStop {
         scope: Option<Namespace>,
         response: oneshot::Sender<Result<EmergencyStop, PlaybackError>>,
+    },
+    StopEngine {
+        engine: String,
+        voice: Option<String>,
+        response: oneshot::Sender<()>,
     },
     Shutdown {
         response: oneshot::Sender<Result<(), PlaybackError>>,
@@ -562,6 +571,25 @@ impl PlaybackHandle {
     }
 
     /// Stop an item on every device, or remove it from every queue.
+    /// Stop an installed engine's processes before it (or, with `voice`,
+    /// that voice) is removed. Speech it was making fails.
+    pub async fn stop_engine(
+        &self,
+        engine: &str,
+        voice: Option<&str>,
+    ) -> Result<(), PlaybackError> {
+        let (response, response_rx) = oneshot::channel();
+        self.inner
+            .tx
+            .try_send(ActorMessage::StopEngine {
+                engine: engine.to_owned(),
+                voice: voice.map(str::to_owned),
+                response,
+            })
+            .map_err(map_try_send_error)?;
+        response_rx.await.map_err(|_| PlaybackError::ActorClosed)
+    }
+
     pub async fn cancel(&self, playback_id: Uuid) -> Result<Option<Cancellation>, PlaybackError> {
         self.cancel_in(playback_id, None).await
     }
@@ -769,6 +797,10 @@ impl<B: PlaybackBackend> Actor<B> {
                     }
                     Ok(ActorMessage::EmergencyStop { scope, response }) => {
                         let _ = response.send(self.emergency_stop(scope));
+                    }
+                    Ok(ActorMessage::StopEngine { engine, voice, response }) => {
+                        self.backend.stop_engine(&engine, voice.as_deref());
+                        let _ = response.send(());
                     }
                     Ok(ActorMessage::Shutdown { response }) => {
                         let result = self.do_shutdown();

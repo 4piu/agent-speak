@@ -101,6 +101,10 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
             post(change_endpoint),
         )
         .route("/settings/engines/pocket-tts/setup", post(pocket_setup))
+        .route(
+            "/settings/engines/pocket-tts/voices/{voice}/remove",
+            post(pocket_remove_voice),
+        )
         .route("/settings/engines/{slug}/{action}", post(change_engine))
         .route("/fragments/engines", get(engines_fragment))
         .route("/events", get(events))
@@ -2021,6 +2025,7 @@ async fn agents_page(
                     .iter()
                     .enumerate()
                     .map(|(index, workspace)| Choice {
+                        disabled: false,
                         value: workspace.slug.clone(),
                         label: workspace.name.clone(),
                         current: index == first,
@@ -2068,6 +2073,8 @@ pub struct WorkspaceCard {
     pub voice_choices: Vec<Choice>,
     /// Why it can't speak as chosen, if it can't.
     pub voice_note: Option<String>,
+    /// Its engine installs more voices in Settings (Pocket TTS).
+    pub more_voices: bool,
     pub open: bool,
 }
 
@@ -2112,26 +2119,31 @@ impl InstalledVoices {
     fn card(
         &self,
         chosen: Option<&crate::store::WorkspaceVoice>,
+        os: &crate::mcp::OsDefault,
     ) -> (String, Vec<Choice>, String, Vec<Choice>, Option<String>) {
         let current = chosen.map_or(PROFILE_ENGINE, |voice| voice.engine.as_str());
+        // What OS default speaks with; greyed out when it can't (§9).
+        let os_label = if os.available {
+            format!("OS default · {}", os.name)
+        } else {
+            "OS default".to_owned()
+        };
         let mut engines = vec![Choice {
+            disabled: !os.available,
             value: PROFILE_ENGINE.into(),
-            label: "Profile file".into(),
+            label: os_label.clone(),
             current: current == PROFILE_ENGINE,
         }];
         engines.extend(self.0.iter().map(|(slug, name, _)| Choice {
+            disabled: false,
             value: (*slug).into(),
             label: (*name).into(),
             current: current == *slug,
         }));
         let Some(chosen) = chosen else {
-            return (
-                "Profile file".into(),
-                engines,
-                String::new(),
-                Vec::new(),
-                None,
-            );
+            let note =
+                (!os.available).then(|| "OS default can't speak. Choose an engine.".to_owned());
+            return (os_label, engines, String::new(), Vec::new(), note);
         };
         let Some((_, name, voices)) = self.0.iter().find(|(slug, ..)| *slug == chosen.engine)
         else {
@@ -2160,6 +2172,7 @@ impl InstalledVoices {
         let choices = voices
             .iter()
             .map(|voice| Choice {
+                disabled: false,
                 value: voice.id.clone(),
                 label: voice.name.clone(),
                 current: voice.id == chosen.voice,
@@ -2257,6 +2270,7 @@ async fn workspaces_page(
     let (computer_on, browsers_on) = (groups.this_computer(), groups.browsers());
     let base = url.trim_end_matches('/');
     let installed_voices = InstalledVoices::load().await;
+    let os_default = state.setup.server.os_default();
     let cards = found
         .into_iter()
         .map(|(workspace, devices, agents)| {
@@ -2295,7 +2309,7 @@ async fn workspaces_page(
             let devices_on = device_chips.iter().filter(|chip| chip.on).count();
             let agents_on = agent_chips.iter().filter(|chip| chip.on).count();
             let (engine, engine_choices, voice, voice_choices, voice_note) =
-                installed_voices.card(workspace.voice.as_ref());
+                installed_voices.card(workspace.voice.as_ref(), &os_default);
             WorkspaceCard {
                 url: if workspace.is_default {
                     base.to_owned()
@@ -2323,6 +2337,7 @@ async fn workspaces_page(
                 retention_choices: RETENTION_CHOICES
                     .iter()
                     .map(|&seconds| Choice {
+                        disabled: false,
                         value: seconds.to_string(),
                         label: retention_label(seconds),
                         current: seconds == workspace.history.retention_seconds,
@@ -2331,6 +2346,10 @@ async fn workspaces_page(
                 engine,
                 engine_choices,
                 voice,
+                more_voices: workspace
+                    .voice
+                    .as_ref()
+                    .is_some_and(|voice| voice.engine == "pocket-tts"),
                 voice_choices,
                 voice_note,
             }
@@ -2523,6 +2542,7 @@ async fn change_workspace(
     }
     let target = slug.clone();
     let activity = state.setup.server.activity().clone();
+    let os_default_available = state.setup.server.os_default().available;
     let result = blocking(&state.store, move |store| {
         let workspace = store.user(user).workspace(&target)?;
         match action.as_str() {
@@ -2542,6 +2562,9 @@ async fn change_workspace(
             }
             "voice" => {
                 let chosen = match (form.engine.as_deref(), form.voice) {
+                    (Some(PROFILE_ENGINE), _) if !os_default_available => {
+                        return Err(StoreError::Refused("OS default can't speak".into()));
+                    }
                     (Some(PROFILE_ENGINE), _) => None,
                     (Some(engine), voice) => {
                         Some(chosen_voice(engine, voice).map_err(StoreError::Refused)?)
@@ -2710,6 +2733,8 @@ pub struct Choice {
     pub value: String,
     pub label: String,
     pub current: bool,
+    /// Shown greyed out, not choosable (OS default when unavailable).
+    pub disabled: bool,
 }
 
 pub struct AuditRow {
@@ -2832,6 +2857,7 @@ fn audit_text(entry: &AuditEntry) -> String {
         "engine.remove" => format!("Removed {detail}"),
         "engine.endpoint" => format!("Set the OpenAI-compatible endpoint to {detail}"),
         "engine.setup" => format!("Started downloading {detail}"),
+        "engine.voice.remove" => format!("Removed the Pocket TTS voice {detail}"),
         "engine.setup.failed" => format!("Couldn't download {detail}"),
         other if detail.is_empty() => other.to_owned(),
         other => format!("{other} {detail}"),
@@ -2860,8 +2886,11 @@ pub struct EngineRow {
     pub installed: bool,
     pub can_install: bool,
     pub can_update: bool,
-    /// The profile or a workspace speaks with it: not removable here.
-    pub in_use: bool,
+    /// The workspaces speaking with it (chosen, or through OS default):
+    /// it can't be removed until they switch.
+    pub users: Vec<String>,
+    /// The Remove pop-up is open.
+    pub confirm_remove: bool,
     /// Has server-wide settings (the OpenAI-compatible endpoint): Edit.
     pub editable: bool,
     /// The Edit form is open, with what's saved and any complaint.
@@ -2880,6 +2909,8 @@ pub enum EngineEdit {
     Endpoint(EndpointForm),
     /// Pocket TTS's Set up, with any complaint.
     Pocket(Option<String>),
+    /// The Remove pop-up for this engine.
+    Remove(&'static str),
 }
 
 /// Settings › Engines › Pocket TTS › Set up: the model (gated on Hugging
@@ -2900,6 +2931,8 @@ pub struct PocketVoiceRow {
     pub license: String,
     pub license_url: String,
     pub size: String,
+    /// Workspaces speaking with it: it can't be removed until they switch.
+    pub users: Vec<String>,
 }
 
 /// A license as people know it.
@@ -2942,10 +2975,11 @@ fn megabytes(bytes: u64) -> String {
 impl AppState {
     /// Settings › Engines; `editing`: the open Edit form, if any.
     async fn engines_fold(&self, edit: Option<EngineEdit>) -> EnginesFold {
-        let (mut editing, pocket_edit) = match edit {
-            Some(EngineEdit::Endpoint(form)) => (Some(form), None),
-            Some(EngineEdit::Pocket(error)) => (None, Some(error)),
-            None => (None, None),
+        let (mut editing, pocket_edit, removing) = match edit {
+            Some(EngineEdit::Endpoint(form)) => (Some(form), None, None),
+            Some(EngineEdit::Pocket(error)) => (None, Some(error), None),
+            Some(EngineEdit::Remove(slug)) => (None, None, Some(slug)),
+            None => (None, None, None),
         };
         let installed = crate::engines::installed();
         let pocket_busy = self
@@ -2962,10 +2996,38 @@ impl AppState {
                 .and_then(Result::ok),
             _ => None,
         };
-        let mut used: Vec<String> = blocking(&self.store, |store| store.engines_in_use())
-            .await
+        // Who speaks with each engine, and with each Pocket TTS voice.
+        let os = self.setup.server.os_default();
+        let os_engine = os.engine.clone().filter(|_| os.available);
+        let voice_ids: Vec<String> = pocket
+            .as_ref()
+            .map(|status| {
+                status
+                    .voices
+                    .iter()
+                    .filter(|v| v.installed)
+                    .map(|v| v.id.clone())
+                    .collect()
+            })
             .unwrap_or_default();
-        used.extend(self.setup.server.engine_in_use().map(str::to_owned));
+        let (users, voice_users) = blocking(&self.store, move |store| {
+            let mut users = HashMap::new();
+            for release in crate::engines::MANIFEST {
+                let os_default = os_engine.as_deref() == Some(release.slug);
+                users.insert(
+                    release.slug,
+                    store.workspaces_using(release.slug, None, os_default)?,
+                );
+            }
+            let mut voice_users = HashMap::new();
+            for id in voice_ids {
+                let names = store.workspaces_using("pocket-tts", Some(&id), false)?;
+                voice_users.insert(id, names);
+            }
+            Ok((users, voice_users))
+        })
+        .await
+        .unwrap_or_default();
         let endpoint = crate::engines::settings().openai;
         let jobs = self
             .engine_jobs
@@ -3012,7 +3074,8 @@ impl AppState {
                         && version
                             .as_deref()
                             .is_some_and(|version| version != release.version),
-                    in_use: version.is_some() && used.iter().any(|slug| slug == release.slug),
+                    users: users.get(release.slug).cloned().unwrap_or_default(),
+                    confirm_remove: version.is_some() && removing == Some(release.slug),
                     editable: version.is_some()
                         && running.is_none()
                         && (release.slug == "openai-http"
@@ -3046,6 +3109,10 @@ impl AppState {
                                         license: license_label(&voice.license_id),
                                         license_url: voice.license_url.clone(),
                                         size: megabytes(voice.bytes),
+                                        users: voice_users
+                                            .get(&voice.id)
+                                            .cloned()
+                                            .unwrap_or_default(),
                                     })
                                     .collect(),
                                 error: error.clone(),
@@ -3199,23 +3266,24 @@ async fn change_engine(
             back_here()
         }
         "remove" => {
-            let used = blocking(&state.store, |store| store.engines_in_use())
-                .await
-                .unwrap_or_default();
-            if used.iter().any(|slug| slug == release.slug) {
+            // Workspaces speaking with it (chosen, or through OS default)
+            // must switch first; otherwise it is stopped, then removed (§9).
+            let os = state.setup.server.os_default();
+            let os_default = os.available && os.engine.as_deref() == Some(release.slug);
+            let users = blocking(&state.store, move |store| {
+                store.workspaces_using(release.slug, None, os_default)
+            })
+            .await
+            .unwrap_or_default();
+            if !users.is_empty() {
                 return (
                     StatusCode::CONFLICT,
-                    "a workspace speaks with this engine\n",
+                    format!("used by {}\n", users.join(", ")),
                 )
                     .into_response();
             }
-            if state.setup.server.engine_in_use() == Some(release.slug) {
-                return (
-                    StatusCode::CONFLICT,
-                    "the profile speaks with this engine\n",
-                )
-                    .into_response();
-            }
+            state.setup.server.stop_engine(release.slug, None).await;
+            crate::engines::forget_pocket_status();
             state
                 .engine_jobs
                 .lock()
@@ -3255,6 +3323,9 @@ struct SettingsQuery {
     /// `openai-http`: open its Edit form.
     #[serde(default)]
     edit: String,
+    /// An engine whose Remove pop-up is open.
+    #[serde(default)]
+    remove: String,
 }
 
 /// The licenses Pocket TTS's model comes under (its SPEC), shown on the
@@ -3396,6 +3467,67 @@ async fn pocket_setup(
     back("/settings?open=engines#engines")
 }
 
+/// Pocket TTS › an installed voice's Remove: refused while a workspace
+/// speaks with it; its process stops first.
+async fn pocket_remove_voice(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Path(voice): Path<String>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/settings");
+    let Ok(Ok(status)) = tokio::task::spawn_blocking(crate::engines::pocket_status).await else {
+        return (StatusCode::NOT_FOUND, "Pocket TTS isn't set up\n").into_response();
+    };
+    let Some(found) = status.voices.iter().find(|v| v.id == voice && v.installed) else {
+        return (StatusCode::NOT_FOUND, "no such voice\n").into_response();
+    };
+    let name = found.name.clone();
+    let id = voice.clone();
+    let users = blocking(&state.store, move |store| {
+        store.workspaces_using("pocket-tts", Some(&id), false)
+    })
+    .await
+    .unwrap_or_default();
+    if !users.is_empty() {
+        return settings_page(
+            &state,
+            "engines".into(),
+            Some(EngineEdit::Pocket(Some(format!(
+                "{name} is used by {}.",
+                users.join(", ")
+            )))),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+    state
+        .setup
+        .server
+        .stop_engine("pocket-tts", Some(&voice))
+        .await;
+    let removed = tokio::task::spawn_blocking(move || crate::engines::pocket_remove_voice(&voice))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+    if let Err(error) = removed {
+        tracing::warn!(%error, "couldn't remove a Pocket TTS voice");
+        return settings_page(
+            &state,
+            "engines".into(),
+            Some(EngineEdit::Pocket(Some(format!("Couldn't remove {name}.")))),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await;
+    }
+    let _ = state.store.record(
+        Some(session.user.id),
+        &session.user.name,
+        "engine.voice.remove",
+        &name,
+    );
+    back("/settings?open=engines&edit=pocket-tts#engines")
+}
+
 /// The OpenAI-compatible engine's Edit form as saved.
 fn endpoint_form(error: Option<String>, typed: Option<(&str, &str)>) -> EndpointForm {
     let saved = crate::engines::settings().openai;
@@ -3488,7 +3620,7 @@ async fn settings(
     let editing = match query.edit.as_str() {
         "openai-http" => Some(EngineEdit::Endpoint(endpoint_form(None, None))),
         "pocket-tts" => Some(EngineEdit::Pocket(None)),
-        _ => None,
+        _ => crate::engines::release(&query.remove).map(|release| EngineEdit::Remove(release.slug)),
     };
     settings_page(&state, query.open, editing, StatusCode::OK).await
 }

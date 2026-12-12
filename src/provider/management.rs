@@ -232,6 +232,30 @@ pub fn prepare_provider(
     })
 }
 
+/// Remove `artifacts` from the engine `tts` describes (a Pocket TTS voice
+/// from Settings); the admin confirmed in the page.
+pub fn remove_engine_artifacts(
+    tts: &crate::config::TtsConfig,
+    artifacts: &[String],
+) -> Result<Value, ProviderError> {
+    with_engine_management(tts, |client| {
+        let plan = client.call(
+            "remove.plan",
+            json!({"artifacts": artifacts, "purge": false}),
+            Duration::from_secs(30),
+        )?;
+        validate_plan(&plan, false)?;
+        let plan_id = plan["plan_id"].as_str().unwrap_or_default().to_owned();
+        let result = client.call_with_events(
+            "remove.apply",
+            json!({"plan_id":plan_id, "operation_id":format!("remove-{}", std::process::id())}),
+            Duration::from_secs(5 * 60),
+        )?;
+        validate_status_list(&result, "removed")?;
+        Ok(result)
+    })
+}
+
 pub fn remove_provider(
     config: &ValidatedConfig,
     artifacts: &[String],

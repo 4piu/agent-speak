@@ -156,6 +156,17 @@ impl TtsAdapter for ConfiguredTts {
     }
 }
 
+/// The engine workspaces on "OS default" speak with.
+#[derive(Clone, Debug)]
+pub struct OsDefault {
+    /// It's running and speech is on in the profile.
+    pub available: bool,
+    /// Its slug, when it is an UtterPipe engine.
+    pub engine: Option<String>,
+    /// "eSpeak NG", "System voice".
+    pub name: String,
+}
+
 /// How long an installed engine may sit unused before it stops; the next
 /// speech starts it again (design.md §9).
 const ENGINE_IDLE: Duration = Duration::from_secs(10 * 60);
@@ -165,6 +176,9 @@ const ENGINE_IDLE: Duration = Duration::from_secs(10 * 60);
 /// started when first needed (design.md §9).
 struct Speech {
     profile: Option<ConfiguredTts>,
+    /// The installed-engine slug the profile speaks with, if any.
+    profile_engine: Option<String>,
+    os_default_running: Arc<std::sync::atomic::AtomicBool>,
     /// Installed engines can run: web mode with a data directory.
     engines_allowed: bool,
     engines: HashMap<String, RunningEngine>,
@@ -177,6 +191,7 @@ struct Speech {
 
 struct RunningEngine {
     tts: UtterPipeTts,
+    voice: EngineVoice,
     last_used: Instant,
 }
 
@@ -215,6 +230,7 @@ impl Speech {
                 key.clone(),
                 RunningEngine {
                     tts,
+                    voice: voice.clone(),
                     last_used: Instant::now(),
                 },
             );
@@ -340,6 +356,23 @@ impl TtsAdapter for Speech {
         self.routed(playback_id)?.stop(playback_id)
     }
 
+    fn stop_engine(&mut self, engine: &str, voice: Option<&str>) {
+        self.engines.retain(|_, running| {
+            let started_with = running.voice.provider_options.get("voice");
+            !(running.voice.engine == engine
+                && voice.is_none_or(|voice| started_with.and_then(|v| v.as_str()) == Some(voice)))
+        });
+        // Removing the profile's engine leaves OS default unavailable.
+        if voice.is_none()
+            && self.profile_engine.as_deref() == Some(engine)
+            && self.profile.is_some()
+        {
+            self.profile = None;
+            self.os_default_running
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     fn finished(&mut self, playback_id: Uuid) {
         if let Ok(tts) = self.routed(playback_id) {
             tts.finished(playback_id);
@@ -419,6 +452,9 @@ pub struct AgentSpeakServer {
     utterance_options_schema: Arc<Option<serde_json::Value>>,
     directory: DeviceDirectory,
     streams: DeviceStreams,
+    /// The profile's engine (OS default) is running; false once it was
+    /// stopped for removal (design.md §9).
+    os_default_running: Arc<std::sync::atomic::AtomicBool>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -443,6 +479,12 @@ impl AgentSpeakServer {
         let engines_allowed =
             profile.permissions.arbitrary_text && crate::engines::installed().is_some();
         let maximum_characters = profile.tts.maximum_characters;
+        let os_default_running = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let os_default_flag = os_default_running.clone();
+        let profile_engine = profile
+            .tts
+            .utterpipe()
+            .map(|provider| provider.provider.clone());
         let tts_config = profile.tts.clone();
         let maximum_audio_seconds = profile.playback.maximum_audio_seconds;
         let maximum_queue_items = profile.playback.maximum_queue_items;
@@ -464,42 +506,57 @@ impl AgentSpeakServer {
                             .shared_client()
                     });
                     let (profile_tts, utterance_options_schema) = if tts_enabled {
-                        Some(match &tts_config.provider {
-                            TtsProvider::System(system) => (
-                                ConfiguredTts::System(SystemTts::new_with_audio(
-                                    (!system.voice_id.is_empty())
-                                        .then_some(system.voice_id.as_str()),
-                                    output
-                                        .as_ref()
-                                        .expect("enabled output service")
-                                        .shared_client(),
-                                )?),
-                                None,
-                            ),
-                            TtsProvider::Utterpipe(provider) => {
-                                let allowed = provider.agent_utterance_options.clone();
-                                let tts = UtterPipeTts::new_with_audio(
-                                    tts_config.clone(),
-                                    maximum_audio_seconds,
-                                    output
-                                        .as_ref()
-                                        .expect("enabled output service")
-                                        .shared_client(),
-                                )?;
-                                let schema = projected_utterance_options_schema(
-                                    tts.initialization(),
-                                    &allowed,
-                                )
-                                .map_err(|error| PlaybackError::Backend(error.to_string()))?;
-                                (ConfiguredTts::Utterpipe(tts), Some(schema))
+                        let started = (|| -> Result<_, PlaybackError> {
+                            Ok(match &tts_config.provider {
+                                TtsProvider::System(system) => (
+                                    ConfiguredTts::System(SystemTts::new_with_audio(
+                                        (!system.voice_id.is_empty())
+                                            .then_some(system.voice_id.as_str()),
+                                        output
+                                            .as_ref()
+                                            .expect("enabled output service")
+                                            .shared_client(),
+                                    )?),
+                                    None,
+                                ),
+                                TtsProvider::Utterpipe(provider) => {
+                                    let allowed = provider.agent_utterance_options.clone();
+                                    let tts = UtterPipeTts::new_with_audio(
+                                        tts_config.clone(),
+                                        maximum_audio_seconds,
+                                        output
+                                            .as_ref()
+                                            .expect("enabled output service")
+                                            .shared_client(),
+                                    )?;
+                                    let schema = projected_utterance_options_schema(
+                                        tts.initialization(),
+                                        &allowed,
+                                    )
+                                    .map_err(|error| PlaybackError::Backend(error.to_string()))?;
+                                    (ConfiguredTts::Utterpipe(tts), Some(schema))
+                                }
+                            })
+                        })();
+                        match started {
+                            Ok((tts, schema)) => (Some(tts), schema),
+                            // In web mode an engine removed in Settings leaves
+                            // OS default unavailable, not the server down (§9).
+                            Err(error) if engines_allowed => {
+                                tracing::warn!(%error, "OS default speech can't start");
+                                (None, None)
                             }
-                        })
-                        .map_or((None, None), |(tts, schema)| (Some(tts), schema))
+                            Err(error) => return Err(error),
+                        }
                     } else {
                         (None, None)
                     };
+                    os_default_flag
+                        .store(profile_tts.is_some(), std::sync::atomic::Ordering::SeqCst);
                     let tts = (profile_tts.is_some() || engines_allowed).then(|| Speech {
                         profile: profile_tts,
+                        profile_engine,
+                        os_default_running: os_default_flag,
                         engines_allowed,
                         engines: HashMap::new(),
                         routes: HashMap::new(),
@@ -528,6 +585,7 @@ impl AgentSpeakServer {
 
         let mut server = Self::from_parts(config, playback, utterance_options_schema, streams);
         server.history = history;
+        server.os_default_running = os_default_running;
         Ok(server)
     }
 
@@ -584,6 +642,7 @@ impl AgentSpeakServer {
             capabilities: Arc::new(config.capabilities().clone()),
             playback,
             history: None,
+            os_default_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             activity,
             utterance_options_schema: Arc::new(utterance_options_schema),
             directory: Self::directory(&config, &streams),
@@ -642,6 +701,37 @@ impl AgentSpeakServer {
             });
         }
         names
+    }
+
+    /// Workspaces' "OS default" choice: what the profile (or the built-in
+    /// default) speaks with, and whether it can now (design.md §9).
+    pub fn os_default(&self) -> OsDefault {
+        let running = self
+            .os_default_running
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let (engine, name) = match &self.profile.tts.provider {
+            TtsProvider::System(_) => (None, "System voice".to_owned()),
+            TtsProvider::Utterpipe(provider) => (
+                Some(provider.provider.clone()),
+                crate::engines::release(&provider.provider).map_or_else(
+                    || provider.provider.clone(),
+                    |release| release.name.to_owned(),
+                ),
+            ),
+        };
+        OsDefault {
+            available: running && self.profile.tts.enabled,
+            engine,
+            name,
+        }
+    }
+
+    /// Stop an installed engine's processes (only `voice`'s, if given)
+    /// before it is removed.
+    pub async fn stop_engine(&self, engine: &str, voice: Option<&str>) {
+        if let Err(error) = self.playback.stop_engine(engine, voice).await {
+            tracing::warn!(%error, engine, "couldn't stop the engine");
+        }
     }
 
     /// The UtterPipe engine the profile uses, if any.

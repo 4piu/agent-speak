@@ -614,6 +614,16 @@ pub fn pocket_setup(
     result
 }
 
+/// Remove an installed Pocket TTS voice (its processes already stopped).
+pub fn pocket_remove_voice(voice: &str) -> Result<(), String> {
+    let result =
+        crate::provider::remove_engine_artifacts(&pocket_tts(None), &[format!("voice:{voice}")])
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+    forget_pocket_status();
+    result
+}
+
 /// The voice a workspace gets on choosing `slug`.
 pub fn default_voice(slug: &str, voices: &[EngineVoiceChoice]) -> Option<String> {
     let preferred = match slug {

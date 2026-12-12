@@ -876,6 +876,28 @@ impl Store {
         })
     }
 
+    /// The workspaces (display names) speaking with `engine`: chosen, or
+    /// through OS default when that is `engine` (`os_default`). With
+    /// `voice`, only those on that voice.
+    pub fn workspaces_using(
+        &self,
+        engine: &str,
+        voice: Option<&str>,
+        os_default: bool,
+    ) -> Result<Vec<String>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT COALESCE(label, name) FROM workspaces
+             WHERE (voice_engine = ?1 AND (?2 IS NULL OR voice_id = ?2))
+                OR (?3 AND ?2 IS NULL AND voice_engine IS NULL)
+             ORDER BY COALESCE(label, name) COLLATE NOCASE",
+        )?;
+        let names = statement
+            .query_map(params![engine, voice, os_default], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names)
+    }
+
     /// The installed engines some workspace speaks with.
     pub fn engines_in_use(&self) -> Result<Vec<String>> {
         let connection = self.lock();
@@ -2883,6 +2905,53 @@ mod tests {
             .set_voice(None, "owner")
             .unwrap();
         assert_eq!(store.workspace_voice(id).unwrap(), None);
+    }
+
+    /// An engine (or a Pocket TTS voice) can't be removed while a
+    /// workspace speaks with it, chosen or through OS default (§9).
+    #[test]
+    fn an_engine_is_used_by_workspaces_on_it_and_on_os_default_when_that_is_it() {
+        let store = Store::open_in_memory().unwrap();
+        let owner = store.ensure_owner().unwrap();
+        let user = store.user(owner.id);
+        user.create_workspace("Blog", "blog", "cli").unwrap();
+        user.workspace("blog")
+            .unwrap()
+            .set_voice(
+                Some(&WorkspaceVoice {
+                    engine: "pocket-tts".into(),
+                    voice: "alba".into(),
+                }),
+                "owner",
+            )
+            .unwrap();
+        // The default workspace stays on OS default.
+        assert_eq!(
+            store.workspaces_using("pocket-tts", None, false).unwrap(),
+            ["Blog"]
+        );
+        assert_eq!(
+            store
+                .workspaces_using("pocket-tts", Some("alba"), false)
+                .unwrap(),
+            ["Blog"]
+        );
+        assert!(
+            store
+                .workspaces_using("pocket-tts", Some("bill"), false)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .workspaces_using("espeak-ng", None, false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store.workspaces_using("espeak-ng", None, true).unwrap(),
+            ["Default"]
+        );
     }
 
     #[test]

@@ -807,10 +807,34 @@ button.check:focus-visible .box { box-shadow: 0 0 0 3px var(--accent-ring); }
 .engines .alert form { margin-left: auto; }
 .endpoint-form { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 8px; }
 .endpoint-form .form-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.voice-picks { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; }
+.voice-picks { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; }
 .voice-picks legend { margin-bottom: 6px; }
 .check-line { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 14px; flex-wrap: wrap; }
 .check-line input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .check-line .note { font-size: 13px; }
 .model-line { margin: 0; font-size: 14px; }
 .voice-picks legend { padding: 0; }
+.option.disabled { color: var(--muted); cursor: default; }
+.option.disabled:hover { background: none; }
+.option.more { color: var(--accent); text-decoration: none; border-top: 1px solid var(--border); border-radius: 0 0 6px 6px; }
+/* Settings › Engines: a row, its tools, and its config nested under it. */
+.engine { display: flex; flex-direction: column; gap: 10px; }
+.engine.open { padding-bottom: 4px; }
+.icon-btn.tool { width: 40px; height: 40px; border: 1px solid var(--border); color: var(--muted); }
+.icon-btn.tool:hover, .icon-btn.tool.on { color: var(--text); border-color: var(--accent); }
+.icon-btn.tool.on { background: var(--accent-soft); }
+.icon-btn.tool.attention { color: var(--accent-strong); border-color: var(--accent); }
+.icon-btn.tool.danger:hover { color: var(--danger); border-color: var(--danger-border); }
+.engine-row .actions { display: flex; gap: 8px; align-items: center; }
+.engine-config { margin-left: 12px; padding: 14px 16px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--bg); display: flex; flex-direction: column; gap: 18px; }
+.engine-config .endpoint-form, .config-section { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.config-head { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.voice-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.voice-list li { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 14px; }
+.voice-list li > span:first-child { flex: 1 1 auto; }
+.voice-list form { display: contents; }
+.icon-btn.small.locked { opacity: .35; cursor: not-allowed; }
+dialog.modal { border: 1px solid var(--border); border-radius: 12px; padding: 20px; max-width: min(420px, calc(100vw - 32px)); background: var(--surface); color: var(--text); }
+dialog.modal::backdrop { background: rgb(0 0 0 / .45); }
+dialog.modal h3 { margin: 0 0 8px; font-size: 16px; }
+dialog.modal p { margin: 0 0 16px; color: var(--muted); font-size: 14px; }

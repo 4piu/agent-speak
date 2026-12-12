@@ -283,3 +283,18 @@ document.addEventListener("toggle", (event) => {
   const current = select.querySelector(".popup .option.current");
   if (popup && current) popup.scrollTop = current.offsetTop - popup.clientHeight / 2 + current.offsetHeight / 2;
 }, true);
+
+// A pop-up the server opened (Settings › Engines › Remove); Esc or a
+// backdrop click goes back to the page it came from.
+function openDialogs(root) {
+  root.querySelectorAll("dialog[data-open]").forEach((dialog) => {
+    if (dialog.open) return;
+    dialog.showModal();
+    const close = dialog.querySelector('a.btn[href^="/settings"]');
+    const leave = () => { if (close) location.href = close.href; };
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); leave(); });
+    dialog.addEventListener("click", (event) => { if (event.target === dialog) leave(); });
+  });
+}
+document.addEventListener("DOMContentLoaded", () => openDialogs(document));
+document.addEventListener("htmx:afterSettle", (event) => openDialogs(event.target));
