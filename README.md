@@ -328,6 +328,22 @@ arguments:
 | `device list [--format table|toml|json]` | List outputs or print copyable/versioned data | `agent-speak device list --format json` |
 | `voices [--format table|json]` | List native Windows/macOS voices for people or integrations | `agent-speak voices --format json` |
 
+With the web UI (`serve --web`), settings live in its database. These
+commands change them from a terminal, with the same checks as the web UI; a
+running server applies the change within a few seconds:
+
+| Command | Purpose | Example |
+| --- | --- | --- |
+| `config list` | Show the saved server settings (secrets show as `"<saved>"`) | `agent-speak config list` |
+| `config get KEY` / `config set KEY VALUE` / `config unset KEY` | Read, change or reset one server setting | `agent-speak config set server.longest_sound_seconds 30` |
+| `edit workspace\|soundboard\|device ID`, `edit server` | Open a workspace, soundboard, device or the server settings in `$VISUAL` / `$EDITOR`; applied on save and close | `agent-speak edit soundboard build-alerts` |
+
+`edit` works like `crontab -e`: an empty file cancels; an invalid edit
+reopens with the errors as comments; if the same thing changed meanwhile, the
+editor reopens on the current version. In a soundboard, a new sound can name a
+local file (`file = "chime.wav"`); it is checked and copied in. Every
+command takes `--data-dir` when the server uses another data directory.
+
 `config create` asks for a destination in an interactive terminal and defaults
 to the automatically discovered `./.agent-speak.toml`. It never overwrites an
 existing file. Profile

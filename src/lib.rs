@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod activity;
 pub mod cli;
+pub mod cli_edit;
 pub mod config;
 pub mod control;
 pub mod devices;

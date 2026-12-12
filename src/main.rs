@@ -30,7 +30,36 @@ async fn application_main() -> Result<(), Box<dyn Error + Send + Sync>> {
         Command::Config(args) => match args.command {
             ConfigCommand::Create(args) => create_profile(args),
             ConfigCommand::Validate(args) => validate(args),
+            ConfigCommand::List(data) => {
+                print!("{}", agent_speak::cli_edit::config_list(&data.open()?)?);
+                Ok(())
+            }
+            ConfigCommand::Get(args) => {
+                let store = args.data.open()?;
+                print!("{}", agent_speak::cli_edit::config_get(&store, &args.key)?);
+                Ok(())
+            }
+            ConfigCommand::Set(args) => {
+                let store = args.data.open()?;
+                print!(
+                    "{}",
+                    agent_speak::cli_edit::config_set(&store, &args.key, &args.value)?
+                );
+                Ok(())
+            }
+            ConfigCommand::Unset(args) => {
+                let store = args.data.open()?;
+                print!(
+                    "{}",
+                    agent_speak::cli_edit::config_unset(&store, &args.key)?
+                );
+                Ok(())
+            }
         },
+        Command::Edit(args) => {
+            print!("{}", args.run()?);
+            Ok(())
+        }
         Command::Device(args) => match args.command {
             DeviceCommand::List(args) => {
                 print!("{}", args.render()?);

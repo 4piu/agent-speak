@@ -2064,3 +2064,102 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
     let server = start(&data, &config);
     drop(server);
 }
+
+/// One store (design.md §9): `config set` and `edit` write through the
+/// store, and a running server applies them without a restart (MT-26).
+/// `edit` behaves as `crontab -e`: an invalid edit reopens with the errors
+/// as comments, and quitting then changes nothing.
+#[cfg(unix)]
+#[test]
+fn the_cli_edits_the_store_and_the_running_server_applies_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let server = start(&data, &config);
+    let port = server.port;
+    let (_, head, _) = exchange(port, "GET", "/", &[], "");
+    let session = cookie_from(&head).unwrap();
+    let settings_page = || {
+        exchange(
+            port,
+            "GET",
+            "/settings",
+            &[("Cookie", session.as_str())],
+            "",
+        )
+        .2
+    };
+    assert!(settings_page().contains("Sounds of any length"));
+
+    let set = agent_speak(
+        &["config", "set", "server.longest_sound_seconds", "45"],
+        &data,
+        None,
+    );
+    assert!(set.status.success(), "{set:?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    while !settings_page().contains("Sounds up to 45 s") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server didn't apply it"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let refused = agent_speak(
+        &["config", "set", "server.upload_megabytes", "0"],
+        &data,
+        None,
+    );
+    assert!(!refused.status.success());
+
+    // The editor: first a bad edit, then quitting as reopened.
+    let calls = directory.path().join("calls");
+    let editor = directory.path().join("editor.sh");
+    std::fs::write(
+        &editor,
+        format!(
+            "#!/bin/sh\nn=$(cat {calls} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {calls}\ncp \"$1\" {log}.$n\nif [ $n = 1 ]; then sed -i.bak 's/allow_any_text = true/allow_any_text = maybe/' \"$1\"; fi\nif [ $n = 3 ]; then sed -i.bak 's/allow_any_text = true/allow_any_text = false/' \"$1\"; fi\n",
+            calls = calls.display(),
+            log = directory.path().join("seen").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let edit = || {
+        Command::new(env!("CARGO_BIN_EXE_agent-speak"))
+            .args(["edit", "workspace", "default", "--data-dir"])
+            .arg(&data)
+            .env("EDITOR", &editor)
+            .env_remove("VISUAL")
+            .output()
+            .unwrap()
+    };
+    let quit = edit();
+    assert_eq!(String::from_utf8_lossy(&quit.stdout), "no changes\n");
+    let reopened = std::fs::read_to_string(directory.path().join("seen.2")).unwrap();
+    assert!(reopened.starts_with("# error: "), "{reopened}");
+    assert!(
+        reopened.contains("allow_any_text = maybe"),
+        "the edit is kept"
+    );
+    let saved = edit();
+    assert_eq!(
+        String::from_utf8_lossy(&saved.stdout),
+        "saved workspace `default`\n"
+    );
+    let page = exchange(
+        port,
+        "GET",
+        "/workspaces",
+        &[("Cookie", session.as_str())],
+        "",
+    )
+    .2;
+    assert!(
+        page.contains(r#"name="allow_text" value="1""#),
+        "Allow any text is off: {page}"
+    );
+    drop(server);
+}

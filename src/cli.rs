@@ -57,6 +57,9 @@ pub enum Command {
     Guest(GuestArgs),
     /// Manage agent access tokens.
     Token(TokenArgs),
+    /// Edit a workspace, soundboard, device or the server settings in your
+    /// editor ($VISUAL or $EDITOR); applied on save and close.
+    Edit(EditArgs),
 }
 
 #[derive(Debug, Args)]
@@ -71,6 +74,72 @@ pub enum ConfigCommand {
     Create(InitArgs),
     /// Validate a profile; configured providers are executed read-only.
     Validate(ValidateArgs),
+    /// List the saved server settings (secrets show as "<saved>").
+    List(DataDirArgs),
+    /// Print one server setting, such as `server.longest_sound_seconds`.
+    Get(SettingArgs),
+    /// Set one server setting; a running server applies it.
+    Set(SetSettingArgs),
+    /// Return one server setting to its default.
+    Unset(SettingArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SettingArgs {
+    /// The setting's dotted name, as `config list` shows it.
+    #[arg(value_name = "KEY")]
+    pub key: String,
+    #[command(flatten)]
+    pub data: DataDirArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct SetSettingArgs {
+    #[arg(value_name = "KEY")]
+    pub key: String,
+    /// A TOML value (`30`, `true`, `"info"`); a bare word is text.
+    #[arg(value_name = "VALUE")]
+    pub value: String,
+    #[command(flatten)]
+    pub data: DataDirArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct EditArgs {
+    /// What to edit.
+    #[arg(value_enum, value_name = "KIND")]
+    pub kind: crate::cli_edit::Kind,
+    /// Its ID (none for `server`).
+    #[arg(value_name = "ID")]
+    pub id: Option<String>,
+    /// Where uploaded sounds are kept [default: `audio` in the data
+    /// directory].
+    #[arg(long, value_name = "DIR", env = "AGENT_SPEAK_AUDIO_DIR")]
+    pub audio_dir: Option<PathBuf>,
+    #[command(flatten)]
+    pub data: DataDirArgs,
+}
+
+impl EditArgs {
+    pub fn run(&self) -> Result<String, String> {
+        use crate::cli_edit::Kind;
+        let id = match (self.kind, &self.id) {
+            (Kind::Server, None) => String::new(),
+            (Kind::Server, Some(_)) => return Err("`edit server` takes no ID".into()),
+            (_, Some(id)) => id.clone(),
+            (_, None) => return Err("give the ID of what to edit".into()),
+        };
+        let store = self.data.open().map_err(|error| error.to_string())?;
+        let audio_dir = match &self.audio_dir {
+            Some(path) => std::path::absolute(path).map_err(|error| error.to_string())?,
+            None => self
+                .data
+                .path()
+                .map_err(|error| error.to_string())?
+                .join("audio"),
+        };
+        crate::cli_edit::edit(&store, self.kind, &id, &audio_dir)
+    }
 }
 
 #[derive(Debug, Args)]
@@ -142,12 +211,15 @@ pub struct DataDirArgs {
 }
 
 impl DataDirArgs {
-    pub fn open(&self) -> Result<Store, StoreError> {
-        let path = match &self.data_dir {
+    pub fn path(&self) -> Result<PathBuf, StoreError> {
+        Ok(match &self.data_dir {
             Some(path) => std::path::absolute(path)?,
             None => default_data_dir()?,
-        };
-        Store::open(&path)
+        })
+    }
+
+    pub fn open(&self) -> Result<Store, StoreError> {
+        Store::open(&self.path()?)
     }
 }
 
