@@ -21,7 +21,7 @@
 {% endmacro %}
 {% if let Some(here) = view.here %}
 <section class="section" aria-labelledby="here-heading">
-<h2 id="here-heading">This browser <span class="muted-name">· {{ here.label }}</span></h2>
+<h2 id="here-heading" title="{{ here.label }}"><span>This browser</span><span class="muted-name">· {{ here.label }}</span></h2>
 <div class="now-slot">
 {% for item in here.playing %}{% call card(item, here.id) %}{% endcall %}{% endfor %}
 {% if here.playing.is_empty() %}<p class="now-placeholder">Nothing playing here.</p>{% endif %}

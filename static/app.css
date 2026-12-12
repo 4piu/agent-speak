@@ -492,10 +492,14 @@ summary::-webkit-details-marker { display: none; }
 .tag-chip button { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 0; background: none; color: var(--accent-strong); cursor: pointer; border-radius: 6px; }
 .tag-input { flex: 1; min-width: 120px; min-height: 30px; border: 0; background: none; outline: none; font: 14px "JetBrains Mono", monospace; color: var(--text); padding: 0 4px; }
 .tag-input::placeholder { font-family: Inter, sans-serif; color: var(--switch-off); }
-.popup { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; right: 0; background: var(--surface); border: 1px solid var(--control-border); border-radius: 10px; box-shadow: var(--shadow); padding: 6px; display: flex; flex-direction: column; }
+.popup { gap: 2px; position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; right: 0; background: var(--surface); border: 1px solid var(--control-border); border-radius: 10px; box-shadow: var(--shadow); padding: 6px; display: flex; flex-direction: column; }
 .popup .heading { font-size: 12px; color: var(--muted); padding: 6px 10px 4px; }
 .option { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px; border: 0; border-radius: 6px; background: none; cursor: pointer; text-align: left; font: 14px Inter, sans-serif; color: var(--text); width: 100%; }
-.option:hover, .option:focus-visible, .option.current { background: var(--accent-soft); }
+/* Hover is a neutral tint; the chosen option is accent-coloured with a tick. */
+.option:hover, .option:focus-visible { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.option.current { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+.option.current:hover, .option.current:focus-visible { background: color-mix(in srgb, var(--accent-soft) 80%, var(--text) 8%); }
+.popup .option.current::after { content: ""; flex: none; width: 16px; height: 16px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat; }
 .option .mono { font-weight: 500; }
 .option .uses { font-size: 12px; color: var(--muted); }
 /* One run of text: the quotes hug the typed name. */
@@ -571,7 +575,7 @@ summary::-webkit-details-marker { display: none; }
 .select { position: relative; }
 .select > summary { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 12px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface); font: 14px Inter, sans-serif; color: var(--text); }
 .select[open] > summary { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.select .popup { left: auto; right: 0; min-width: 180px; max-height: min(60vh, 420px); overflow-y: auto; overscroll-behavior: contain; }
+.select .popup { left: auto; right: 0; min-width: 220px; max-width: min(360px, calc(100vw - 32px)); max-height: min(60vh, 420px); overflow-y: auto; overscroll-behavior: contain; }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .alert { margin: 0; }
 .note { margin: 0; }
@@ -853,3 +857,14 @@ dialog.modal p { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
 /* A label with an info icon: the icon centred on the text, not its baseline. */
 .label:has(> .info) { display: inline-flex; align-items: center; gap: 2px; }
 .label > .info { width: 22px; height: 22px; margin: -4px 0; }
+/* A long name in a pill ends in "…"; the full name is its tooltip. */
+.pill { max-width: min(100%, 360px); }
+.pill > svg { flex: none; }
+.pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Long names (up to 64 characters, maybe without spaces) break or end in
+   "…" instead of widening the page. */
+main { overflow-wrap: anywhere; }
+#here-heading { display: flex; gap: 6px; min-width: 0; }
+#here-heading .muted-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#here-heading > span:first-child { flex: none; white-space: nowrap; }
