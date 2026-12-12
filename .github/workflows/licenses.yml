@@ -1,9 +1,11 @@
 name: Licences
 
 # The licence report must match Cargo.lock: check it whenever the inputs
-# change, not first at release time.
+# change on a branch, and again before every release build.
 on:
   push:
+    branches:
+      - "**"
     paths:
       - Cargo.lock
       - Cargo.toml
@@ -12,6 +14,7 @@ on:
       - THIRD_PARTY_LICENSES.html
       - scripts/license-report.sh
       - .github/workflows/licenses.yml
+  workflow_call:
   workflow_dispatch:
 
 permissions:

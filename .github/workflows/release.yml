@@ -17,8 +17,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A release is built only when the dependencies pass the audit and the
+  # licence report matches them.
+  audit:
+    uses: ./.github/workflows/audit.yml
+  licenses:
+    uses: ./.github/workflows/licenses.yml
+
   linux:
     name: Linux x64
+    needs: [audit, licenses]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -88,6 +96,7 @@ jobs:
 
   windows:
     name: Windows x64
+    needs: [audit, licenses]
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -156,6 +165,7 @@ jobs:
 
   macos:
     name: macOS 15 (${{ matrix.arch }})
+    needs: [audit, licenses]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -232,6 +242,7 @@ jobs:
 
   source:
     name: Source and SBOM
+    needs: [audit, licenses]
     runs-on: ubuntu-latest
     steps:
       - name: Check out release tag

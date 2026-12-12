@@ -1,11 +1,18 @@
 name: Audit
 
-# RustSec advisories against Cargo.lock, whenever the lock file changes.
+# RustSec advisories against Cargo.lock: when the lock file changes on a
+# branch, weekly (new advisories appear without any change here), and before
+# every release build.
 on:
   push:
+    branches:
+      - "**"
     paths:
       - Cargo.lock
       - .github/workflows/audit.yml
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
