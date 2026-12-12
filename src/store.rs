@@ -876,6 +876,18 @@ impl Store {
         })
     }
 
+    /// The installed engines some workspace speaks with.
+    pub fn engines_in_use(&self) -> Result<Vec<String>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT voice_engine FROM workspaces WHERE voice_engine IS NOT NULL",
+        )?;
+        let engines = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(engines)
+    }
+
     /// Whether a request without a token may go on: some workspace takes
     /// guests, or, for a workspace address, that workspace does.
     pub fn accepts_guests(&self, pinned: Option<&str>) -> Result<bool> {

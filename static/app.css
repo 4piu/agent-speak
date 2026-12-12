@@ -805,3 +805,5 @@ button.check:focus-visible .box { box-shadow: 0 0 0 3px var(--accent-ring); }
 .engine-progress progress::-moz-progress-bar { background: var(--accent); }
 .engines .alert { display: flex; align-items: center; gap: 8px; }
 .engines .alert form { margin-left: auto; }
+.endpoint-form { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 8px; }
+.endpoint-form .form-actions { display: flex; gap: 8px; flex-wrap: wrap; }

@@ -27,6 +27,10 @@ pub struct WebSettings {
     pub history: HistorySettings,
     #[serde(default)]
     pub devices: DeviceGroupSettings,
+    /// Settings › Engines: the OpenAI-compatible endpoint (design.md §9).
+    /// The file is private, like the data directory, as it holds the key.
+    #[serde(default)]
+    pub engines: crate::engines::EngineSettings,
 }
 
 /// Devices › the group switches. Missing values are on.
@@ -58,6 +62,7 @@ impl WebSettings {
                 this_computer: Some(groups.this_computer()),
                 browsers: Some(groups.browsers()),
             },
+            engines: crate::engines::settings(),
         }
     }
 
@@ -66,6 +71,7 @@ impl WebSettings {
             self.devices.this_computer.unwrap_or(true),
             self.devices.browsers.unwrap_or(true),
         );
+        crate::engines::set_settings(self.engines.clone());
     }
 
     /// The History setting an earlier version saved, if any.

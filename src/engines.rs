@@ -237,6 +237,75 @@ pub struct OpenAiEndpoint {
     pub api_key: Option<String>,
 }
 
+impl OpenAiEndpoint {
+    /// An endpoint as typed in Settings, checked the way the engine will
+    /// (its SPEC): HTTPS, or plain HTTP only to a loopback IP literal;
+    /// ending in `/v1`; no credentials in the URL. A blank key keeps
+    /// `saved_key`.
+    pub fn checked(
+        base_url: &str,
+        model: &str,
+        api_key: &str,
+        saved_key: Option<String>,
+    ) -> Result<Self, String> {
+        let base_url = base_url.trim().trim_end_matches('/');
+        let (secure, rest) = if let Some(rest) = base_url.strip_prefix("https://") {
+            (true, rest)
+        } else if let Some(rest) = base_url.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            return Err("The URL starts with https:// (or http:// on this computer).".into());
+        };
+        let authority = rest.split('/').next().unwrap_or_default();
+        if authority.is_empty() || authority.contains('@') || base_url.contains(['?', '#']) {
+            return Err("That URL isn't usable.".into());
+        }
+        if !base_url.ends_with("/v1") {
+            return Err("The URL ends in /v1.".into());
+        }
+        if !secure {
+            let host = authority
+                .rsplit_once(':')
+                .filter(|(host, port)| !port.contains(']') && !host.is_empty())
+                .map_or(authority, |(host, _)| host);
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            let loopback = host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback());
+            if !loopback {
+                return Err("Plain http:// only to 127.0.0.1 or [::1]; use https://.".into());
+            }
+        }
+        let model = model.trim();
+        if model.is_empty() || model.len() > 200 || model.chars().any(char::is_control) {
+            return Err("Name the model, such as tts-1.".into());
+        }
+        let api_key = api_key.trim();
+        let api_key = if api_key.is_empty() {
+            saved_key
+        } else if api_key.chars().any(char::is_control) || api_key.len() > 4096 {
+            return Err("That key isn't usable.".into());
+        } else {
+            Some(api_key.to_owned())
+        };
+        Ok(Self {
+            base_url: base_url.to_owned(),
+            model: model.to_owned(),
+            api_key,
+        })
+    }
+
+    /// The host and port, for Settings' summary line.
+    pub fn host(&self) -> &str {
+        self.base_url
+            .split_once("://")
+            .map_or(self.base_url.as_str(), |(_, rest)| rest)
+            .split('/')
+            .next()
+            .unwrap_or_default()
+    }
+}
+
 impl std::fmt::Debug for OpenAiEndpoint {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -751,6 +820,38 @@ mod tests {
             Some("remote_https")
         );
         assert_eq!(openai.provider_options["api_key"].as_str(), Some("sk-test"));
+    }
+
+    /// Settings takes an endpoint the engine will accept (its SPEC):
+    /// HTTPS, or plain HTTP only to this computer; `/v1`; no credentials
+    /// in the URL. A blank key keeps the saved one.
+    #[test]
+    fn an_endpoint_is_checked_as_the_engine_will_and_keeps_its_key() {
+        let check = |url: &str| OpenAiEndpoint::checked(url, "tts-1", "", None);
+        assert!(check("https://api.example.com/v1").is_ok());
+        assert!(check("http://127.0.0.1:8000/v1/").is_ok());
+        assert!(check("http://[::1]:8000/v1").is_ok());
+        assert!(check("http://192.168.1.5:8000/v1").is_err());
+        assert!(check("http://localhost:8000/v1").is_err());
+        assert!(check("https://api.example.com/v2").is_err());
+        assert!(check("https://user:pass@api.example.com/v1").is_err());
+        assert!(check("ftp://api.example.com/v1").is_err());
+        assert!(OpenAiEndpoint::checked("https://a.example/v1", " ", "", None).is_err());
+
+        let kept =
+            OpenAiEndpoint::checked("https://a.example/v1", "tts-1", "", Some("sk-old".into()))
+                .unwrap();
+        assert_eq!(kept.api_key.as_deref(), Some("sk-old"));
+        let replaced = OpenAiEndpoint::checked(
+            "https://a.example/v1",
+            "tts-1",
+            "sk-new",
+            Some("sk-old".into()),
+        )
+        .unwrap();
+        assert_eq!(replaced.api_key.as_deref(), Some("sk-new"));
+        // The key never shows in logs.
+        assert!(!format!("{replaced:?}").contains("sk-new"));
     }
 
     /// The OpenAI-compatible engine can't speak until Settings has its

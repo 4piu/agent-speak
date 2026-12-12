@@ -96,6 +96,10 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/workspaces/{slug}/test", post(workspace_test))
         .route("/workspaces/{slug}/{action}", post(change_workspace))
         .route("/settings", get(settings))
+        .route(
+            "/settings/engines/openai-http/endpoint",
+            post(change_endpoint),
+        )
         .route("/settings/engines/{slug}/{action}", post(change_engine))
         .route("/fragments/engines", get(engines_fragment))
         .route("/events", get(events))
@@ -2825,6 +2829,7 @@ fn audit_text(entry: &AuditEntry) -> String {
         "engine.install" => format!("Started installing {detail}"),
         "engine.install.failed" => format!("Couldn't install {detail}"),
         "engine.remove" => format!("Removed {detail}"),
+        "engine.endpoint" => format!("Set the OpenAI-compatible endpoint to {detail}"),
         other if detail.is_empty() => other.to_owned(),
         other => format!("{other} {detail}"),
     }
@@ -2850,10 +2855,23 @@ pub struct EngineRow {
     pub installed: bool,
     pub can_install: bool,
     pub can_update: bool,
-    /// The engine the profile speaks with: not removable here.
+    /// The profile or a workspace speaks with it: not removable here.
     pub in_use: bool,
+    /// Has server-wide settings (the OpenAI-compatible endpoint): Edit.
+    pub editable: bool,
+    /// The Edit form is open, with what's saved and any complaint.
+    pub editing: Option<EndpointForm>,
     /// Running: the progress line and percentage.
     pub progress: Option<(String, u64)>,
+    pub error: Option<String>,
+}
+
+/// Settings › Engines › OpenAI-compatible › Edit.
+pub struct EndpointForm {
+    pub base_url: String,
+    pub model: String,
+    /// A key is saved: the field may stay blank to keep it.
+    pub has_key: bool,
     pub error: Option<String>,
 }
 
@@ -2875,14 +2893,19 @@ fn megabytes(bytes: u64) -> String {
 }
 
 impl AppState {
-    fn engines_fold(&self) -> EnginesFold {
+    /// Settings › Engines; `editing`: the open Edit form, if any.
+    async fn engines_fold(&self, mut editing: Option<EndpointForm>) -> EnginesFold {
         let installed = crate::engines::installed();
+        let mut used: Vec<String> = blocking(&self.store, |store| store.engines_in_use())
+            .await
+            .unwrap_or_default();
+        used.extend(self.setup.server.engine_in_use().map(str::to_owned));
+        let endpoint = crate::engines::settings().openai;
         let jobs = self
             .engine_jobs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        let in_use = self.setup.server.engine_in_use();
         let rows: Vec<EngineRow> = crate::engines::MANIFEST
             .iter()
             .map(|release| {
@@ -2894,6 +2917,12 @@ impl AppState {
                     slug: release.slug,
                     name: release.name,
                     detail: match (&version, asset) {
+                        (Some(version), _) if release.slug == "openai-http" => match &endpoint {
+                            Some(endpoint) => {
+                                format!("{version} · {} · {}", endpoint.host(), endpoint.model)
+                            }
+                            None => format!("{version} · No endpoint"),
+                        },
                         (Some(version), _) => version.clone(),
                         (None, Some(asset)) => format!("Not installed · {}", megabytes(asset.size)),
                         (None, None) => "Not built for this computer".into(),
@@ -2905,7 +2934,11 @@ impl AppState {
                         && version
                             .as_deref()
                             .is_some_and(|version| version != release.version),
-                    in_use: version.is_some() && in_use == Some(release.slug),
+                    in_use: version.is_some() && used.iter().any(|slug| slug == release.slug),
+                    editable: version.is_some() && release.slug == "openai-http",
+                    editing: (release.slug == "openai-http")
+                        .then(|| editing.take())
+                        .flatten(),
                     progress: running.map(|job| {
                         let verb = if job.updating {
                             "Updating to"
@@ -2954,7 +2987,7 @@ async fn engines_fragment(
     page(
         StatusCode::OK,
         EnginesFragment {
-            engines: state.engines_fold(),
+            engines: state.engines_fold(None).await,
         },
     )
 }
@@ -3085,6 +3118,83 @@ fn store_record(store: &Store, user: UserId, actor: &str, name: &str) -> Result<
 struct SettingsQuery {
     #[serde(default)]
     open: String,
+    /// `openai-http`: open its Edit form.
+    #[serde(default)]
+    edit: String,
+}
+
+/// The OpenAI-compatible engine's Edit form as saved.
+fn endpoint_form(error: Option<String>, typed: Option<(&str, &str)>) -> EndpointForm {
+    let saved = crate::engines::settings().openai;
+    let (base_url, model) = match typed {
+        Some((base_url, model)) => (base_url.to_owned(), model.to_owned()),
+        None => saved
+            .as_ref()
+            .map(|endpoint| (endpoint.base_url.clone(), endpoint.model.clone()))
+            .unwrap_or_default(),
+    };
+    EndpointForm {
+        base_url,
+        model,
+        has_key: saved.is_some_and(|endpoint| endpoint.api_key.is_some()),
+        error,
+    }
+}
+
+#[derive(Deserialize)]
+struct EndpointChange {
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    api_key: String,
+}
+
+/// Save the OpenAI-compatible endpoint: used from the next speech on.
+async fn change_endpoint(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<EndpointChange>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/settings");
+    let saved_key = crate::engines::settings()
+        .openai
+        .and_then(|endpoint| endpoint.api_key);
+    let endpoint = match crate::engines::OpenAiEndpoint::checked(
+        &form.base_url,
+        &form.model,
+        &form.api_key,
+        saved_key,
+    ) {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            let editing = endpoint_form(Some(error), Some((&form.base_url, &form.model)));
+            return settings_page(
+                &state,
+                "engines".into(),
+                Some(editing),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+        }
+    };
+    // The log names the host and model, never the key.
+    let detail = format!("{} · {}", endpoint.host(), endpoint.model);
+    let mut settings = crate::engines::settings();
+    settings.openai = Some(endpoint);
+    crate::engines::set_settings(settings);
+    if !state.save_settings().await {
+        tracing::warn!("couldn't save the engine settings; they hold until a restart");
+    }
+    let actor = session.user.name.clone();
+    let user = session.user.id;
+    let _ = blocking(&state.store, move |store| {
+        store.record(Some(user), &actor, "engine.endpoint", &detail)
+    })
+    .await;
+    back("/settings?open=engines#engines")
 }
 
 async fn settings(
@@ -3099,6 +3209,16 @@ async fn settings(
         .path_and_query()
         .map_or("/settings", |path| path.as_str());
     let _ = signed_in!(state, client, headers, here);
+    let editing = (query.edit == "openai-http").then(|| endpoint_form(None, None));
+    settings_page(&state, query.open, editing, StatusCode::OK).await
+}
+
+async fn settings_page(
+    state: &AppState,
+    open: String,
+    editing: Option<EndpointForm>,
+    status: StatusCode,
+) -> Response {
     let loaded = blocking(&state.store, move |store| {
         let log: Vec<AuditEntry> = store.audit_entries(30)?;
         Ok(log)
@@ -3118,12 +3238,12 @@ async fn settings(
         _ => "—".into(),
     };
     page(
-        StatusCode::OK,
+        status,
         SettingsPage {
             nav: "settings",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
-            open: query.open,
+            open,
             addresses: reachable(&network.http),
             audio,
             proxies: network
@@ -3131,7 +3251,7 @@ async fn settings(
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
-            engines: state.engines_fold(),
+            engines: state.engines_fold(editing).await,
             log: log
                 .iter()
                 .map(|entry| AuditRow {
