@@ -41,8 +41,13 @@ pub const MAXIMUM_BODY_BYTES: usize = 128 * 1024;
 
 /// The policy is strict enough that pages can't run inline script or load
 /// anything from elsewhere. `blob:` media is the page-generated keep-alive.
+/// Web Awesome's components set style attributes (Lit's styleMap) and read
+/// their built-in icons from `data:` URLs: style attributes are allowed,
+/// `<style>` elements and stylesheets still only from here, and a style
+/// can reach nothing outside (img-src, font-src).
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
-    style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; \
+    style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; \
+    font-src 'self'; connect-src 'self' data:; \
     media-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; \
     frame-ancestors 'none'";
 

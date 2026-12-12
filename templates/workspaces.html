@@ -33,16 +33,16 @@
 </div>{% endif %}
 <div class="setting-row">
 <span class="text"><span class="label-line"><span id="guests-{{ workspace.slug }}">Anonymous agents</span><span class="info" title="MCP clients that send no authentication header." aria-label="About anonymous agents" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span></span>
-<form method="post" action="/workspaces/{{ workspace.slug }}/guests"><input type="hidden" name="on" value="{% if workspace.guests %}0{% else %}1{% endif %}"><button class="switch" type="submit" role="switch" aria-checked="{% if workspace.guests %}true{% else %}false{% endif %}" aria-labelledby="guests-{{ workspace.slug }}"></button></form>
+<form method="post" action="/workspaces/{{ workspace.slug }}/guests"><input type="hidden" name="on" value="{% if workspace.guests %}1{% else %}0{% endif %}"><wa-switch data-bind="on" aria-labelledby="guests-{{ workspace.slug }}"{% if workspace.guests %} checked{% endif %}></wa-switch></form>
 </div>
 </section>
 
 <section class="group">
 <h3>Speech control</h3>
 <div class="check-list">
-<form method="post" action="/workspaces/{{ workspace.slug }}/policy"><input type="hidden" name="allow_text" value="{% if workspace.allow_text %}0{% else %}1{% endif %}"><button class="check" type="submit" role="checkbox" aria-checked="{% if workspace.allow_text %}true{% else %}false{% endif %}"><span class="box" aria-hidden="true">{{ crate::web::pages::icon("check", 14)|safe }}</span>Allow any text</button></form>
-{% if workspace.allow_text %}<form class="number-row indented" method="post" action="/workspaces/{{ workspace.slug }}/policy"><label class="label" for="text-len-{{ workspace.slug }}">Longest text</label><input class="text-field number" id="text-len-{{ workspace.slug }}" name="maximum_characters" type="number" min="1" max="{{ crate::mcp::WORKSPACE_TEXT_CEILING }}" value="{{ workspace.maximum_characters }}" required data-autosubmit><span class="unit">characters</span></form>{% endif %}
-<form method="post" action="/workspaces/{{ workspace.slug }}/policy"><input type="hidden" name="allow_boards" value="{% if workspace.allow_boards %}0{% else %}1{% endif %}"><button class="check" type="submit" role="checkbox" aria-checked="{% if workspace.allow_boards %}true{% else %}false{% endif %}"><span class="box" aria-hidden="true">{{ crate::web::pages::icon("check", 14)|safe }}</span>Allow soundboard</button></form>
+<form method="post" action="/workspaces/{{ workspace.slug }}/policy"><input type="hidden" name="allow_text" value="{% if workspace.allow_text %}1{% else %}0{% endif %}"><wa-checkbox data-bind="allow_text"{% if workspace.allow_text %} checked{% endif %}>Allow any text</wa-checkbox></form>
+{% if workspace.allow_text %}<form class="number-row indented" method="post" action="/workspaces/{{ workspace.slug }}/policy"><label class="label" for="text-len-{{ workspace.slug }}">Longest text</label><wa-number-input class="number" id="text-len-{{ workspace.slug }}" name="maximum_characters" min="1" max="{{ crate::mcp::WORKSPACE_TEXT_CEILING }}" value="{{ workspace.maximum_characters }}" without-steppers data-submit-on-change></wa-number-input><span class="unit">characters</span></form>{% endif %}
+<form method="post" action="/workspaces/{{ workspace.slug }}/policy"><input type="hidden" name="allow_boards" value="{% if workspace.allow_boards %}1{% else %}0{% endif %}"><wa-checkbox data-bind="allow_boards"{% if workspace.allow_boards %} checked{% endif %}>Allow soundboard</wa-checkbox></form>
 </div>
 {% if workspace.allow_boards %}{% if workspace.boards.is_empty() %}<p class="note indented">No soundboards yet. <a href="/sounds">Sounds</a></p>{% else %}
 <div class="pills indented" role="group" aria-label="Soundboards in {{ workspace.name }}">
@@ -54,30 +54,28 @@
 <h3>Voice</h3>
 <div class="setting-row">
 <span class="text">Engine</span>
-<details class="select"><summary aria-label="Engine">{{ workspace.engine }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
-<form class="popup" method="post" action="/workspaces/{{ workspace.slug }}/voice" role="listbox" aria-label="Engine">
-{% for choice in workspace.engine_choices %}{% if choice.disabled %}<span class="option disabled{% if choice.current %} current{% endif %}" role="option" aria-disabled="true" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</span>{% else %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="engine" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endif %}{% endfor %}
-</form>
-</details>
+<form method="post" action="/workspaces/{{ workspace.slug }}/voice"><input type="hidden" name="engine" value="{% for choice in workspace.engine_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+<wa-select data-bind="engine" aria-label="Engine" value="{% for choice in workspace.engine_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+{% for choice in workspace.engine_choices %}<wa-option value="{{ choice.value }}"{% if choice.disabled %} disabled{% endif %}>{{ choice.label }}</wa-option>{% endfor %}
+</wa-select></form>
 </div>
 {% if !workspace.voice_choices.is_empty() %}<div class="setting-row">
 <span class="text">Voice</span>
-<details class="select"><summary aria-label="Voice">{{ workspace.voice }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
-<form class="popup" method="post" action="/workspaces/{{ workspace.slug }}/voice" role="listbox" aria-label="Voice">
-{% for choice in workspace.voice_choices %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="voice" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
-{% if workspace.more_voices %}<a class="option more" href="/settings?open=engines&amp;edit=pocket-tts#engines">More voices…</a>{% endif %}
-</form>
-</details>
+<form method="post" action="/workspaces/{{ workspace.slug }}/voice"><input type="hidden" name="voice" value="{% for choice in workspace.voice_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+<wa-select data-bind="voice" aria-label="Voice" value="{% for choice in workspace.voice_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+{% for choice in workspace.voice_choices %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
+</wa-select></form>
 </div>{% endif %}
+{% if workspace.more_voices %}<p class="note"><a href="/settings?open=engines&amp;edit=pocket-tts#engines">More voices…</a></p>{% endif %}
 {% if let Some(note) = workspace.voice_note %}<p class="note">{{ note }}</p>{% endif %}
-<form class="slider-row" method="post" action="/workspaces/{{ workspace.slug }}/policy" data-autosubmit>
+<form class="slider-row" method="post" action="/workspaces/{{ workspace.slug }}/policy">
 <label class="label" for="gain-{{ workspace.slug }}">Default volume<span class="info" title="When an agent sets no volume." aria-label="About default volume" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label>
-<span class="slider-track"><input class="slider" id="gain-{{ workspace.slug }}" name="default_volume" type="range" min="0" max="100" step="1" value="{{ workspace.default_volume }}"></span>
+<wa-slider class="volume" id="gain-{{ workspace.slug }}" data-save="default_volume" min="0" max="100" value="{{ workspace.default_volume }}" aria-label="Default volume"></wa-slider>
 <output class="slider-value" for="gain-{{ workspace.slug }}">{{ workspace.default_volume }}%</output>
 </form>
-<form class="slider-row" method="post" action="/workspaces/{{ workspace.slug }}/policy" data-autosubmit>
+<form class="slider-row" method="post" action="/workspaces/{{ workspace.slug }}/policy">
 <span class="label">Allowed volume range<span class="info" title="Agents may ask for any volume in this range. Each device scales it by its master volume." aria-label="About the volume range" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
-<span class="slider-track pair" role="group" aria-label="Allowed volume range"><input class="slider" name="minimum_volume" type="range" min="0" max="100" step="1" value="{{ workspace.minimum_volume }}" aria-label="Lowest"><input class="slider" name="maximum_volume" type="range" min="0" max="100" step="1" value="{{ workspace.maximum_volume }}" aria-label="Highest"></span>
+<wa-slider class="volume" range data-save="minimum_volume maximum_volume" min="0" max="100" min-value="{{ workspace.minimum_volume }}" max-value="{{ workspace.maximum_volume }}" aria-label="Allowed volume range"></wa-slider>
 <output class="slider-value">{{ workspace.minimum_volume }}–{{ workspace.maximum_volume }}%</output>
 </form>
 <div class="test-line">
@@ -89,12 +87,11 @@
 <section class="group">
 <h3>History</h3>
 <div class="history-line">
-<form method="post" action="/workspaces/{{ workspace.slug }}/history"><input type="hidden" name="keep_text" value="{% if workspace.keep_text %}0{% else %}1{% endif %}"><button class="check" type="submit" role="checkbox" aria-checked="{% if workspace.keep_text %}true{% else %}false{% endif %}"><span class="box" aria-hidden="true">{{ crate::web::pages::icon("check", 14)|safe }}</span>Keep speech text for</button></form>
-<details class="select"{% if !workspace.keep_text %} data-disabled{% endif %}><summary aria-label="Keep for">{{ workspace.retention }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
-<form class="popup" method="post" action="/workspaces/{{ workspace.slug }}/history" role="listbox" aria-label="Keep for">
-{% for choice in workspace.retention_choices %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="retention" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
-</form>
-</details>
+<form method="post" action="/workspaces/{{ workspace.slug }}/history"><input type="hidden" name="keep_text" value="{% if workspace.keep_text %}1{% else %}0{% endif %}"><wa-checkbox data-bind="keep_text"{% if workspace.keep_text %} checked{% endif %}>Keep speech text for</wa-checkbox></form>
+<form method="post" action="/workspaces/{{ workspace.slug }}/history"><input type="hidden" name="retention" value="{% for choice in workspace.retention_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+<wa-select data-bind="retention" aria-label="Keep for" value="{% for choice in workspace.retention_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}"{% if !workspace.keep_text %} disabled{% endif %}>
+{% for choice in workspace.retention_choices %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
+</wa-select></form>
 <span class="info" title="Off keeps only who, when and where, for 24 hours." aria-label="About speech text" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span>
 </div>
 </section>

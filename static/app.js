@@ -501,3 +501,70 @@ document.addEventListener("change", async (event) => {
     location.reload();
   }
 });
+
+// Web Awesome controls (static/vendor/README). A control with data-bind
+// copies its state into the form's hidden field of that name and submits:
+// checkboxes and switches as 1 / 0, selects as their value. Number fields
+// marked data-submit-on-change submit when changed. Sliders (data-save,
+// one field, or two for a range) save in the background once they rest,
+// so keyboard focus stays; a workspace's default volume follows its range.
+function sliderText(slider) {
+  return slider.range ? `${slider.minValue}–${slider.maxValue}%` : `${slider.value}%`;
+}
+document.addEventListener("input", (event) => {
+  const slider = event.target.closest?.("wa-slider[data-save]");
+  const output = slider?.closest(".slider-row")?.querySelector(".slider-value");
+  if (output) output.textContent = sliderText(slider);
+});
+const waSaves = new WeakMap();
+function saveWaSlider(slider) {
+  const form = slider.closest("form");
+  clearTimeout(waSaves.get(form));
+  waSaves.set(form, setTimeout(async () => {
+    const body = new URLSearchParams(new FormData(form));
+    const names = slider.dataset.save.split(" ");
+    if (slider.range) {
+      body.set(names[0], slider.minValue);
+      body.set(names[1], slider.maxValue);
+    } else {
+      body.set(names[0], slider.value);
+    }
+    try {
+      const response = await fetch(form.getAttribute("action"), { method: "POST", body, redirect: "manual" });
+      if (response.type !== "opaqueredirect" && !response.ok) location.reload();
+    } catch {
+      location.reload();
+    }
+  }, 500));
+}
+document.addEventListener("change", (event) => {
+  const control = event.target;
+  if (control.matches?.("wa-slider[data-save]")) {
+    const card = control.closest(".fold-card");
+    const range = card?.querySelector("wa-slider[range][data-save]");
+    const single = card?.querySelector('wa-slider[data-save="default_volume"]');
+    if (range && single && (control === range || control === single)) {
+      const clamped = Math.min(Math.max(single.value, range.minValue), range.maxValue);
+      if (clamped !== single.value) {
+        single.value = clamped;
+        const output = single.closest(".slider-row")?.querySelector(".slider-value");
+        if (output) output.textContent = sliderText(single);
+      }
+    }
+    saveWaSlider(control);
+    return;
+  }
+  if (control.matches?.("[data-bind]")) {
+    const form = control.closest("form");
+    const field = form?.querySelector(`input[type="hidden"][name="${control.dataset.bind}"]`);
+    if (!field) return;
+    const toggle = control.localName === "wa-checkbox" || control.localName === "wa-switch";
+    field.value = toggle ? (control.checked ? "1" : "0") : control.value;
+    form.requestSubmit();
+    return;
+  }
+  if (control.matches?.("[data-submit-on-change]")) {
+    const form = control.closest("form");
+    if (form && (!control.checkValidity || control.checkValidity())) form.requestSubmit();
+  }
+});

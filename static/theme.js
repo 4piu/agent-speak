@@ -14,9 +14,20 @@
     }
   }
 
+  var system = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
   function apply(choice) {
     if (choice === "auto") delete root.dataset.theme;
     else root.dataset.theme = choice;
+    // Web Awesome's components follow the class.
+    var dark = choice === "dark" || (choice === "auto" && !!system && system.matches);
+    root.classList.toggle("wa-dark", dark);
+  }
+
+  if (system && system.addEventListener) {
+    system.addEventListener("change", function () {
+      apply(saved());
+    });
   }
 
   apply(saved());

@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block head %}
 <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"scrollIntoViewOnBoost":false,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
+<link rel="stylesheet" href="/static/vendor/webawesome/styles/layers.css">
+<link rel="stylesheet" href="/static/vendor/webawesome/styles/themes/default.css">
+<script type="module" src="/static/vendor/webawesome/webawesome.js"></script>
 <script src="/static/htmx.js" defer></script>
 <script src="/static/htmx-sse.js" defer></script>
 <script src="/static/app.js" defer></script>

@@ -936,3 +936,38 @@ main { overflow-wrap: anywhere; }
 .sound-line .icon-btn.small { width: 36px; height: 36px; }
 /* A single slider fills from the track's start to its handle's centre. */
 .slider-track:not(.pair)::after { left: 0; width: calc(10px + (100% - 20px) * var(--high, 0)); }
+
+/* Web Awesome components take the app's look (static/vendor/README).
+   Unlayered, so these win over the theme's layered tokens; they follow
+   light and dark through the app's own variables. */
+:root, .wa-dark, .wa-light {
+  --wa-font-family-body: Inter, sans-serif;
+  --wa-font-family-code: "JetBrains Mono", monospace;
+  --wa-color-brand-fill-loud: var(--accent);
+  --wa-color-brand-border-loud: var(--accent);
+  --wa-color-brand-on-loud: var(--accent-text);
+  --wa-color-brand-fill-normal: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  --wa-color-brand-on-normal: var(--accent);
+  --wa-color-surface-default: var(--surface);
+  --wa-color-surface-raised: var(--surface);
+  --wa-color-surface-lowered: var(--bg);
+  --wa-color-surface-border: var(--border);
+  --wa-color-text-normal: var(--text);
+  --wa-color-text-quiet: var(--muted);
+  --wa-form-control-activated-color: var(--accent);
+  --wa-form-control-background-color: var(--surface);
+  --wa-form-control-border-color: var(--control-border);
+  --wa-form-control-border-radius: 8px;
+  --wa-form-control-height: 44px;
+  --wa-form-control-value-color: var(--text);
+  --wa-form-control-label-color: var(--text);
+  --wa-form-control-placeholder-color: var(--muted);
+  --wa-focus-ring: 2px solid var(--accent);
+}
+/* Web Awesome controls in the app's rows */
+wa-slider.volume { width: 200px; flex: none; }
+wa-number-input.number { width: 96px; flex: none; }
+wa-number-input.number::part(input) { text-align: right; font-variant-numeric: tabular-nums; }
+.setting-row wa-select, .history-line wa-select { min-width: 160px; }
+.check-list { gap: 12px; }
+.check-list > form { padding-block: 8px; }

@@ -1254,7 +1254,7 @@ fn the_web_ui_pages_and_their_actions() {
     assert!(
         get("/workspaces")
             .2
-            .contains("aria-checked=\"false\" aria-labelledby=\"guests-default\"")
+            .contains(r#"<wa-switch data-bind="on" aria-labelledby="guests-default"></wa-switch>"#)
     );
 
     // No System default device: the OS's default output is marked, and it
@@ -1393,9 +1393,8 @@ fn the_web_ui_pages_and_their_actions() {
     );
     let (_, _, page) = get("/workspaces?open=default");
     assert!(
-        page.contains(
-            r#"role="checkbox" aria-checked="true"><span class="box" aria-hidden="true">"#
-        ) && page.contains("7 days"),
+        page.contains(r#"<wa-checkbox data-bind="keep_text" checked>"#)
+            && page.contains(r#"aria-label="Keep for" value="604800""#),
         "{page}"
     );
     assert!(!get("/history").2.contains("isn't kept"));
@@ -1424,7 +1423,10 @@ fn the_web_ui_pages_and_their_actions() {
         (server, page)
     };
     let (server, page) = restart();
-    assert!(page.contains("7 days"), "{page}");
+    assert!(
+        page.contains(r#"aria-label="Keep for" value="604800""#),
+        "{page}"
+    );
     drop(server);
 
     // An earlier version's settings.toml is imported once and renamed; its
@@ -1444,7 +1446,10 @@ fn the_web_ui_pages_and_their_actions() {
         .unwrap();
     }
     let (server, page) = restart();
-    assert!(page.contains("1 hour"), "{page}");
+    assert!(
+        page.contains(r#"aria-label="Keep for" value="3600""#),
+        "{page}"
+    );
     assert!(!data.join("settings.toml").exists());
     assert!(data.join("settings.toml.imported").exists());
     drop(server);
@@ -1736,7 +1741,8 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     // chosen; only an installed engine can be.
     let page = get("/workspaces").2;
     assert!(
-        page.contains(r#"<span class="option disabled current" role="option" aria-disabled="true" aria-selected="true">OS default</span>"#),
+        page.contains(r#"<wa-select data-bind="engine" aria-label="Engine" value="profile">"#)
+            && page.contains(r#"<wa-option value="profile" disabled>OS default</wa-option>"#),
         "{page}"
     );
     let (status, _, page) = post("/workspaces/blog-site/voice", "engine=espeak-ng");
@@ -2158,7 +2164,7 @@ fn the_cli_edits_the_store_and_the_running_server_applies_it() {
     )
     .2;
     assert!(
-        page.contains(r#"name="allow_text" value="1""#),
+        page.contains(r#"name="allow_text" value="0""#),
         "Allow any text is off: {page}"
     );
     drop(server);

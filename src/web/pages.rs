@@ -130,6 +130,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/stop", post(stop))
         .route("/test", post(test_sentence))
         .route("/items/{id}/skip", post(skip))
+        .route("/static/vendor/webawesome/{*path}", get(webawesome))
         .route("/static/htmx.js", get(htmx_js))
         .route("/static/htmx-sse.js", get(htmx_sse_js))
         .route("/static/app.js", get(app_js))
@@ -147,6 +148,33 @@ fn script(source: &'static str, cache: &'static str) -> Response {
             (header::CACHE_CONTROL, cache),
         ],
         source,
+    )
+        .into_response()
+}
+
+mod webawesome_files {
+    include!(concat!(env!("OUT_DIR"), "/webawesome.rs"));
+}
+
+/// Web Awesome's modules and theme, vendored (static/vendor/README).
+async fn webawesome(Path(path): Path<String>) -> Response {
+    let Some((_, body)) = webawesome_files::FILES
+        .iter()
+        .find(|(name, _)| *name == path)
+    else {
+        return (StatusCode::NOT_FOUND, "not found\n").into_response();
+    };
+    let kind = if path.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else {
+        "text/javascript; charset=utf-8"
+    };
+    (
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        *body,
     )
         .into_response()
 }
