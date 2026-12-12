@@ -7,6 +7,7 @@
 <main class="page settings workspaces">
 <h1 class="visually-hidden">Workspaces</h1>
 
+<div hidden data-devices-live hx-get="/workspaces" hx-trigger="sse:devices" hx-swap="none"></div>
 {% for workspace in workspaces %}
 <details class="fold-card" id="ws-{{ workspace.slug }}"{% if workspace.open %} open{% endif %}>
 <summary><span class="tile large">{{ crate::web::pages::icon("grid", 20)|safe }}</span><span class="two"><span class="ws-title inline-edit"><strong data-name>{{ workspace.name }}</strong><button class="icon-btn small" type="button" data-edit-name aria-label="Rename {{ workspace.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button><form class="inline-rename" method="post" action="/workspaces/{{ workspace.slug }}/rename"><input class="inline-field" name="name" required maxlength="64" value="{{ workspace.name }}" data-saved="{{ workspace.name }}" aria-label="Name of {{ workspace.name }}"></form>{% if workspace.is_default %}<span class="badge-pill blue">Default</span>{% endif %}</span><span>{{ workspace.summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
@@ -19,10 +20,12 @@
 
 <section class="group">
 <h3>Devices</h3>
+<div id="ws-{{ workspace.slug }}-devices" data-live>
 {% if workspace.devices.is_empty() %}<p class="note">No devices yet.</p>{% else %}
 <div class="pills" role="group" aria-label="Devices in {{ workspace.name }}">
 {% for chip in workspace.devices %}<form method="post" action="/workspaces/{{ workspace.slug }}/device"><input type="hidden" name="item" value="{{ chip.value }}"><input type="hidden" name="on" value="{% if chip.on %}0{% else %}1{% endif %}"><button class="pill{% if chip.dimmed %} dimmed{% endif %}" type="submit" aria-pressed="{% if chip.on %}true{% else %}false{% endif %}" title="{{ chip.label }}{% if chip.dimmed %} · Off{% endif %}"{% if chip.dimmed %} aria-description="Off"{% endif %}>{% if chip.on %}{{ crate::web::pages::icon("check", 14)|safe }}{% endif %}<span class="pill-text">{{ chip.label }}</span></button></form>{% endfor %}
 </div>{% endif %}
+</div>
 </section>
 
 <section class="group">
