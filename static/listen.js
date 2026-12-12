@@ -1,4 +1,4 @@
-// The listening page (design.md §7; poc-findings.md rounds 5–7). One page for
+// The listening page. One page for
 // every browser engine: no user-agent or engine detection.
 "use strict";
 
@@ -167,8 +167,8 @@ function listen(root) {
   // level was audible). 10 s is exactly 150 cycles starting and ending at
   // zero, so the loop has no seam.
   // A sine of amplitude A has mean power A²/2 (of full scale²).
-  // The keep-alive tone's level: −66 dBFS, tested on Android (poc-findings.md
-  // round 4: 23 min hidden and locked, no freeze, nothing heard).
+  // The keep-alive tone's level: −66 dBFS, tested on Android
+  // (23 min hidden and locked, no freeze, nothing heard).
   const LEVEL_DBFS = -66;
   function keepAliveWav() {
     const rate = 8000, samples = rate * 10, hz = 15;
@@ -207,7 +207,7 @@ function listen(root) {
   }
 
   // Needs a tap: play() was refused, audio stayed paused for over 5 s, or
-  // another app took over (design.md §7). A pause with retries running isn't.
+  // another app took over. A pause with retries running isn't.
   function needsTap() {
     return lostToOtherApp || playRefused || (pausedSince !== null && Date.now() - pausedSince > 5000);
   }
@@ -369,7 +369,7 @@ function listen(root) {
 
   // Recover by itself: after a system pause, and when the page comes back.
   // The system pausing the speech element means another app took the sound
-  // (iOS, poc-findings.md rounds 6 and 8); a lock never pauses it, and
+  // (on iOS); a lock never pauses it, and
   // Android pauses only the keep-alive. iOS may then report it playing again
   // while it stays silent, so it needs a tap until one comes.
   for (const element of [speech, keepalive]) {

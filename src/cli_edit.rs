@@ -1,7 +1,7 @@
-//! `agent-speak config` and `agent-speak edit` (design.md §9): the server's
+//! `agent-speak config` and `agent-speak edit`: the server's
 //! settings and each workspace, soundboard and device, edited from the
 //! command line through the store, as the web UI does. A running server
-//! notices and applies the change (MT-26).
+//! notices and applies the change.
 
 use std::{
     collections::BTreeMap,
@@ -691,7 +691,7 @@ mod tests {
     }
 
     /// `config set` takes TOML or a bare word, checks it as the web UI
-    /// does, and never prints a secret (design.md §9).
+    /// does, and never prints a secret.
     #[test]
     fn config_set_checks_and_never_prints_secrets() {
         let (_directory, store) = opened();

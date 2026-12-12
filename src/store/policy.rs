@@ -1,4 +1,4 @@
-//! One store (design.md §9): server settings, what a workspace's agents may
+//! One store: server settings, what a workspace's agents may
 //! play and how loud, each device's playback, and soundboards.
 
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use super::{
     clean_label, now, slug_from, unique_violation, valid_slug,
 };
 
-/// What a workspace's agents may play, and how loud (design.md §9). `None`
+/// What a workspace's agents may play, and how loud. `None`
 /// limits fall back to the server's defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspacePolicy {
@@ -68,7 +68,7 @@ impl WorkspacePolicy {
     }
 }
 
-/// One device's playback (design.md §9): a level for everything played
+/// One device's playback: a level for everything played
 /// there, and its queue. `None` falls back to the server's defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevicePlayback {
@@ -193,7 +193,7 @@ impl Store {
     }
 
     /// Changes whenever another process (the CLI) commits to the database;
-    /// a running server compares it to pick such changes up (design.md §9).
+    /// a running server compares it to pick such changes up.
     pub fn data_version(&self) -> Result<i64> {
         Ok(self
             .lock()

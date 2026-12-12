@@ -1,9 +1,9 @@
-//! The web server's request guards and router (security-model.md §5, §5.1, §12).
+//! The web server's request guards and router.
 //!
 //! Every request passes, in order:
 //! 1. **client resolution:** the peer address, or the forwarded client when the
 //!    peer is a trusted proxy (loopback, or `--trusted-proxy`);
-//! 2. **a well-formed `Host`**, any name (user, 2026-11-30): a server listening
+//! 2. **a well-formed `Host`**, any name: a server listening
 //!    beyond loopback with no password set is a deliberate choice, so names
 //!    aren't restricted. DNS rebinding is not blocked by name;
 //!    `--public-name` only widens the `Origin` rule (step 3);
@@ -36,7 +36,7 @@ use crate::{
     store::{Principal, Store},
 };
 
-/// Request bodies for `/mcp` and `/api` (security-model.md §12).
+/// Request bodies for `/mcp` and `/api`.
 pub const MAXIMUM_BODY_BYTES: usize = 128 * 1024;
 
 /// The policy is strict enough that pages can't run inline script or load
@@ -56,7 +56,7 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'
 pub struct WebPolicy {
     pub public_names: Vec<PublicName>,
     pub trusted_proxies: Vec<IpNet>,
-    /// Whether this server terminates TLS itself (phase 3).
+    /// Whether this server terminates TLS itself.
     pub tls: bool,
 }
 
@@ -299,7 +299,7 @@ pub struct McpAuth {
 }
 
 /// Who a `/mcp` request comes from, and the workspace its address names.
-/// Each tool call resolves its workspace from these (design.md §11.1).
+/// Each tool call resolves its workspace from these.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpCaller {
     /// An agent token, or none: a guest, told apart only by what the

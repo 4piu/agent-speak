@@ -44,7 +44,7 @@ pub enum PlaybackSource {
 }
 
 /// A validated request submitted to the single playback actor.
-/// One device's own playback (design.md §9), by device name (a lane): a
+/// One device's own playback, by device name (a lane): a
 /// level for everything played there, and limits below the server's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeviceLimits {
@@ -131,7 +131,7 @@ impl PlaybackJob {
         }
     }
 
-    /// Speech with a workspace's engine and voice (design.md §9).
+    /// Speech with a workspace's engine and voice.
     pub fn speech_with_voice_to(
         id: Uuid,
         text: impl Into<String>,
@@ -698,7 +698,7 @@ fn map_try_send_error(error: TrySendError<ActorMessage>) -> PlaybackError {
 }
 
 /// Who an item belongs to. Scoped status, cancellation and stop calls see
-/// only their own namespace (security-model.md §7).
+/// only their own namespace.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Namespace {
     /// stdio, the desktop HTTP transport, and the local control channel.
@@ -725,7 +725,7 @@ struct Pending {
 }
 
 /// One device's queue: its own active set and FIFO, so devices don't wait
-/// for each other (design.md §5).
+/// for each other.
 #[derive(Default)]
 struct Lane {
     active: HashSet<Uuid>,
@@ -2593,7 +2593,7 @@ mod tests {
         );
     }
 
-    /// Devices › Playback (design.md §9): a device's own queue is shorter
+    /// Devices › Playback: a device's own queue is shorter
     /// than the server's; other devices keep the server's.
     #[tokio::test]
     async fn a_device_keeps_its_own_queue_length() {

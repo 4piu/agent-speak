@@ -1,12 +1,10 @@
-// This browser as a speaker, inside the signed-in app (design.md §8, "One
-// app"). The shell around <main> stays put while htmx swaps pages, so the
+// This browser as a speaker, inside the signed-in app. The shell around <main> stays put while htmx swaps pages, so the
 // audio elements, the WebRTC connection and this script live across them.
 // There is no player: the header's sound button shows whether this browser
 // is listening. "Listen" makes it a device (or switches it on, or gives the
 // tap it needs); "Stop" switches it off, as its switch on Devices does.
 //
-// The connection code follows /static/listen.js (design.md §7;
-// poc-findings.md rounds 5–7); keep the two in step.
+// The connection code follows /static/listen.js; keep the two in step.
 "use strict";
 
 (function () {
@@ -62,8 +60,8 @@
   }
 
   // ---- Keep-alive tone (see listen.js for the numbers) -----------------
-  // The keep-alive tone's level: −66 dBFS, tested on Android (poc-findings.md
-  // round 4: 23 min hidden and locked, no freeze, nothing heard).
+  // The keep-alive tone's level: −66 dBFS, tested on Android
+  // (23 min hidden and locked, no freeze, nothing heard).
   const LEVEL_DBFS = -66;
   function keepAliveWav() {
     const rate = 8000, samples = rate * 10, hz = 15;
@@ -276,7 +274,7 @@
   });
 
   // The system pausing the speech element means another app took the sound
-  // (iOS, poc-findings.md rounds 6 and 8); a lock never pauses it, and
+  // (on iOS); a lock never pauses it, and
   // Android pauses only the keep-alive. iOS may then report it playing again
   // while it stays silent, so it needs a tap until one comes.
   for (const element of [speech, keepalive]) {

@@ -1,4 +1,4 @@
-//! Server settings (design.md §9): kept in the database, one row per dotted
+//! Server settings: kept in the database, one row per dotted
 //! key (`server.longest_sound_seconds`), each a TOML value, so the web UI
 //! and `agent-speak config get/set` share them. An earlier version's
 //! `settings.toml` is imported once, then renamed.
@@ -25,13 +25,13 @@ pub const SETTINGS_FILE: &str = "settings.toml";
 #[serde(deny_unknown_fields)]
 pub struct WebSettings {
     /// Earlier versions' server-wide History: read once, carried over to
-    /// the workspaces (design.md §11.3), and not written again.
+    /// the workspaces, and not written again.
     #[serde(default, skip_serializing)]
     pub history: HistorySettings,
     #[serde(default)]
     pub devices: DeviceGroupSettings,
     /// Settings › Engines: the OpenAI-compatible endpoint and the Hugging
-    /// Face token (design.md §9).
+    /// Face token.
     #[serde(default)]
     pub engines: crate::engines::EngineSettings,
     /// Settings › Server.
@@ -59,7 +59,7 @@ pub struct HistorySettings {
     pub retention_seconds: Option<i64>,
 }
 
-/// Settings › Server (design.md §9): ceilings that protect the machine.
+/// Settings › Server: ceilings that protect the machine.
 /// Missing values take the defaults below.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -242,7 +242,7 @@ pub fn is_secret(key: &str) -> bool {
     key.ends_with("api_key") || key.ends_with("token")
 }
 
-/// Put every device's saved playback in effect (design.md §9).
+/// Put every device's saved playback in effect.
 pub fn apply_device_playback(store: &Store) -> crate::store::Result<()> {
     let limits = store
         .device_playbacks()?
@@ -372,7 +372,7 @@ mod tests {
         (directory, file)
     }
 
-    /// One store (design.md §9): settings live in the database and come
+    /// One store: settings live in the database and come
     /// back after a restart; secrets included, but the activity log names
     /// only the keys.
     #[test]

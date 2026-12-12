@@ -169,7 +169,7 @@ async fn serve(
             .iter()
             .any(|output| output.kind == agent_speak::config::ServerOutputKind::Device)
     {
-        // Facts only (design.md §5.1): with --web, output settings live in
+        // Facts only: with --web, output settings live in
         // the web UI's store.
         eprintln!("profile [[outputs.devices]]: not used with --web; set outputs up in the web UI");
     }
@@ -181,7 +181,7 @@ async fn serve(
             );
         }
     }
-    // Engines installed from Settings (design.md §9), before the profile's
+    // Engines installed from Settings, before the profile's
     // engine starts.
     if let Some(web) = &plan.web {
         let data_dir = match &web.data_dir {
@@ -229,7 +229,7 @@ async fn run_transports(
             let store =
                 tokio::task::spawn_blocking(move || agent_speak::store::Store::open(&store_dir))
                     .await??;
-            // Server settings live in the database (design.md §9); an
+            // Server settings live in the database; an
             // earlier version's settings.toml is imported once.
             let store = std::sync::Arc::new(store);
             let settings = agent_speak::web::settings::SettingsFile::new(store.clone(), &data_dir);
@@ -239,7 +239,7 @@ async fn run_transports(
                     eprintln!(
                         "imported settings.toml into the database (renamed settings.toml.imported)"
                     );
-                    // History moved to each workspace (design.md §11.3).
+                    // History moved to each workspace.
                     if let Some(history) = earlier.earlier_history() {
                         store.adopt_history_policy(history)?;
                     }
@@ -257,7 +257,7 @@ async fn run_transports(
             for (workspace, policy) in store.history_policies()? {
                 server.activity().set_policy(workspace.get(), policy);
             }
-            // Facts only, as with the listening lines (design.md §13.1).
+            // Facts only, as with the listening lines.
             let signed_in = store.automatic_sign_in()?.is_some();
             let guests = store.accepts_guests(None)?;
             eprintln!(
@@ -278,8 +278,7 @@ async fn run_transports(
                 None => data_dir.join("audio"),
             };
             server.set_audio_dir(audio_dir.clone());
-            // The profile's audio cues become an ordinary soundboard, once
-            // (design.md §9).
+            // The profile's audio cues become an ordinary soundboard, once.
             let owner = store.ensure_owner()?;
             if !server.profile_audio_cues().is_empty()
                 && store.mark_imported("profile-audio-cues")?
@@ -445,7 +444,7 @@ fn initialize_diagnostics(level: LogLevel) -> Result<(), io::Error> {
         .with_writer(io::stderr)
         .with_ansi(false)
         .with_filter_reloading();
-    // Settings › Server › Server log changes it live (design.md §9).
+    // Settings › Server › Server log changes it live.
     let handle = builder.reload_handle();
     agent_speak::web::settings::on_log_level(move |level| {
         let _ = handle.reload(log_filter(level));

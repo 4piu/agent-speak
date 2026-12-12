@@ -1,4 +1,4 @@
-//! The signed-in web UI (design.md §8), built to the mockup canvas: Home
+//! The signed-in web UI: Home
 //! (first run and everyday), History, Devices, Agents and Settings. Pages
 //! are rendered on the server; htmx swaps the live parts of Home when the
 //! activity feed (`GET /events`, Server-Sent Events) says something changed.
@@ -60,10 +60,10 @@ pub struct AppSetup {
     pub server: AgentSpeakServer,
     pub streams: DeviceStreams,
     pub network: NetworkFacts,
-    /// Where Settings changes are saved (design.md §9).
+    /// Where Settings changes are saved.
     pub settings: Arc<crate::web::settings::SettingsFile>,
     pub data_dir: std::path::PathBuf,
-    /// Uploaded sounds (design.md §9).
+    /// Uploaded sounds.
     pub audio_dir: std::path::PathBuf,
 }
 
@@ -479,8 +479,8 @@ const DEVICE_LOOK_INTERVAL: Duration = Duration::from_secs(1);
 
 // ---- Shared view models ---------------------------------------------------
 
-/// The device states (design.md §8; Components board), as dot plus word.
-/// Paused (from the phone's lock screen) was added with the user's OK.
+/// The device states, as dot plus word, Paused (from the phone's lock
+/// screen) among them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
     Playing,
@@ -544,9 +544,9 @@ pub struct DeviceRow {
     /// Tags in use elsewhere, for the tag field's suggestions.
     pub suggestions: Vec<TagRow>,
     pub open: bool,
-    /// In no workspace: no agent can reach it (design.md §11.2).
+    /// In no workspace: no agent can reach it.
     pub no_workspace: bool,
-    /// Playback (design.md §9): master volume in percent, queue length,
+    /// Playback: master volume in percent, queue length,
     /// sounds at once, and the server's ceilings for the last two.
     pub master_volume: u32,
     pub queue_items: usize,
@@ -1041,7 +1041,7 @@ struct StopButton {
 
 pub struct ActivityView {
     /// This browser's own items, first and always shown, when it is a
-    /// device that's switched on (user, 2026-12-08).
+    /// device that's switched on.
     pub here: Option<Here>,
     /// With `here`: what plays on other devices, folded; else everything.
     pub playing: Vec<ItemRow>,
@@ -1080,7 +1080,7 @@ pub struct Here {
 
 /// Which device this browser is, as its pages last learnt: a display hint
 /// set by the page's script, not a credential (the device's own cookie
-/// stays on `/listen`, security-model.md §6.3). It only chooses which items
+/// stays on `/listen`). It only chooses which items
 /// Activity puts first, and only among the signed-in user's devices.
 const HERE_COOKIE: &str = "ask_here";
 
@@ -1182,7 +1182,7 @@ async fn activity(
                 groups.browsers()
             }
     });
-    // The guide is a tutorial with no memory of its own (user, 2026-12-08):
+    // The guide is a tutorial with no memory of its own:
     // it shows while the saved setup lacks a device or a way for agents to
     // connect, unless this browser skipped it.
     let guests = blocking(&state.store, |store| store.accepts_guests(None))
@@ -1718,7 +1718,7 @@ fn rename_clash(in_use: &InUse, key: &str, id: &str, label: &str) -> Option<&'st
     None
 }
 
-/// Tags: lowercase letters, digits and hyphens (Components board).
+/// Tags: lowercase letters, digits and hyphens.
 fn valid_tag(tag: &str) -> bool {
     !tag.is_empty()
         && tag.len() <= 32
@@ -1745,7 +1745,7 @@ fn with_tag(tags: &[String], action: &str, value: &str) -> Option<Vec<String>> {
     Some(tags)
 }
 
-/// Devices › Playback: saved, then in effect at once (design.md §9).
+/// Devices › Playback: saved, then in effect at once.
 async fn save_playback(
     state: &AppState,
     user: UserId,
@@ -2240,7 +2240,7 @@ pub struct WorkspaceCard {
     pub keep_text: bool,
     pub retention: String,
     pub retention_choices: Vec<Choice>,
-    /// Voice: the engine and voice it speaks with (design.md §9).
+    /// Voice: the engine and voice it speaks with.
     pub engine: String,
     pub engine_choices: Vec<Choice>,
     pub voice: String,
@@ -2250,7 +2250,7 @@ pub struct WorkspaceCard {
     /// Its engine installs more voices in Settings (Pocket TTS).
     pub more_voices: bool,
     pub open: bool,
-    /// Speech control (design.md §9).
+    /// Speech control.
     pub allow_text: bool,
     pub maximum_characters: usize,
     pub allow_boards: bool,
@@ -2309,7 +2309,7 @@ impl InstalledVoices {
         os: &crate::mcp::OsDefault,
     ) -> (String, Vec<Choice>, String, Vec<Choice>, Option<String>) {
         let current = chosen.map_or(PROFILE_ENGINE, |voice| voice.engine.as_str());
-        // What OS default speaks with; greyed out when it can't (§9).
+        // What OS default speaks with; greyed out when it can't.
         let os_label = if os.available {
             format!("OS default · {}", os.name)
         } else {
@@ -2621,9 +2621,9 @@ struct PolicyForm {
     maximum_volume: Option<u32>,
 }
 
-/// Workspaces › Speech control and volume (design.md §9). Each control
+/// Workspaces › Speech control and volume. Each control
 /// sends only its own fields; the rest stay as saved. Connected agents
-/// are told their tools may have changed (MT-27).
+/// are told their tools may have changed.
 async fn workspace_policy(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
@@ -2990,7 +2990,7 @@ async fn connect_agent(
             return agents_page(&state, user, None, Some(message), false).await;
         }
     };
-    // A limited agent's command names its workspace's address (§11.2).
+    // A limited agent's command names its workspace's address.
     let url = match &limited_to {
         Some(slug) => format!("{}/w/{slug}", mcp_url(&headers, &client)),
         None => mcp_url(&headers, &client),
@@ -3249,7 +3249,7 @@ fn audit_text(entry: &AuditEntry) -> String {
     }
 }
 
-// ---- Engines (design.md §9; security-model.md §9.1) -------------------------
+// ---- Engines -------------------------
 
 /// An install or update running, or one that ended with an error.
 #[derive(Clone, Debug)]
@@ -3299,7 +3299,7 @@ pub enum EngineEdit {
 }
 
 /// Settings › Engines › Pocket TTS › Set up: the model (gated on Hugging
-/// Face) and the curated voices, each with its license (design.md §9).
+/// Face) and the curated voices, each with its license.
 pub struct PocketForm {
     pub needs_model: bool,
     pub model_size: String,
@@ -3321,7 +3321,7 @@ pub struct PocketVoiceRow {
 }
 
 /// `candidate` is a later version than `installed` (dotted numbers). A
-/// newer dev build installed by hand isn't "updated" back (design.md §9).
+/// newer dev build installed by hand isn't "updated" back.
 fn newer_version(candidate: &str, installed: &str) -> bool {
     let parts = |version: &str| -> Vec<u64> {
         version
@@ -3664,7 +3664,7 @@ async fn change_engine(
         }
         "remove" => {
             // Workspaces speaking with it (chosen, or through OS default)
-            // must switch first; otherwise it is stopped, then removed (§9).
+            // must switch first; otherwise it is stopped, then removed.
             let os = state.setup.server.os_default();
             let os_default = os.available && os.engine.as_deref() == Some(release.slug);
             let users = blocking(&state.store, move |store| {
@@ -3938,8 +3938,8 @@ struct ServerForm {
     log_level: Option<String>,
 }
 
-/// Settings › Server: saved in the database and in effect at once
-/// (design.md §9). A form sends either the numbers or the log level.
+/// Settings › Server: saved in the database and in effect at once.
+/// A form sends either the numbers or the log level.
 async fn save_server_settings(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
@@ -4257,7 +4257,7 @@ impl Who {
     }
 }
 
-/// Settings › Server (design.md §9): ceilings that protect the machine.
+/// Settings › Server: ceilings that protect the machine.
 pub struct ServerFold {
     pub longest_sound: u64,
     pub upload_seconds: u64,
@@ -4324,8 +4324,7 @@ impl AppState {
     }
 }
 
-/// Settings › Account (design.md §10.2): the password and the browsers
-/// signed in, as the mockup shows.
+/// Settings › Account: the password and the browsers signed in.
 pub struct AccountFold {
     pub name: String,
     pub has_password: bool,
@@ -4433,7 +4432,7 @@ async fn settings_page(
     )
 }
 
-// ── Sounds (design.md §9): the user's soundboards ──────────────────────
+// ── Sounds: the user's soundboards ──────────────────────
 
 pub struct BoardCard {
     pub slug: String,
@@ -4677,7 +4676,7 @@ async fn change_board(
 
 /// Sounds › Upload: the file is the request body, its name in
 /// `X-File-Name` (the item's name). Checked, then kept under a name the
-/// server chooses (design.md §9).
+/// server chooses.
 async fn upload_sound(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,

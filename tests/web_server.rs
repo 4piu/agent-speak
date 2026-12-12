@@ -39,7 +39,7 @@ struct Server {
 }
 
 impl Server {
-    /// security-model §6: no secret appears in the server log. Each secret
+    /// No secret appears in the server log. Each secret
     /// is checked by its value, without a cookie's `name=` part.
     fn assert_log_free_of(&self, secrets: &[&str]) {
         let log = self.log.lock().unwrap().join("\n");
@@ -394,7 +394,7 @@ fn signing_in_and_out_of_the_web_ui() {
         403
     );
 
-    // One user: the form asks only for the password (design.md §10.2).
+    // One user: the form asks only for the password.
     let login = exchange(port, "GET", "/login", &[], "").2;
     assert!(!login.contains("Username"), "{login}");
     let (status, head) = request(
@@ -452,7 +452,7 @@ fn signing_in_and_out_of_the_web_ui() {
     assert!(head.contains("retry-after:"));
 }
 
-/// Settings › Account (design.md §10.2): the browsers signed in, signing
+/// Settings › Account: the browsers signed in, signing
 /// another one out, and changing the password with the current one, after
 /// which only the browser that changed it stays signed in.
 #[test]
@@ -759,7 +759,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     }
 
     // Its switch on Devices: off, then on again. An open page hears of it
-    // at once (design.md §8: live status), not at its next load.
+    // at once (live status), not at its next load.
     let mut feed = open_feed(port, &session);
     let both = format!("{session}; {phone}");
     assert_eq!(
@@ -903,7 +903,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         400
     );
     assert_eq!(post("/listen/report", &json(&phone), "not json").0, 400);
-    // security-model §8: the reported output name is untrusted text: control
+    // The reported output name is untrusted text: control
     // characters go, it is cut to 128 characters, and Devices shows it escaped.
     let output = format!("<b>Bo\\u0007se</b>{}", "x".repeat(300));
     let named = format!(r#"{{"state":"ready","output":"{output}"}}"#);
@@ -965,7 +965,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert!(page.contains("works once"), "{page}");
     assert_eq!(post("/listen/offer", &sdp(&tablet), BROWSER_OFFER).0, 201);
 
-    // security-model §6.3: failed attempts are rate-limited per address. The
+    // Failed attempts are rate-limited per address. The
     // reused code above was the first failure; after three free ones, even a
     // valid code waits.
     for wrong in ["AAAAAAAAAA", "BBBBBBBBBB", "CCCCCCCCCC"] {
@@ -1146,7 +1146,7 @@ fn the_web_ui_pages_and_their_actions() {
     };
 
     // The setup guide is a tutorial shown only while the saved setup lacks
-    // a device or a way for agents to connect (user, 2026-12-08). A fresh
+    // a device or a way for agents to connect. A fresh
     // server has this computer's output and accepts agents without a key,
     // so it opens on Activity.
     assert!(!get("/").2.contains("Let's get your agents talking"));
@@ -1353,7 +1353,7 @@ fn the_web_ui_pages_and_their_actions() {
         !page.contains("Built-in Audio") && page.contains("Add phone"),
         "{page}"
     );
-    // Kept in the database now (design.md §9), not a settings file.
+    // Kept in the database now, not a settings file.
     assert!(!data.join("settings.toml").exists());
     assert_eq!(post("/devices/groups", "group=browsers&action=off").0, 303);
     assert!(!get("/devices").2.contains("Add phone"));
@@ -1388,7 +1388,7 @@ fn the_web_ui_pages_and_their_actions() {
     let (_, _, body) = play_test();
     assert!(body.contains("Playing on Desk"), "by display name: {body}");
 
-    // Engines (security-model.md §9.1): our engines are listed, and the
+    // Engines: our engines are listed, and the
     // browser can only name one of them.
     let page = get("/settings?open=engines").2;
     for name in ["eSpeak NG", "Pocket TTS", "OpenAI-compatible"] {
@@ -1400,7 +1400,7 @@ fn the_web_ui_pages_and_their_actions() {
     );
     assert_eq!(post("/settings/engines/espeak-ng/run", "").0, 404);
 
-    // History, per workspace (design.md §11.3): "Keep speech text for"
+    // History, per workspace: "Keep speech text for"
     // a choice of time.
     assert_eq!(post("/workspaces/default/history", "keep_text=1").0, 303);
     assert_eq!(
@@ -1446,7 +1446,7 @@ fn the_web_ui_pages_and_their_actions() {
     drop(server);
 
     // An earlier version's settings.toml is imported once and renamed; its
-    // server-wide History is carried over to every workspace (§11.3, §9).
+    // server-wide History is carried over to every workspace.
     std::fs::write(
         data.join("settings.toml"),
         "[history]\nkeep_text = true\nretention_seconds = 3600\n",
@@ -1636,9 +1636,9 @@ fn capabilities_call(workspace: Option<&str>) -> String {
     )
 }
 
-/// design.md §11.1: a call's workspace comes from the address, else the
+/// A call's workspace comes from the address, else the
 /// `workspace` argument, else the default; the agent's assignments are
-/// the boundary. Managed on the Workspaces tab (§11.3).
+/// the boundary. Managed on the Workspaces tab.
 #[test]
 #[cfg_attr(
     not(debug_assertions),
@@ -1752,7 +1752,7 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     );
     assert!(get("/agents").2.contains("Limited to Blog site"));
 
-    // Voice (design.md §9): a workspace starts on OS default. Here
+    // Voice: a workspace starts on OS default. Here
     // nothing speaks for it, so it is shown greyed out and can't be
     // chosen; only an installed engine can be.
     let page = get("/workspaces").2;
@@ -1769,8 +1769,7 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     assert!(page.contains("OS default can"), "{page}");
 
     // A device that can't play right now (switched off itself, or its
-    // group switched off) stays listed and assignable, dimmed (user,
-    // 2026-12-11).
+    // group switched off) stays listed and assignable, dimmed.
     let chip = |page: &str, name: &str| {
         let end = page.find(&format!(">{name}</span></button>")).unwrap();
         let start = page[..end].rfind("<button").unwrap();
@@ -1811,9 +1810,9 @@ fn stream_shows(stream: &mut TcpStream, needle: &str, within: Duration) -> bool 
     false
 }
 
-/// Speech control and volume are per workspace (design.md §9): its agents
+/// Speech control and volume are per workspace: its agents
 /// see and may call only what it allows, at volumes in its range, and a
-/// connected agent is told when that changes (MT-27).
+/// connected agent is told when that changes.
 #[test]
 fn a_workspace_controls_what_its_agents_play() {
     let directory = tempfile::tempdir().unwrap();
@@ -1973,7 +1972,7 @@ fn test_wav(seconds: u32) -> Vec<u8> {
     bytes
 }
 
-/// Soundboards (design.md §9): the user's own, built on Sounds from
+/// Soundboards: the user's own, built on Sounds from
 /// phrases and uploads; a workspace's agents play from the boards it
 /// allows, by item ID, and from nothing else.
 #[test]
@@ -2087,8 +2086,8 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
     drop(server);
 }
 
-/// One store (design.md §9): `config set` and `edit` write through the
-/// store, and a running server applies them without a restart (MT-26).
+/// One store: `config set` and `edit` write through the
+/// store, and a running server applies them without a restart.
 /// `edit` behaves as `crontab -e`: an invalid edit reopens with the errors
 /// as comments, and quitting then changes nothing.
 #[cfg(unix)]
@@ -2186,7 +2185,7 @@ fn the_cli_edits_the_store_and_the_running_server_applies_it() {
     drop(server);
 }
 
-/// An agent without a key is told it needs one (dogfooding, 2026-12-12):
+/// An agent without a key is told it needs one:
 /// on `/mcp`, and on the OAuth addresses MCP clients try next, which
 /// earlier answered "cross-origin requests are not allowed".
 #[test]

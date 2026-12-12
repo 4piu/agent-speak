@@ -1,4 +1,4 @@
-//! The device stream engine (design.md §6.1): one continuous audio stream per
+//! The device stream engine: one continuous audio stream per
 //! browser device, encoded once and fanned out to every connection.
 //!
 //! A browser device is a rodio mixer, like a sound card's, so players, gain
@@ -32,7 +32,7 @@ use super::PlaybackError;
 
 /// The stream's sample rate. Opus accepts 8, 12, 16, 24 or 48 kHz.
 pub const STREAM_SAMPLE_RATE: u32 = 16_000;
-/// Opus target bitrate for speech (design.md §6.3).
+/// Opus target bitrate for speech.
 pub const STREAM_BITRATE: i32 = 20_000;
 const FRAME: Duration = Duration::from_millis(20);
 const FRAME_SAMPLES: usize = (STREAM_SAMPLE_RATE / 50) as usize;

@@ -1,11 +1,11 @@
-//! Recent playback activity, in memory, for the web UI (design.md §8):
+//! Recent playback activity, in memory, for the web UI:
 //! what's speaking now, the queue, and History. Each item records who sent
 //! it, where it went and how it ended.
 //!
 //! Activity is kept for a window (24 hours by default). Spoken text shows
 //! while an item is live; once it ends, the text is kept only when "Keep
 //! speech text" is on (off by default). In web mode each workspace has its
-//! own setting (design.md §11.3); other items follow the server-wide one.
+//! own setting; other items follow the server-wide one.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -351,7 +351,7 @@ mod tests {
         assert!(activity.recent(None, 10).is_empty());
     }
 
-    /// design.md §11.3: each workspace keeps its own history: text only
+    /// Each workspace keeps its own history: text only
     /// where "Keep speech text" is on, for its chosen time; without text,
     /// who, when and where stay for a day.
     #[test]

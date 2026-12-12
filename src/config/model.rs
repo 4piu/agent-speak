@@ -29,7 +29,7 @@ pub struct ProfileConfig {
 }
 
 /// The audio outputs of the machine Agent Speak runs on, each a device that
-/// agents address by name or tag (design.md §5, §5.1). Browser devices come
+/// agents address by name or tag. Browser devices come
 /// from the web UI, not the profile.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +39,7 @@ pub struct OutputsConfig {
 }
 
 /// With no outputs named, the OS's default output at startup is switched
-/// on (design.md §5.1); everything else is discovered, switched off.
+/// on; everything else is discovered, switched off.
 impl Default for OutputsConfig {
     fn default() -> Self {
         Self {
@@ -61,8 +61,8 @@ pub struct ServerOutputConfig {
     pub device_id: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Outputs are discovered on the host; an entry here only overrides one
-    /// (design.md §5.1). Listing an output switches it on unless this says
+    /// Outputs are discovered on the host; an entry here only overrides one.
+    /// Listing an output switches it on unless this says
     /// otherwise; unlisted hardware stays off.
     #[serde(default = "enabled_by_default", skip_serializing_if = "is_true")]
     pub enabled: bool,
@@ -345,7 +345,7 @@ pub struct EffectiveCapabilities {
     pub playback: PlaybackCapabilities,
     pub tts: TtsCapabilities,
     pub history_enabled: bool,
-    /// The workspace this call acts in, on a web server (design.md §11.1).
+    /// The workspace this call acts in, on a web server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceSummary>,
     /// On the plain address: the workspaces this agent may name with the
