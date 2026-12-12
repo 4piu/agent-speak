@@ -12,7 +12,7 @@ agent-speak serve --http 127.0.0.1:8787 --web
 Open <http://127.0.0.1:8787>. The first time, you're signed in automatically,
 and there's one workspace, *Default*.
 
-![The Workspaces page](images/workspaces-light.png)
+![The Devices page](images/devices-light.png)
 
 ## The pages
 
@@ -32,6 +32,8 @@ and there's one workspace, *Default*.
   play by name.
 - **Settings**: speech engines (install, update, choose), your password and
   signed-in browsers, network addresses, limits, and the activity log.
+
+![The Workspaces page](images/workspaces-light.png)
 
 ## Where settings are kept
 

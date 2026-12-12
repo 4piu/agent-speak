@@ -626,7 +626,9 @@ pub struct ItemRow {
 /// A failure message, said plainly.
 fn failure_reason(error: &str) -> &'static str {
     let error = error.to_ascii_lowercase();
-    if error.contains("output") {
+    if error.contains("nothing listening") {
+        "nothing was listening"
+    } else if error.contains("output") {
         "the speaker couldn't be used"
     } else if error.contains("timed out") {
         "it took too long"

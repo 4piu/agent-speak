@@ -10,8 +10,8 @@ or on your phone, even when it's locked.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/devices-light.png" alt="Devices page, light theme"></td>
-    <td width="50%"><img src="docs/images/devices-dark.png" alt="Devices page, dark theme"></td>
+    <td width="50%"><img src="docs/images/activity-light.png" alt="Activity page with speech playing, light theme"></td>
+    <td width="50%"><img src="docs/images/activity-dark.png" alt="Activity page with speech playing, dark theme"></td>
   </tr>
 </table>
 <table>
