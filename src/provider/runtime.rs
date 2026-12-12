@@ -1655,6 +1655,7 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
     use super::*;
+    #[cfg(unix)]
     use crate::{
         playback::BackendCompletion,
         test_support::{WAIT, engine_turn},
