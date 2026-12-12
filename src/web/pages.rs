@@ -3008,7 +3008,8 @@ async fn change_engine(
     else {
         return (StatusCode::NOT_FOUND, "no such engine\n").into_response();
     };
-    let back_here = || done(&headers, "/settings?open=engines#engines");
+    // The fold re-renders with the job, and polls while it runs.
+    let back_here = || back("/settings?open=engines#engines");
     match action.as_str() {
         "install" | "update" => {
             {

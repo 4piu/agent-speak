@@ -1,4 +1,4 @@
-<div class="fold-body engines" id="engines-body"{% if engines.busy %} hx-get="/fragments/engines" hx-trigger="every 1s" hx-select="unset" hx-swap="outerHTML"{% endif %}>
+<div class="fold-body engines" id="engines-body"{% if engines.busy %} hx-get="/fragments/engines" hx-trigger="every 1s" hx-target="this" hx-select="unset" hx-swap="outerHTML"{% endif %}>
 {% for row in engines.rows %}
 <div class="engine-row">
 <span class="two"><strong>{{ row.name }}</strong><span>{{ row.detail }}{% if row.in_use %} · In use{% endif %}</span></span>
