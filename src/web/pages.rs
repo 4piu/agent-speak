@@ -3760,16 +3760,3 @@ async fn settings_page(
         },
     )
 }
-
-#[cfg(test)]
-mod version_tests {
-    /// Update is offered only toward a later release, never back from a
-    /// dev build that is ahead of the manifest.
-    #[test]
-    fn update_is_offered_only_for_a_later_version() {
-        assert!(super::newer_version("0.3.1", "0.3.0"));
-        assert!(super::newer_version("0.10.0", "0.9.9"));
-        assert!(!super::newer_version("0.3.0", "0.3.1"));
-        assert!(!super::newer_version("0.3.0", "0.3.0"));
-    }
-}

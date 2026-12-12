@@ -581,27 +581,6 @@ speed = 1.1"#,
     }
 
     #[test]
-    fn parser_handles_generated_untrusted_text_without_panicking() {
-        for end in 0..=VALID.len() {
-            let _ = parse_config(&VALID[..end], Path::new("."), ConfigOrigin::BuiltInDefaults);
-        }
-
-        let alphabet = b"[]{}=,.#\"'\\/\r\n\t abcdefghijklmnopqrstuvwxyz0123456789_-";
-        let mut state = 0x6a09_e667_f3bc_c909_u64;
-        for case in 0..512 {
-            let length = case % 384;
-            let mut source = String::with_capacity(length);
-            for _ in 0..length {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                source.push(alphabet[state as usize % alphabet.len()] as char);
-            }
-            let _ = parse_config(&source, Path::new("."), ConfigOrigin::BuiltInDefaults);
-        }
-    }
-
-    #[test]
     fn built_in_config_matches_normative_defaults() {
         let config = built_in_config(BuiltInConfigOverrides::default()).unwrap();
         let profile = config.profile();

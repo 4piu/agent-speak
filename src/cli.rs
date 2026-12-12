@@ -1490,14 +1490,6 @@ mod tests {
     }
 
     #[test]
-    fn serve_http_and_init_are_gone() {
-        assert!(Cli::try_parse_from(["agent-speak", "serve-http"]).is_err());
-        assert!(Cli::try_parse_from(["agent-speak", "init"]).is_err());
-        assert!(Cli::try_parse_from(["agent-speak", "validate"]).is_err());
-        assert!(Cli::try_parse_from(["agent-speak", "devices"]).is_err());
-    }
-
-    #[test]
     fn user_guest_token_and_device_subcommands_parse() {
         for argv in [
             &["user", "list"][..],

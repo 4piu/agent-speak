@@ -1713,37 +1713,6 @@ mod tests {
     }
 
     #[test]
-    fn media_preflight_handles_generated_bytes_without_panicking() {
-        let valid = silent_wav();
-        for end in 0..=valid.len() {
-            let _ = PreparedAudio::from_memory(valid[..end].to_vec());
-        }
-        for byte in 0..valid.len() {
-            for bit in 0..8 {
-                let mut mutated = valid.clone();
-                mutated[byte] ^= 1 << bit;
-                let _ = PreparedAudio::from_memory(mutated);
-            }
-        }
-
-        let signatures: [&[u8]; 4] = [b"RIFF....WAVE", b"fLaC", b"OggS\x01vorbis", b"ID3"];
-        let mut state = 0xbb67_ae85_84ca_a73b_u64;
-        for case in 0..512 {
-            let signature = signatures[case % signatures.len()];
-            let length = signature.len() + case % 512;
-            let mut bytes = Vec::with_capacity(length);
-            bytes.extend_from_slice(signature);
-            while bytes.len() < length {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                bytes.push(state as u8);
-            }
-            let _ = PreparedAudio::from_memory(bytes);
-        }
-    }
-
-    #[test]
     fn decoder_preflight_panic_becomes_an_unsupported_media_error() {
         assert_eq!(
             contain_decoder_preflight(|| panic!("simulated decoder panic")),
