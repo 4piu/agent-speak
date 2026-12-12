@@ -2144,6 +2144,7 @@ while True:
         .find(|path| Path::new(path).is_file())
     }
 
+    #[cfg(unix)]
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }

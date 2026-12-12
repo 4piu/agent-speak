@@ -666,7 +666,7 @@ impl Engines {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn from(data_dir: &Path, releases: &str) -> Self {
         Self {
             root: data_dir.join("engines"),
