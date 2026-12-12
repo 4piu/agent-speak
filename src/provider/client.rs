@@ -2001,14 +2001,7 @@ mod tests {
     #[test]
     fn failed_handshake_terminates_and_reaps_provider() {
         let _turn = crate::test_support::engine_turn();
-        let interpreter = [
-            "/usr/bin/python3",
-            "/usr/local/bin/python3",
-            "/opt/homebrew/bin/python3",
-        ]
-        .into_iter()
-        .find(|path| Path::new(path).is_file());
-        let Some(interpreter) = interpreter else {
+        let Some(interpreter) = crate::test_support::python() else {
             return;
         };
         let directory = tempfile::tempdir().unwrap();
@@ -2052,14 +2045,7 @@ time.sleep(60)
     #[test]
     fn shutdown_rejects_a_nonzero_provider_exit() {
         let _turn = crate::test_support::engine_turn();
-        let interpreter = [
-            "/usr/bin/python3",
-            "/usr/local/bin/python3",
-            "/opt/homebrew/bin/python3",
-        ]
-        .into_iter()
-        .find(|path| Path::new(path).is_file());
-        let Some(interpreter) = interpreter else {
+        let Some(interpreter) = crate::test_support::python() else {
             return;
         };
         let directory = tempfile::tempdir().unwrap();
@@ -2101,14 +2087,7 @@ sys.exit(7)
     #[test]
     fn fake_provider_completes_management_handshake_initialize_validate_and_shutdown() {
         let _turn = crate::test_support::engine_turn();
-        let interpreter = [
-            "/usr/bin/python3",
-            "/usr/local/bin/python3",
-            "/opt/homebrew/bin/python3",
-        ]
-        .into_iter()
-        .find(|path| Path::new(path).is_file());
-        let Some(interpreter) = interpreter else {
+        let Some(interpreter) = crate::test_support::python() else {
             return;
         };
         let directory = tempfile::tempdir().unwrap();

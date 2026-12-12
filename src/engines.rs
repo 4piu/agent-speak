@@ -1032,16 +1032,6 @@ mod tests {
 
     const TARGET_FOR_TESTS: &str = "x86_64-unknown-linux-gnu";
 
-    fn python() -> Option<&'static str> {
-        [
-            "/usr/bin/python3",
-            "/usr/local/bin/python3",
-            "/opt/homebrew/bin/python3",
-        ]
-        .into_iter()
-        .find(|path| Path::new(path).is_file())
-    }
-
     /// An engine that answers the handshake with a protocol major.
     fn fake_engine(interpreter: &str, major: u64) -> String {
         format!(
@@ -1164,7 +1154,9 @@ if shutdown: write({{'kind':'response','id':shutdown['id'],'result':{{'accepted'
         if TARGET != Some(TARGET_FOR_TESTS) {
             return;
         }
-        let Some(python) = python() else { return };
+        let Some(python) = crate::test_support::python() else {
+            return;
+        };
         let good_one = archive("fake", "1.0.0", &fake_engine(python, 2));
         let good_two = archive("fake", "2.0.0", &fake_engine(python, 2));
         let old_protocol = archive("fake", "3.0.0", &fake_engine(python, 1));

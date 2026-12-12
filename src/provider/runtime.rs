@@ -2224,24 +2224,13 @@ while True:
     }
 
     #[cfg(unix)]
-    fn python_interpreter() -> Option<&'static str> {
-        [
-            "/usr/bin/python3",
-            "/usr/local/bin/python3",
-            "/opt/homebrew/bin/python3",
-        ]
-        .into_iter()
-        .find(|path| Path::new(path).is_file())
-    }
-
-    #[cfg(unix)]
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     #[cfg(unix)]
     fn write_runtime_provider(directory: &Path, mode: &str) -> Option<PathBuf> {
-        let interpreter = python_interpreter()?;
+        let interpreter = crate::test_support::python()?;
         let executable = directory.join(format!("utterpipe-runtime-{mode}"));
         let source = FAKE_RUNTIME_PROVIDER
             .replace("__PYTHON__", interpreter)
