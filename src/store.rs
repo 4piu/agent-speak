@@ -1645,6 +1645,34 @@ impl<'a> UserScope<'a> {
         Ok(tokens)
     }
 
+    /// Rename an agent. Its key, workspaces and history stay; the agent
+    /// itself never sees the name.
+    pub fn rename_token(&self, name: &str, new_name: &str, actor: &str) -> Result<()> {
+        check_name(new_name)?;
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let renamed = transaction.execute(
+            "UPDATE agent_tokens SET name = ?3
+             WHERE user_id = ?1 AND name = ?2 AND revoked_at IS NULL",
+            params![self.user.0, name, new_name],
+        );
+        match renamed {
+            Ok(0) => return Err(StoreError::NotFound(format!("agent `{name}`"))),
+            Ok(_) => {}
+            Err(error) => return Err(unique_violation(error, || format!("agent `{new_name}`"))),
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            None,
+            actor,
+            "token.rename",
+            &format!("{name} → {new_name}"),
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn revoke_token(&self, name: &str, actor: &str) -> Result<()> {
         let mut connection = self.store.lock();
         let transaction = connection.transaction()?;
@@ -2952,6 +2980,39 @@ mod tests {
             store.workspaces_using("espeak-ng", None, true).unwrap(),
             ["Default"]
         );
+    }
+
+    /// An agent can be renamed; its key keeps working and names stay unique.
+    #[test]
+    fn an_agent_is_renamed_and_keeps_its_key() {
+        let store = Store::open_in_memory().unwrap();
+        let owner = store.ensure_owner().unwrap();
+        let user = store.user(owner.id);
+        let secret = user.create_token("laptop", None, "owner").unwrap();
+        user.create_token("desk", None, "owner").unwrap();
+        assert!(matches!(
+            user.rename_token("laptop", "desk", "owner"),
+            Err(StoreError::AlreadyExists(_))
+        ));
+        assert!(matches!(
+            user.rename_token("laptop", "no spaces", "owner"),
+            Err(StoreError::InvalidName(_))
+        ));
+        user.rename_token("laptop", "work-laptop", "owner").unwrap();
+        assert!(
+            store
+                .authenticate_agent(secret.expose(), None)
+                .unwrap()
+                .is_some()
+        );
+        let names: Vec<String> = user
+            .tokens()
+            .unwrap()
+            .into_iter()
+            .map(|token| token.name)
+            .collect();
+        assert!(names.contains(&"work-laptop".to_owned()), "{names:?}");
+        assert!(!names.contains(&"laptop".to_owned()));
     }
 
     #[test]

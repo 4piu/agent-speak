@@ -755,8 +755,8 @@ a.wide-button:hover { color: var(--text); }
 .workspaces .group-end { padding-top: 16px; border-top: 1px solid var(--divider); }
 .workspaces .setting-row .text { color: var(--text-2); }
 .workspaces .label-line { display: flex; align-items: center; gap: 2px; }
-.workspaces .rename { display: flex; gap: 8px; align-items: center; }
-.workspaces .rename .text-field { max-width: 320px; }
+form.rename:not([hidden]) { display: flex; gap: 8px; align-items: center; }
+form.rename .text-field { max-width: 320px; }
 .address { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
 .address pre { flex: 1; min-width: 0; margin: 0; font: 13px "JetBrains Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .address .copy .icon-btn { width: 36px; height: 36px; border: 0; background: none; color: var(--text-2); }

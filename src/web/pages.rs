@@ -92,6 +92,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/agents", get(agents).post(connect_agent))
         .route("/agents/guests", post(set_guests))
         .route("/agents/{name}/remove", post(remove_agent))
+        .route("/agents/{name}/rename", post(rename_agent))
         .route("/workspaces", get(workspaces).post(create_workspace))
         .route("/workspaces/{slug}/test", post(workspace_test))
         .route("/workspaces/{slug}/{action}", post(change_workspace))
@@ -2671,6 +2672,43 @@ async fn connect_agent(
     response
 }
 
+#[derive(Deserialize)]
+struct RenameForm {
+    name: String,
+}
+
+async fn rename_agent(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RenameForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/agents");
+    let user = session.user.id;
+    let actor = session.user.name.clone();
+    let new_name = form.name.trim().to_owned();
+    if new_name == name {
+        return back("/agents");
+    }
+    let renamed = blocking(&state.store, {
+        let new_name = new_name.clone();
+        move |store| store.user(user).rename_token(&name, &new_name, &actor)
+    })
+    .await;
+    match renamed {
+        Ok(()) => back("/agents"),
+        Err(_) => {
+            let message = if crate::config::valid_entry_id(&new_name) {
+                format!("An agent named “{new_name}” already exists.")
+            } else {
+                "Use letters, digits, “.”, “_” or “-”, starting with a letter or digit.".to_owned()
+            };
+            agents_page(&state, user, None, Some(message), false).await
+        }
+    }
+}
+
 async fn remove_agent(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
@@ -2836,6 +2874,7 @@ fn audit_text(entry: &AuditEntry) -> String {
         "output.save" => format!("Changed output {detail}"),
         "token.create" => format!("Connected agent {detail}"),
         "token.revoke" => format!("Removed agent {detail}"),
+        "token.rename" => format!("Renamed agent {detail}"),
         "guest.enable" => "Allowed agents without a key".into(),
         "guest.disable" => "Refused agents without a key".into(),
         "reach.set" => format!("Agents can reach: {detail}"),
