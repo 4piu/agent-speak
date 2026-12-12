@@ -40,6 +40,7 @@ reproduce it. Fixes go into the latest release only.
   your browser into reaching the server. Set a password with
   `agent-speak user password` if that matters to you, and always before
   listening on a network.
-- **Guest agents** (agents without a key) can use any workspace that allows
-  guests. The default workspace does at first. Turn it off with
-  `agent-speak guest disable` or per workspace.
+- **Anonymous agents** (agents without a key) can use any workspace with
+  **Anonymous agents** switched on. The default workspace has it on at first.
+  Switch it off on **Workspaces**; `agent-speak guest disable` does it for the
+  default workspace.

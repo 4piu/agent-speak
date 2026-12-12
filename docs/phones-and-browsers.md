@@ -10,8 +10,8 @@ Pick one of these:
 
 - **On the phone:** open the server's address, sign in if you set a password,
   and choose **Listen on this device**.
-- **From a screen that's already signed in:** on **Devices**, choose **Add a
-  device**, then scan the code with the phone's camera. No camera? Choose
+- **From a screen that's already signed in:** on **Devices**, choose **Add
+  phone**, then scan the code with the phone's camera. No camera? Choose
   **Use a code** on the phone and type the code instead. A code works once,
   for 10 minutes.
 
