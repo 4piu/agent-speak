@@ -989,3 +989,8 @@ wa-switch:state(checked)::part(control) { background: var(--accent); border-colo
 /* Info tooltips (wa-tooltip): the app's text size, a readable width */
 wa-tooltip { --max-width: 260px; font-size: 13px; }
 .info { cursor: pointer; }
+/* Tooltips stay dark in both themes. The theme's default inverts them,
+   which in dark mode made a bright white box; there, a raised grey with a
+   border sets them apart instead. */
+:root, .wa-light { --wa-tooltip-background-color: #16191d; --wa-tooltip-content-color: #fff; --wa-tooltip-border-color: #16191d; }
+.wa-dark { --wa-tooltip-background-color: #2f3640; --wa-tooltip-content-color: #e6e9ee; --wa-tooltip-border-color: #424a55; }
