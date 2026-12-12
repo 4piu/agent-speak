@@ -33,6 +33,20 @@
 </div>
 </form>
 </div>
+<div class="panel-group">
+<span class="group-label">Playback</span>
+<form class="slider-row" method="post" action="{{ row.action() }}" data-autosubmit>{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="playback">
+<label class="label" for="{{ row.anchor }}-vol">Master volume<span class="info" title="Scales everything played here." aria-label="About master volume" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label>
+<span class="slider-track"><input class="slider" id="{{ row.anchor }}-vol" name="master_volume" type="range" min="0" max="100" step="1" value="{{ row.master_volume }}"></span>
+<output class="slider-value" for="{{ row.anchor }}-vol">{{ row.master_volume }}%</output>
+</form>
+<form class="number-row" method="post" action="{{ row.action() }}">{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="playback">
+<label class="label" for="{{ row.anchor }}-queue">Queue</label><input class="text-field number" id="{{ row.anchor }}-queue" name="queue_items" type="number" min="1" max="{{ row.queue_ceiling }}" value="{{ row.queue_items }}" required data-autosubmit><span class="unit">items</span>
+</form>
+<form class="number-row" method="post" action="{{ row.action() }}">{% call keep_view() %}{% endcall %}<input type="hidden" name="action" value="playback">
+<label class="label" for="{{ row.anchor }}-mix">Sounds at once<span class="info" title="1: one at a time." aria-label="About sounds at once" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label><input class="text-field number" id="{{ row.anchor }}-mix" name="mix_streams" type="number" min="1" max="{{ row.mix_ceiling }}" value="{{ row.mix_streams }}" required data-autosubmit><span class="unit"></span>
+</form>
+</div>
 {% if !row.server %}
 <dl class="facts plain" id="{{ row.anchor }}-facts" data-live>
 <dt class="narrow-only">ID</dt><dd class="narrow-only mono">{{ row.name }}</dd>

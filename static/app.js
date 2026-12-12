@@ -443,7 +443,7 @@ function saveSlider(form) {
   clearTimeout(sliderSaves.get(form));
   sliderSaves.set(form, setTimeout(async () => {
     try {
-      const response = await fetch(form.action, {
+      const response = await fetch(form.getAttribute("action"), {
         method: "POST",
         body: new URLSearchParams(new FormData(form)),
         redirect: "manual",
@@ -480,3 +480,4 @@ function paintSliders(root) {
 }
 paintSliders(document);
 document.addEventListener("htmx:afterSwap", (event) => paintSliders(event.target));
+document.addEventListener("agent-speak:devices-redrawn", () => paintSliders(document));

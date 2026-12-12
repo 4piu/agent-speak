@@ -224,6 +224,7 @@ async fn run_transports(
                     "server settings: {error}; using the defaults until Settings is changed"
                 ),
             }
+            agent_speak::web::settings::apply_device_playback(&store)?;
             for (workspace, policy) in store.history_policies()? {
                 server.activity().set_policy(workspace.get(), policy);
             }

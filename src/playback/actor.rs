@@ -44,6 +44,34 @@ pub enum PlaybackSource {
 }
 
 /// A validated request submitted to the single playback actor.
+/// One device's own playback (design.md §9), by device name (a lane): a
+/// level for everything played there, and limits below the server's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeviceLimits {
+    pub master_volume: f32,
+    pub queue_items: Option<usize>,
+    pub mix_streams: Option<usize>,
+}
+
+static DEVICE_LIMITS: std::sync::RwLock<Option<HashMap<String, DeviceLimits>>> =
+    std::sync::RwLock::new(None);
+
+/// Put each device's saved playback in effect; set again when one changes.
+pub fn set_device_limits(limits: HashMap<String, DeviceLimits>) {
+    *DEVICE_LIMITS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(limits);
+}
+
+/// A device's playback as in effect now.
+pub fn device_limits(lane: &str) -> Option<DeviceLimits> {
+    DEVICE_LIMITS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|limits| limits.get(lane).copied())
+}
+
 #[derive(Debug)]
 pub struct PlaybackJob {
     pub id: Uuid,
@@ -853,7 +881,7 @@ impl<B: PlaybackBackend> Actor<B> {
                 && self
                     .lanes
                     .get(&delivery.lane)
-                    .is_some_and(|lane| lane.pending.len() >= self.maximum_queue_items)
+                    .is_some_and(|lane| lane.pending.len() >= self.queue_items(&delivery.lane))
             {
                 return Err(PlaybackError::QueueFull);
             }
@@ -946,8 +974,8 @@ impl<B: PlaybackBackend> Actor<B> {
     }
 
     /// Whether an item in `mode` must wait on this lane.
-    fn would_queue(&self, lane: &str, mode: ConcurrencyMode) -> bool {
-        let Some(lane) = self.lanes.get(lane) else {
+    fn would_queue(&self, lane_name: &str, mode: ConcurrencyMode) -> bool {
+        let Some(lane) = self.lanes.get(lane_name) else {
             return false;
         };
         match mode {
@@ -955,7 +983,7 @@ impl<B: PlaybackBackend> Actor<B> {
             // Interrupt stops the lane first, so it never waits.
             ConcurrencyMode::Interrupt => false,
             ConcurrencyMode::Mix => {
-                lane.active.len() >= self.maximum_active_items || !lane.pending.is_empty()
+                lane.active.len() >= self.mix_streams(lane_name) || !lane.pending.is_empty()
             }
         }
     }
@@ -1226,7 +1254,26 @@ impl<B: PlaybackBackend> Actor<B> {
         }
     }
 
+    /// This device's queue length: its own, up to the server's.
+    fn queue_items(&self, lane: &str) -> usize {
+        device_limits(lane)
+            .and_then(|limits| limits.queue_items)
+            .map_or(self.maximum_queue_items, |items| {
+                items.min(self.maximum_queue_items).max(1)
+            })
+    }
+
+    /// Sounds at once on this device: its own, up to the server's.
+    fn mix_streams(&self, lane: &str) -> usize {
+        device_limits(lane)
+            .and_then(|limits| limits.mix_streams)
+            .map_or(self.maximum_active_items, |streams| {
+                streams.min(self.maximum_active_items).max(1)
+            })
+    }
+
     fn advance_lane(&mut self, lane_name: &str) {
+        let mix_streams = self.mix_streams(lane_name);
         loop {
             let Some(lane) = self.lanes.get_mut(lane_name) else {
                 return;
@@ -1235,8 +1282,7 @@ impl<B: PlaybackBackend> Actor<B> {
                 return;
             };
             let can_start = lane.active.is_empty()
-                || (next.mode == ConcurrencyMode::Mix
-                    && lane.active.len() < self.maximum_active_items);
+                || (next.mode == ConcurrencyMode::Mix && lane.active.len() < mix_streams);
             if !can_start {
                 return;
             }
@@ -2545,6 +2591,42 @@ mod tests {
             1,
             "nothing started on the desk either"
         );
+    }
+
+    /// Devices › Playback (design.md §9): a device's own queue is shorter
+    /// than the server's; other devices keep the server's.
+    #[tokio::test]
+    async fn a_device_keeps_its_own_queue_length() {
+        let (handle, control) = setup_multi(4);
+        set_device_limits(HashMap::from([(
+            "short-queue".to_owned(),
+            DeviceLimits {
+                master_volume: 1.0,
+                queue_items: Some(1),
+                mix_streams: None,
+            },
+        )]));
+        let local = Namespace::Local;
+        let enqueue = ConcurrencyMode::Enqueue;
+        for _ in 0..2 {
+            handle
+                .submit_to(Uuid::new_v4(), local, to(&["short-queue"]), enqueue)
+                .await
+                .unwrap();
+        }
+        control.wait_started(1).await;
+        assert_eq!(
+            handle
+                .submit_to(Uuid::new_v4(), local, to(&["short-queue"]), enqueue)
+                .await,
+            Err(PlaybackError::QueueFull)
+        );
+        for _ in 0..3 {
+            handle
+                .submit_to(Uuid::new_v4(), local, to(&["long-queue"]), enqueue)
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]

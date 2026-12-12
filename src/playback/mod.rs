@@ -15,9 +15,9 @@ mod tts;
 pub(crate) use actor::NotifierProbe;
 pub use actor::{
     Acceptance, BackendCompletion, Cancellation, CompletionNotifier, ConcurrencyMode, DEFAULT_LANE,
-    Delivery, EmergencyStop, LifecycleEvent, Namespace, PLAYBACK_STATUS_RETENTION_ITEMS,
-    PlaybackBackend, PlaybackError, PlaybackHandle, PlaybackJob, PlaybackSource, PlaybackState,
-    PlaybackStatus,
+    Delivery, DeviceLimits, EmergencyStop, LifecycleEvent, Namespace,
+    PLAYBACK_STATUS_RETENTION_ITEMS, PlaybackBackend, PlaybackError, PlaybackHandle, PlaybackJob,
+    PlaybackSource, PlaybackState, PlaybackStatus, device_limits, set_device_limits,
 };
 pub use audio::{
     AudioAdapter, AudioFormat, AudioInfo, OutputDevice, OutputTarget, PreparedAudio, RodioAudio,

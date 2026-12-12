@@ -756,6 +756,14 @@ impl AgentSpeakServer {
         workspace_default_gain(Some(policy), &self.profile.playback)
     }
 
+    /// The server's queue length and sounds at once: each device's ceiling.
+    pub fn profile_queue_limits(&self) -> (usize, usize) {
+        (
+            self.profile.playback.maximum_queue_items,
+            self.profile.playback.maximum_mix_streams,
+        )
+    }
+
     /// The profile's longest text, a workspace's default.
     pub fn profile_maximum_characters(&self) -> usize {
         self.profile.tts.maximum_characters
@@ -1046,6 +1054,16 @@ impl AgentSpeakServer {
         live_text: Option<String>,
         tag: Option<String>,
     ) -> Result<AcceptanceOutput, ToolFailure> {
+        // Each device's master volume scales what plays there (§9).
+        let jobs: Vec<(String, PlaybackJob)> = jobs
+            .into_iter()
+            .map(|(lane, mut job)| {
+                if let Some(limits) = crate::playback::device_limits(&lane) {
+                    job.gain *= limits.master_volume;
+                }
+                (lane, job)
+            })
+            .collect();
         self.activity.record(ActivityItem {
             id: playback_id,
             namespace: caller.namespace,

@@ -913,3 +913,6 @@ main { overflow-wrap: anywhere; }
 .slider-track.pair .slider::-moz-range-thumb { pointer-events: auto; }
 .slider-value { width: 72px; flex: none; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2, var(--muted)); }
 @media (max-width: 560px) { .slider-row { flex-wrap: wrap; } .slider-row .label { flex-basis: 100%; } .slider-track { flex: 1; } }
+/* A titled group inside a device card (Playback) */
+.panel-group { display: flex; flex-direction: column; gap: 10px; }
+.panel-group > .group-label { font-size: 14px; font-weight: 500; }

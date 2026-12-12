@@ -203,6 +203,14 @@ impl HttpMcpServer {
                     activity: app_server.activity().clone(),
                     shutdown: cancellation.child_token(),
                 };
+                // Changes another process (the CLI) commits take effect
+                // here without a restart (design.md §9, MT-26).
+                tokio::spawn(crate::web::settings::follow_store(
+                    setup.store.clone(),
+                    setup.settings.clone(),
+                    app_server.clone(),
+                    cancellation.child_token(),
+                ));
                 let app = crate::web::pages::AppSetup {
                     shutdown: cancellation.child_token(),
                     server: app_server,

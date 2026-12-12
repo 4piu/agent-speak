@@ -242,6 +242,67 @@ pub fn is_secret(key: &str) -> bool {
     key.ends_with("api_key") || key.ends_with("token")
 }
 
+/// Put every device's saved playback in effect (design.md §9).
+pub fn apply_device_playback(store: &Store) -> crate::store::Result<()> {
+    let limits = store
+        .device_playbacks()?
+        .into_iter()
+        .map(|(name, playback)| {
+            (
+                name,
+                crate::playback::DeviceLimits {
+                    master_volume: playback.master_volume as f32,
+                    queue_items: playback.queue_items.map(|items| items as usize),
+                    mix_streams: playback.mix_streams.map(|streams| streams as usize),
+                },
+            )
+        })
+        .collect();
+    crate::playback::set_device_limits(limits);
+    Ok(())
+}
+
+/// Watch the database for changes another process commits, and put them
+/// in effect: server settings, device playback, and agents' tool lists.
+pub async fn follow_store(
+    store: Arc<Store>,
+    settings: Arc<SettingsFile>,
+    server: crate::mcp::AgentSpeakServer,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    let version = |store: Arc<Store>| async move {
+        tokio::task::spawn_blocking(move || store.data_version().ok())
+            .await
+            .ok()
+            .flatten()
+    };
+    let mut seen = version(store.clone()).await;
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+        }
+        let now = version(store.clone()).await;
+        if now == seen {
+            continue;
+        }
+        seen = now;
+        let (store, settings) = (store.clone(), settings.clone());
+        let loaded = tokio::task::spawn_blocking(move || {
+            apply_device_playback(&store).map_err(|error| error.to_string())?;
+            settings.load()
+        })
+        .await;
+        match loaded {
+            Ok(Ok(saved)) => saved.apply(server.devices().groups()),
+            Ok(Err(error)) => tracing::warn!(%error, "changed settings weren't applied"),
+            Err(_) => {}
+        }
+        server.notify_tools_changed().await;
+        tracing::info!("applied changes made outside the server");
+    }
+}
+
 /// The server settings in the database.
 pub struct SettingsFile {
     store: Arc<Store>,

@@ -503,6 +503,13 @@ pub struct DeviceRow {
     pub open: bool,
     /// In no workspace: no agent can reach it (design.md §11.2).
     pub no_workspace: bool,
+    /// Playback (design.md §9): master volume in percent, queue length,
+    /// sounds at once, and the server's ceilings for the last two.
+    pub master_volume: u32,
+    pub queue_items: usize,
+    pub mix_streams: usize,
+    pub queue_ceiling: usize,
+    pub mix_ceiling: usize,
 }
 
 impl DeviceRow {
@@ -772,6 +779,11 @@ impl AppState {
                     suggestions: Vec::new(),
                     open: false,
                     no_workspace: false,
+                    master_volume: 100,
+                    queue_items: 0,
+                    mix_streams: 0,
+                    queue_ceiling: 0,
+                    mix_ceiling: 0,
                 }
             })
             .collect();
@@ -837,6 +849,11 @@ impl AppState {
                         suggestions: Vec::new(),
                         open: false,
                         no_workspace: false,
+                        master_volume: 100,
+                        queue_items: 0,
+                        mix_streams: 0,
+                        queue_ceiling: 0,
+                        mix_ceiling: 0,
                     }
                 }),
         );
@@ -847,6 +864,19 @@ impl AppState {
                 .ok()
                 .and_then(Result::ok)
                 .unwrap_or_default();
+        let (queue_ceiling, mix_ceiling) = self.setup.server.profile_queue_limits();
+        for row in &mut rows {
+            let limits = crate::playback::device_limits(&row.name);
+            row.master_volume =
+                percent(limits.map_or(1.0, |limits| f64::from(limits.master_volume)));
+            row.queue_items = limits
+                .and_then(|limits| limits.queue_items)
+                .map_or(queue_ceiling, |items| items.min(queue_ceiling));
+            row.mix_streams = limits
+                .and_then(|limits| limits.mix_streams)
+                .map_or(mix_ceiling, |streams| streams.min(mix_ceiling));
+            (row.queue_ceiling, row.mix_ceiling) = (queue_ceiling, mix_ceiling);
+        }
         for row in &mut rows {
             row.no_workspace = unassigned.contains(&row.name);
         }
@@ -1499,6 +1529,7 @@ async fn devices(
                 .to_owned(),
         ),
         "save" => Some("Changed, but not saved: it resets when the server restarts.".to_owned()),
+        "playback" => Some("Queue is 1 to 256 items; sounds at once, 1 to 8.".to_owned()),
         _ => Some("That didn't work.".to_owned()),
     };
     page(
@@ -1524,6 +1555,10 @@ async fn devices(
 #[derive(Deserialize)]
 struct DeviceChange {
     action: String,
+    /// Playback: master volume in percent, queue, sounds at once.
+    master_volume: Option<u32>,
+    queue_items: Option<String>,
+    mix_streams: Option<String>,
     #[serde(default)]
     value: String,
     /// Rename: the new ID (`value` is the display name).
@@ -1667,6 +1702,52 @@ fn with_tag(tags: &[String], action: &str, value: &str) -> Option<Vec<String>> {
     Some(tags)
 }
 
+/// Devices › Playback: saved, then in effect at once (design.md §9).
+async fn save_playback(
+    state: &AppState,
+    user: UserId,
+    actor: &str,
+    name: &str,
+    change: &DeviceChange,
+    open: &str,
+) -> Response {
+    let number = |text: &Option<String>| -> Result<Option<u32>, ()> {
+        match text.as_deref().map(str::trim) {
+            None | Some("") => Ok(None),
+            Some(text) => text.parse().map(Some).map_err(|_| ()),
+        }
+    };
+    let (Ok(queue), Ok(mix)) = (number(&change.queue_items), number(&change.mix_streams)) else {
+        return change.back(open, Some("playback"));
+    };
+    let (name, actor) = (name.to_owned(), actor.to_owned());
+    let master_volume = change.master_volume;
+    let saved = blocking(&state.store, move |store| {
+        let mut playback = store.device_playbacks()?.remove(&name).unwrap_or_default();
+        if let Some(volume) = master_volume {
+            playback.master_volume = f64::from(volume.min(100)) / 100.0;
+        }
+        if queue.is_some() {
+            playback.queue_items = queue;
+        }
+        if mix.is_some() {
+            playback.mix_streams = mix;
+        }
+        store
+            .user(user)
+            .set_device_playback(&name, &playback, &actor)?;
+        crate::web::settings::apply_device_playback(store)
+    })
+    .await;
+    match saved {
+        Ok(()) => change.back(open, None),
+        Err(response) if response.status() == StatusCode::UNPROCESSABLE_ENTITY => {
+            change.back(open, Some("playback"))
+        }
+        Err(response) => response,
+    }
+}
+
 /// A server output: on/off, hide/unhide, rename, tags.
 async fn change_output(
     State(state): State<AppState>,
@@ -1698,6 +1779,18 @@ async fn change_output(
         enabled: output.enabled,
         hidden: output.hidden,
     };
+    if change.action == "playback" {
+        // Saved settings first, so the output has a row to hold them.
+        let name = output.name.clone();
+        if let Err(response) = blocking(&state.store, move |store| {
+            store.user(user).save_server_output(&settings)
+        })
+        .await
+        {
+            return response;
+        }
+        return save_playback(&state, user, &session.user.name, &name, &change, &open).await;
+    }
     match change.action.as_str() {
         "on" => {
             settings.enabled = true;
@@ -1779,6 +1872,17 @@ async fn change_browser(
         return (StatusCode::NOT_FOUND, "no such device\n").into_response();
     };
     let open = anchor("browser", &id.to_string());
+    if change.action == "playback" {
+        return save_playback(
+            &state,
+            user,
+            &session.user.name,
+            &device.name,
+            &change,
+            &open,
+        )
+        .await;
+    }
     let result = match change.action.as_str() {
         "on" | "off" => {
             let enabled = change.action == "on";
