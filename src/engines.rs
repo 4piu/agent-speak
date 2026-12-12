@@ -224,6 +224,26 @@ pub struct EngineSettings {
         skip_serializing_if = "Option::is_none"
     )]
     pub openai: Option<OpenAiEndpoint>,
+    #[serde(
+        default,
+        rename = "pocket-tts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pocket: Option<PocketSettings>,
+}
+
+/// Pocket TTS: the Hugging Face access token its model download needs
+/// (the model is gated behind Kyutai's agreement).
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PocketSettings {
+    pub hf_token: String,
+}
+
+impl std::fmt::Debug for PocketSettings {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PocketSettings { hf_token: … }")
+    }
 }
 
 /// Where the OpenAI-compatible engine sends speech.
@@ -317,8 +337,10 @@ impl std::fmt::Debug for OpenAiEndpoint {
     }
 }
 
-static SETTINGS: std::sync::RwLock<EngineSettings> =
-    std::sync::RwLock::new(EngineSettings { openai: None });
+static SETTINGS: std::sync::RwLock<EngineSettings> = std::sync::RwLock::new(EngineSettings {
+    openai: None,
+    pocket: None,
+});
 
 /// The engine settings speech uses from now on.
 pub fn set_settings(settings: EngineSettings) {
@@ -464,6 +486,132 @@ pub fn voices(slug: &str) -> Result<Vec<EngineVoiceChoice>, String> {
             .push((cache_key, voices.clone()));
     }
     Ok(voices)
+}
+
+/// Where Kyutai's agreement for the Pocket TTS model is accepted.
+pub const POCKET_TTS_AGREEMENT: &str = "https://huggingface.co/kyutai/pocket-tts";
+
+/// Pocket TTS's model and voices, as its catalogs list them.
+#[derive(Clone, Debug, Default)]
+pub struct PocketStatus {
+    pub model_installed: bool,
+    /// Bytes to download for the model.
+    pub model_bytes: u64,
+    pub voices: Vec<PocketVoice>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PocketVoice {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub bytes: u64,
+    pub license_id: String,
+    pub license_url: String,
+}
+
+static POCKET_STATUS: std::sync::Mutex<Option<PocketStatus>> = std::sync::Mutex::new(None);
+
+fn pocket_tts(voice: Option<&str>) -> crate::config::TtsConfig {
+    let mut options = toml::Table::new();
+    options.insert("model".into(), POCKET_TTS_MODEL.into());
+    if let Some(voice) = voice {
+        options.insert("voice".into(), voice.into());
+    }
+    crate::config::TtsConfig {
+        enabled: true,
+        provider: crate::config::TtsProvider::Utterpipe(crate::config::UtterPipeTtsConfig {
+            provider: "pocket-tts".into(),
+            audio_deliveries: Vec::new(),
+            provider_environment: Vec::new(),
+            provider_options: options,
+            utterance_options: toml::Table::new(),
+            agent_utterance_options: Vec::new(),
+        }),
+        maximum_characters: 1,
+    }
+}
+
+/// Pocket TTS's model and voices; read once, again after a change.
+pub fn pocket_status() -> Result<PocketStatus, String> {
+    if let Some(status) = POCKET_STATUS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    {
+        return Ok(status);
+    }
+    let tts = pocket_tts(None);
+    let catalog = |id: &str| {
+        crate::provider::list_engine_catalog(&tts, id, crate::provider::CatalogScope::All, false)
+            .map_err(|error| error.to_string())
+    };
+    let models = catalog("models")?;
+    let voices = catalog("voices")?;
+    let model = models["items"].get(0).cloned().unwrap_or_default();
+    let status = PocketStatus {
+        model_installed: model["status"] == "installed",
+        model_bytes: model["download_bytes"].as_u64().unwrap_or_default(),
+        voices: voices["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                Some(PocketVoice {
+                    id: item["id"].as_str()?.to_owned(),
+                    name: item["name"].as_str().unwrap_or_default().to_owned(),
+                    installed: item["status"] == "installed",
+                    bytes: item["download_bytes"].as_u64().unwrap_or_default(),
+                    license_id: item["license"]["id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    license_url: item["license"]["url"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
+            })
+            .collect(),
+    };
+    *POCKET_STATUS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(status.clone());
+    Ok(status)
+}
+
+/// Read Pocket TTS's model and voices again next time.
+pub fn forget_pocket_status() {
+    *POCKET_STATUS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Download Pocket TTS's model (if missing) and `voices`, one prepare each,
+/// accepting `licenses`; `step` is told each one done.
+pub fn pocket_setup(
+    voices: &[String],
+    licenses: &[String],
+    mut step: impl FnMut(usize),
+) -> Result<(), String> {
+    let token = settings().pocket.map(|pocket| pocket.hf_token);
+    let values: Vec<(&str, &str)> = token
+        .as_deref()
+        .map(|token| ("HF_TOKEN", token))
+        .into_iter()
+        .collect();
+    let mut targets: Vec<Option<&str>> = voices.iter().map(|voice| Some(voice.as_str())).collect();
+    if targets.is_empty() {
+        targets.push(None);
+    }
+    let result = targets.iter().enumerate().try_for_each(|(done, voice)| {
+        crate::provider::prepare_engine(&pocket_tts(*voice), licenses, &values)
+            .map_err(|error| error.to_string())?;
+        step(done + 1);
+        Ok(())
+    });
+    forget_pocket_status();
+    result
 }
 
 /// The voice a workspace gets on choosing `slug`.
@@ -795,6 +943,7 @@ mod tests {
                 model: "tts-1".into(),
                 api_key: Some("sk-test".into()),
             }),
+            pocket: None,
         };
         let key = |engine: &str, name: &str| {
             engine_voice(&voice(engine, name), &settings)

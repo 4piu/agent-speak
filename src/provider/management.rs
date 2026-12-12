@@ -62,6 +62,14 @@ fn start_engine(
     tts: &crate::config::TtsConfig,
     session: SessionKind,
 ) -> Result<Client, ProviderError> {
+    start_engine_with(tts, session, &[])
+}
+
+fn start_engine_with(
+    tts: &crate::config::TtsConfig,
+    session: SessionKind,
+    values: &[(&str, &str)],
+) -> Result<Client, ProviderError> {
     let provider = tts
         .utterpipe()
         .ok_or_else(|| ProviderError::Configuration("not an UtterPipe engine".into()))?;
@@ -71,7 +79,13 @@ fn start_engine(
     if session != SessionKind::Inspect {
         ensure_provider_directories(&data, &cache)?;
     }
-    let mut client = Client::spawn(&executable, slug, session, &provider.provider_environment)?;
+    let mut client = Client::spawn_with(
+        &executable,
+        slug,
+        session,
+        &provider.provider_environment,
+        values,
+    )?;
     if session != SessionKind::Inspect {
         client.initialize(tts, &data, &cache)?;
     }
@@ -657,6 +671,54 @@ pub fn render_json(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| "<invalid provider result>".into())
 }
 
+/// Prepare the engine `tts` describes (download what its options select),
+/// with `values` in its environment. Refused unless every license the plan
+/// requires is in `accepted`, which the admin ticked having seen them.
+pub fn prepare_engine(
+    tts: &crate::config::TtsConfig,
+    accepted: &[String],
+    values: &[(&str, &str)],
+) -> Result<Value, ProviderError> {
+    let mut client = start_engine_with(tts, SessionKind::Management, values)?;
+    let result = (|| {
+        let plan = client.call(
+            "prepare.plan",
+            json!({"refresh":false, "allow_network":true}),
+            Duration::from_secs(120),
+        )?;
+        validate_plan(&plan, true)?;
+        let plan_id = plan["plan_id"].as_str().unwrap_or_default().to_owned();
+        let missing = unaccepted_licenses(&plan, accepted);
+        if !missing.is_empty() {
+            return Err(ProviderError::Configuration(format!(
+                "these licenses weren't accepted: {}",
+                missing.join(", ")
+            )));
+        }
+        let result = client.call_with_events(
+            "prepare.apply",
+            json!({"plan_id":plan_id, "accepted_licenses":accepted, "operation_id":format!("prepare-{}", std::process::id())}),
+            Duration::from_secs(60 * 30),
+        )?;
+        validate_status_list(&result, "installed")?;
+        Ok(result)
+    })();
+    let shutdown = client.shutdown();
+    result.and_then(|value| shutdown.map(|_| value))
+}
+
+/// The licenses a plan needs accepted that `accepted` leaves out.
+fn unaccepted_licenses<'a>(plan: &'a Value, accepted: &[String]) -> Vec<&'a str> {
+    plan["licenses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|license| license["requires_acceptance"] == true)
+        .filter_map(|license| license["id"].as_str())
+        .filter(|id| !accepted.iter().any(|accepted| accepted == id))
+        .collect()
+}
+
 fn with_management_client(
     config: &ValidatedConfig,
     operation: impl FnOnce(&mut Client) -> Result<Value, ProviderError>,
@@ -719,6 +781,23 @@ mod tests {
             "installed_bytes": 456,
             "license": license()
         })
+    }
+
+    /// The web UI downloads only what the admin accepted: a plan needing
+    /// any other license (one the form didn't show) isn't applied.
+    #[test]
+    fn a_plan_is_applied_only_with_every_required_license_accepted() {
+        let plan = json!({"licenses": [
+            {"id": "cc-by-4.0", "requires_acceptance": true},
+            {"id": "cc0-1.0", "requires_acceptance": false},
+            {"id": "cc-by-nc-4.0", "requires_acceptance": true}
+        ]});
+        let accepted = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            unaccepted_licenses(&plan, &accepted(&["cc-by-4.0"])),
+            ["cc-by-nc-4.0"]
+        );
+        assert!(unaccepted_licenses(&plan, &accepted(&["cc-by-4.0", "cc-by-nc-4.0"])).is_empty());
     }
 
     #[test]

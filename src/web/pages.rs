@@ -100,6 +100,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
             "/settings/engines/openai-http/endpoint",
             post(change_endpoint),
         )
+        .route("/settings/engines/pocket-tts/setup", post(pocket_setup))
         .route("/settings/engines/{slug}/{action}", post(change_engine))
         .route("/fragments/engines", get(engines_fragment))
         .route("/events", get(events))
@@ -2830,6 +2831,8 @@ fn audit_text(entry: &AuditEntry) -> String {
         "engine.install.failed" => format!("Couldn't install {detail}"),
         "engine.remove" => format!("Removed {detail}"),
         "engine.endpoint" => format!("Set the OpenAI-compatible endpoint to {detail}"),
+        "engine.setup" => format!("Started downloading {detail}"),
+        "engine.setup.failed" => format!("Couldn't download {detail}"),
         other if detail.is_empty() => other.to_owned(),
         other => format!("{other} {detail}"),
     }
@@ -2840,6 +2843,8 @@ fn audit_text(entry: &AuditEntry) -> String {
 /// An install or update running, or one that ended with an error.
 #[derive(Clone, Debug)]
 pub struct EngineJob {
+    /// Pocket TTS setup: `done` and `total` count downloads, not bytes.
+    pub setup: bool,
     pub updating: bool,
     pub version: &'static str,
     pub done: u64,
@@ -2861,9 +2866,51 @@ pub struct EngineRow {
     pub editable: bool,
     /// The Edit form is open, with what's saved and any complaint.
     pub editing: Option<EndpointForm>,
+    /// Pocket TTS's Set up form is open.
+    pub setup: Option<PocketForm>,
+    /// "Edit", or Pocket TTS's "Set up" / "Voices".
+    pub edit_label: &'static str,
     /// Running: the progress line and percentage.
     pub progress: Option<(String, u64)>,
     pub error: Option<String>,
+}
+
+/// Which engine form Settings › Engines shows open.
+pub enum EngineEdit {
+    Endpoint(EndpointForm),
+    /// Pocket TTS's Set up, with any complaint.
+    Pocket(Option<String>),
+}
+
+/// Settings › Engines › Pocket TTS › Set up: the model (gated on Hugging
+/// Face) and the curated voices, each with its license (design.md §9).
+pub struct PocketForm {
+    pub needs_model: bool,
+    pub model_size: String,
+    pub agreement: &'static str,
+    pub token_saved: bool,
+    pub voices: Vec<PocketVoiceRow>,
+    pub error: Option<String>,
+}
+
+pub struct PocketVoiceRow {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub license: String,
+    pub license_url: String,
+    pub size: String,
+}
+
+/// A license as people know it.
+fn license_label(id: &str) -> String {
+    match id {
+        "cc0-1.0" => "CC0".into(),
+        "cc-by-4.0" => "CC BY 4.0".into(),
+        "cc-by-nc-4.0" => "CC BY-NC 4.0".into(),
+        "user-provided-reference" => "Your recording".into(),
+        other => other.into(),
+    }
 }
 
 /// Settings › Engines › OpenAI-compatible › Edit.
@@ -2894,8 +2941,27 @@ fn megabytes(bytes: u64) -> String {
 
 impl AppState {
     /// Settings › Engines; `editing`: the open Edit form, if any.
-    async fn engines_fold(&self, mut editing: Option<EndpointForm>) -> EnginesFold {
+    async fn engines_fold(&self, edit: Option<EngineEdit>) -> EnginesFold {
+        let (mut editing, pocket_edit) = match edit {
+            Some(EngineEdit::Endpoint(form)) => (Some(form), None),
+            Some(EngineEdit::Pocket(error)) => (None, Some(error)),
+            None => (None, None),
+        };
         let installed = crate::engines::installed();
+        let pocket_busy = self
+            .engine_jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get("pocket-tts")
+            .is_some_and(|job| job.error.is_none());
+        // Its model and voices, from its catalogs (cached until changed).
+        let pocket = match installed.and_then(|engines| engines.version("pocket-tts")) {
+            Some(_) if !pocket_busy => tokio::task::spawn_blocking(crate::engines::pocket_status)
+                .await
+                .ok()
+                .and_then(Result::ok),
+            _ => None,
+        };
         let mut used: Vec<String> = blocking(&self.store, |store| store.engines_in_use())
             .await
             .unwrap_or_default();
@@ -2923,6 +2989,18 @@ impl AppState {
                             }
                             None => format!("{version} · No endpoint"),
                         },
+                        (Some(version), _) if release.slug == "pocket-tts" => match &pocket {
+                            Some(status) if status.model_installed => format!(
+                                "{version} · {}",
+                                plural(
+                                    status.voices.iter().filter(|voice| voice.installed).count(),
+                                    "voice",
+                                    "voices"
+                                )
+                            ),
+                            Some(_) => format!("{version} · No model"),
+                            None => version.clone(),
+                        },
                         (Some(version), _) => version.clone(),
                         (None, Some(asset)) => format!("Not installed · {}", megabytes(asset.size)),
                         (None, None) => "Not built for this computer".into(),
@@ -2935,11 +3013,55 @@ impl AppState {
                             .as_deref()
                             .is_some_and(|version| version != release.version),
                     in_use: version.is_some() && used.iter().any(|slug| slug == release.slug),
-                    editable: version.is_some() && release.slug == "openai-http",
+                    editable: version.is_some()
+                        && running.is_none()
+                        && (release.slug == "openai-http"
+                            || (release.slug == "pocket-tts" && pocket.is_some())),
                     editing: (release.slug == "openai-http")
                         .then(|| editing.take())
                         .flatten(),
+                    edit_label: match &pocket {
+                        Some(status) if release.slug == "pocket-tts" && status.model_installed => {
+                            "Voices"
+                        }
+                        Some(_) if release.slug == "pocket-tts" => "Set up",
+                        _ => "Edit",
+                    },
+                    setup: match (&pocket, &pocket_edit) {
+                        (Some(status), Some(error))
+                            if release.slug == "pocket-tts" && running.is_none() =>
+                        {
+                            Some(PocketForm {
+                                needs_model: !status.model_installed,
+                                model_size: megabytes(status.model_bytes),
+                                agreement: crate::engines::POCKET_TTS_AGREEMENT,
+                                token_saved: crate::engines::settings().pocket.is_some(),
+                                voices: status
+                                    .voices
+                                    .iter()
+                                    .map(|voice| PocketVoiceRow {
+                                        id: voice.id.clone(),
+                                        name: voice.name.clone(),
+                                        installed: voice.installed,
+                                        license: license_label(&voice.license_id),
+                                        license_url: voice.license_url.clone(),
+                                        size: megabytes(voice.bytes),
+                                    })
+                                    .collect(),
+                                error: error.clone(),
+                            })
+                        }
+                        _ => None,
+                    },
                     progress: running.map(|job| {
+                        if job.setup {
+                            let text = if job.done == 0 {
+                                "Downloading…".to_owned()
+                            } else {
+                                format!("Downloading · {} of {}", job.done, job.total)
+                            };
+                            return (text, (job.done * 100).checked_div(job.total).unwrap_or(0));
+                        }
                         let verb = if job.updating {
                             "Updating to"
                         } else {
@@ -3026,6 +3148,7 @@ async fn change_engine(
                 jobs.insert(
                     release.slug.to_owned(),
                     EngineJob {
+                        setup: false,
                         updating: engines.version(release.slug).is_some(),
                         version: release.version,
                         done: 0,
@@ -3076,6 +3199,16 @@ async fn change_engine(
             back_here()
         }
         "remove" => {
+            let used = blocking(&state.store, |store| store.engines_in_use())
+                .await
+                .unwrap_or_default();
+            if used.iter().any(|slug| slug == release.slug) {
+                return (
+                    StatusCode::CONFLICT,
+                    "a workspace speaks with this engine\n",
+                )
+                    .into_response();
+            }
             if state.setup.server.engine_in_use() == Some(release.slug) {
                 return (
                     StatusCode::CONFLICT,
@@ -3122,6 +3255,145 @@ struct SettingsQuery {
     /// `openai-http`: open its Edit form.
     #[serde(default)]
     edit: String,
+}
+
+/// The licenses Pocket TTS's model comes under (its SPEC), shown on the
+/// Set up form beside Kyutai's agreement.
+const POCKET_MODEL_LICENSES: &[&str] = &["cc-by-4.0", "pocket-tts-acceptable-use"];
+
+/// Pocket TTS › Set up: save the token, then download the model (if
+/// missing) and the ticked voices, with the licenses accepted.
+async fn pocket_setup(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/settings");
+    let refuse = |message: &str| {
+        let state = state.clone();
+        let message = message.to_owned();
+        async move {
+            settings_page(
+                &state,
+                "engines".into(),
+                Some(EngineEdit::Pocket(Some(message))),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await
+        }
+    };
+    let Some(Some(_)) = crate::engines::installed().map(|engines| engines.version("pocket-tts"))
+    else {
+        return (StatusCode::NOT_FOUND, "Pocket TTS isn't installed\n").into_response();
+    };
+    let Ok(Ok(status)) = tokio::task::spawn_blocking(crate::engines::pocket_status).await else {
+        return refuse("Pocket TTS didn't answer.").await;
+    };
+    let token = form.get("hf_token").map_or("", |token| token.trim());
+    if token.len() > 512 || token.chars().any(char::is_control) {
+        return refuse("That token isn't usable.").await;
+    }
+    let voices: Vec<String> = form
+        .iter()
+        .filter(|(_, value)| *value == "1")
+        .filter_map(|(key, _)| key.strip_prefix("voice:"))
+        .filter(|id| {
+            status
+                .voices
+                .iter()
+                .any(|voice| voice.id == *id && !voice.installed)
+        })
+        .map(str::to_owned)
+        .collect();
+    if status.model_installed && voices.is_empty() {
+        return refuse("Choose a voice to download.").await;
+    }
+    if form.get("accept").map(String::as_str) != Some("1") {
+        return refuse("Accept the licenses to download.").await;
+    }
+    if !token.is_empty() {
+        let mut settings = crate::engines::settings();
+        settings.pocket = Some(crate::engines::PocketSettings {
+            hf_token: token.to_owned(),
+        });
+        crate::engines::set_settings(settings);
+        if !state.save_settings().await {
+            tracing::warn!("couldn't save the engine settings; they hold until a restart");
+        }
+    }
+    // What the admin saw and accepted: the model's, and each voice's.
+    let mut licenses: Vec<String> = Vec::new();
+    if !status.model_installed {
+        licenses.extend(POCKET_MODEL_LICENSES.iter().map(|id| (*id).to_owned()));
+    }
+    for voice in status
+        .voices
+        .iter()
+        .filter(|voice| voices.contains(&voice.id))
+    {
+        if !licenses.contains(&voice.license_id) {
+            licenses.push(voice.license_id.clone());
+        }
+    }
+    let steps = voices.len().max(1) as u64;
+    {
+        let mut jobs = state
+            .engine_jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if jobs
+            .get("pocket-tts")
+            .is_some_and(|job| job.error.is_none())
+        {
+            return back("/settings?open=engines#engines");
+        }
+        jobs.insert(
+            "pocket-tts".to_owned(),
+            EngineJob {
+                setup: true,
+                updating: false,
+                version: "",
+                done: 0,
+                total: steps,
+                error: None,
+            },
+        );
+    }
+    let detail = match (status.model_installed, voices.len()) {
+        (false, 0) => "Pocket TTS model".to_owned(),
+        (false, count) => format!("Pocket TTS model and {}", plural(count, "voice", "voices")),
+        (true, count) => format!("Pocket TTS {}", plural(count, "voice", "voices")),
+    };
+    let jobs = state.engine_jobs.clone();
+    let store = state.store.clone();
+    let (user, actor) = (session.user.id, session.user.name.clone());
+    tokio::task::spawn_blocking(move || {
+        let _ = store.record(Some(user), &actor, "engine.setup", &detail);
+        let result = crate::engines::pocket_setup(&voices, &licenses, |done| {
+            if let Some(job) = jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_mut("pocket-tts")
+            {
+                job.done = done as u64;
+            }
+        });
+        let mut jobs = jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match result {
+            Ok(()) => {
+                jobs.remove("pocket-tts");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Pocket TTS setup failed");
+                let _ = store.record(Some(user), "server", "engine.setup.failed", &detail);
+                if let Some(job) = jobs.get_mut("pocket-tts") {
+                    job.error = Some(error);
+                }
+            }
+        }
+    });
+    back("/settings?open=engines#engines")
 }
 
 /// The OpenAI-compatible engine's Edit form as saved.
@@ -3171,7 +3443,10 @@ async fn change_endpoint(
     ) {
         Ok(endpoint) => endpoint,
         Err(error) => {
-            let editing = endpoint_form(Some(error), Some((&form.base_url, &form.model)));
+            let editing = EngineEdit::Endpoint(endpoint_form(
+                Some(error),
+                Some((&form.base_url, &form.model)),
+            ));
             return settings_page(
                 &state,
                 "engines".into(),
@@ -3210,14 +3485,18 @@ async fn settings(
         .path_and_query()
         .map_or("/settings", |path| path.as_str());
     let _ = signed_in!(state, client, headers, here);
-    let editing = (query.edit == "openai-http").then(|| endpoint_form(None, None));
+    let editing = match query.edit.as_str() {
+        "openai-http" => Some(EngineEdit::Endpoint(endpoint_form(None, None))),
+        "pocket-tts" => Some(EngineEdit::Pocket(None)),
+        _ => None,
+    };
     settings_page(&state, query.open, editing, StatusCode::OK).await
 }
 
 async fn settings_page(
     state: &AppState,
     open: String,
-    editing: Option<EndpointForm>,
+    editing: Option<EngineEdit>,
     status: StatusCode,
 ) -> Response {
     let loaded = blocking(&state.store, move |store| {

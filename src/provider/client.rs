@@ -235,6 +235,18 @@ impl Client {
         session: SessionKind,
         provider_environment: &[String],
     ) -> Result<Self, ProviderError> {
+        Self::spawn_with(executable, slug, session, provider_environment, &[])
+    }
+
+    /// As [`Client::spawn`], also setting `values`: secrets the web UI
+    /// keeps for an engine (a Hugging Face token), never from the browser.
+    pub fn spawn_with(
+        executable: &Path,
+        slug: &str,
+        session: SessionKind,
+        provider_environment: &[String],
+        values: &[(&str, &str)],
+    ) -> Result<Self, ProviderError> {
         let mut command = Command::new(executable);
         command
             .args(["protocol", "--stdio"])
@@ -250,6 +262,9 @@ impl Client {
             command.process_group(0);
         }
         for (key, value) in baseline_environment(provider_environment)? {
+            command.env(key, value);
+        }
+        for (key, value) in values {
             command.env(key, value);
         }
         #[cfg(windows)]
