@@ -41,17 +41,16 @@
 <div class="fold-body server-fold">
 {% if let Some(error) = server.error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
 <form class="number-rows" method="post" action="/settings/server">
-<label class="number-row"><span class="label">Longest sound <span class="info" title="Any sound or speech stops here. 0: no limit." aria-label="About longest sound" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field number" name="longest_sound" type="number" min="0" max="3600" value="{{ server.longest_sound }}" required><span class="unit">s</span></label>
-<label class="number-row"><span class="label">Longest upload</span><input class="text-field number" name="upload_seconds" type="number" min="1" max="600" value="{{ server.upload_seconds }}" required><span class="unit">s</span></label>
-<label class="number-row"><span class="label">Largest upload</span><input class="text-field number" name="upload_megabytes" type="number" min="1" max="100" value="{{ server.upload_megabytes }}" required><span class="unit">MB</span></label>
+<div class="number-row"><span class="label">Longest sound <span class="info" title="Any sound or speech stops here. 0: no limit." aria-label="About longest sound" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><wa-number-input class="number" name="longest_sound" min="0" max="3600" value="{{ server.longest_sound }}" without-steppers aria-label="Longest sound in seconds"></wa-number-input><span class="unit">s</span></div>
+<div class="number-row"><span class="label">Longest upload</span><wa-number-input class="number" name="upload_seconds" min="1" max="600" value="{{ server.upload_seconds }}" without-steppers aria-label="Longest upload in seconds"></wa-number-input><span class="unit">s</span></div>
+<div class="number-row"><span class="label">Largest upload</span><wa-number-input class="number" name="upload_megabytes" min="1" max="100" value="{{ server.upload_megabytes }}" without-steppers aria-label="Largest upload in megabytes"></wa-number-input><span class="unit">MB</span></div>
 <div class="form-actions"><button class="btn primary" type="submit">Save</button></div>
 </form>
 <div class="setting-row"><span class="text">Server log</span>
-<details class="select"><summary aria-label="Server log level">{{ server.log_label }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
-<form class="popup" method="post" action="/settings/server" role="listbox" aria-label="Server log level">
-{% for choice in server.log_levels %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="log_level" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
-</form>
-</details>
+<form method="post" action="/settings/server"><input type="hidden" name="log_level" value="{% for choice in server.log_levels %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+<wa-select data-bind="log_level" aria-label="Server log level" value="{% for choice in server.log_levels %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+{% for choice in server.log_levels %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
+</wa-select></form>
 </div>
 <dl class="folders">
 <dt>Data</dt><dd>{{ server.data_dir }}</dd>
