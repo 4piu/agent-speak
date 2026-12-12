@@ -18,6 +18,7 @@
 {% if item.speech %}{% if let Some(text) = item.text %}<dt>Said</dt><dd>{{ text }}</dd>{% endif %}{% endif %}
 <dt>From</dt><dd>{{ item.agent }}</dd>
 <dt>Sent to</dt><dd>{{ item.sent_to }}</dd>
+{% if let Some(reason) = item.reason %}<dt>Why</dt><dd>{{ reason|capitalize }}.{% if let Some(error) = item.error %}<span class="detail">{{ error }}</span>{% endif %}</dd>{% endif %}
 </dl>
 </details></li>
 {% endfor %}

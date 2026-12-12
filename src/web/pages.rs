@@ -617,7 +617,31 @@ pub struct ItemRow {
     pub sent_to: String,
     pub result: &'static str,
     pub problem: bool,
+    /// Why it wasn't played, in plain words, and the server's own message.
+    pub reason: Option<&'static str>,
+    pub error: Option<String>,
     pub playing: bool,
+}
+
+/// A failure message, said plainly.
+fn failure_reason(error: &str) -> &'static str {
+    let error = error.to_ascii_lowercase();
+    if error.contains("output") {
+        "the speaker couldn't be used"
+    } else if error.contains("timed out") {
+        "it took too long"
+    } else if error.contains("duration") || error.contains("too long") {
+        "the sound is too long"
+    } else if error.contains("format") || error.contains("invalid") {
+        "the audio couldn't be read"
+    } else if error.contains("provider")
+        || error.contains("utterpipe")
+        || error.contains("synthesis")
+    {
+        "the speech engine failed"
+    } else {
+        "something went wrong"
+    }
 }
 
 impl ItemRow {
@@ -725,6 +749,9 @@ fn item_row(
         sent_to,
         result,
         problem,
+        reason: (item.state == PlaybackState::Failed)
+            .then(|| failure_reason(item.error.as_deref().unwrap_or_default())),
+        error: item.error.clone(),
         playing: item.state == PlaybackState::Playing,
     }
 }

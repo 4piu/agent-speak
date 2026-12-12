@@ -455,6 +455,7 @@ form.inline-form { display: contents; }
 .facts { margin: 10px 0 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; color: var(--text-2); }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.facts .detail { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .facts.plain { margin: 0; gap: 6px 16px; font-size: 14px; color: var(--text); }
 
 summary { cursor: pointer; list-style: none; }

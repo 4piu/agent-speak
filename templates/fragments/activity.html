@@ -57,7 +57,7 @@
 {% if view.recent.is_empty() %}<p class="empty">Nothing yet.</p>{% else %}
 <ul class="timeline">
 {% for item in view.recent %}
-<li><span class="time">{{ crate::web::pages::time_tag(item.at, "clock")|safe }}</span><span>{{ item.summary() }}{% if !item.devices.is_empty() %} · {{ item.devices }}{% endif %}{% if item.problem %} · <span class="amber"><strong>{{ item.result }}</strong></span>{% else if item.result == "Skipped" %} · {{ item.result }}{% endif %}</span></li>
+<li><span class="time">{{ crate::web::pages::time_tag(item.at, "clock")|safe }}</span><span>{{ item.summary() }}{% if !item.devices.is_empty() %} · {{ item.devices }}{% endif %}{% if item.problem %} · <span class="amber"{% if let Some(error) = item.error %} title="{{ error }}"{% endif %}><strong>{{ item.result }}</strong>{% if let Some(reason) = item.reason %}: {{ reason }}{% endif %}</span>{% else if item.result == "Skipped" %} · {{ item.result }}{% endif %}</span></li>
 {% endfor %}
 </ul>
 {% endif %}
