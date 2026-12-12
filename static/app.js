@@ -374,3 +374,38 @@ document.addEventListener("focusout", (event) => {
   const field = event.target.closest?.(".inline-field");
   if (field && field.closest(".inline-edit.editing")) endRename(field, true);
 });
+
+// New workspace: the ID follows the name, as the server derives it
+// (store.rs slug_from / free_slug), until the ID is typed in itself.
+function slugFrom(name) {
+  let slug = "";
+  for (const character of name.trim()) {
+    if (/^[a-z0-9]$/i.test(character)) slug += character.toLowerCase();
+    else if (slug && !slug.endsWith("-")) slug += "-";
+  }
+  slug = slug.replace(/^[0-9-]+/, "").slice(0, 32).replace(/-+$/, "");
+  return slug;
+}
+function freeSlug(wanted, taken) {
+  const valid = /^[a-z](?:[a-z0-9]|-(?!-)){0,31}$/.test(wanted) && !wanted.endsWith("-");
+  if (valid && !taken.has(wanted)) return wanted;
+  const base = wanted.slice(0, 28).replace(/-+$/, "");
+  for (let number = 2; ; number++) {
+    if (!taken.has(`${base}-${number}`)) return `${base}-${number}`;
+  }
+}
+document.addEventListener("input", (event) => {
+  const form = event.target.closest?.("[data-slug-form]");
+  if (!form) return;
+  const slug = form.querySelector('input[name="slug"]');
+  if (event.target === slug) {
+    slug.dataset.typed = slug.value ? "1" : "";
+    return;
+  }
+  if (event.target.name !== "name" || slug.dataset.typed) return;
+  const name = event.target.value;
+  if (!name.trim()) { slug.value = ""; return; }
+  const wanted = slugFrom(name) || "workspace";
+  const taken = new Set((form.dataset.taken || "").split(" ").filter(Boolean));
+  slug.value = freeSlug(wanted, taken);
+});

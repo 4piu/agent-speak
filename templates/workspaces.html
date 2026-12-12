@@ -10,7 +10,7 @@
 <button class="btn" type="button" data-expand="new-workspace" aria-controls="new-workspace" aria-expanded="{% if creating %}true{% else %}false{% endif %}">{{ crate::web::pages::icon("plus", 16)|safe }}New workspace</button>
 </div>
 
-<form class="connect-card" id="new-workspace" method="post" action="/workspaces"{% if !creating %} hidden{% endif %}>
+<form class="connect-card" id="new-workspace" method="post" action="/workspaces" data-slug-form data-taken="{{ taken_slugs }}"{% if !creating %} hidden{% endif %}>
 <h2>New workspace</h2>
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <label class="panel-field"><span class="label">Name</span>

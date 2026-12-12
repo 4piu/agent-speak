@@ -899,6 +899,18 @@ impl Store {
     }
 
     /// The installed engines some workspace speaks with.
+    /// Every workspace ID in use plus the reserved ones: New workspace
+    /// shows the ID a name will get, as [`free_slug`] picks it.
+    pub fn unavailable_slugs(&self) -> Result<Vec<String>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT name FROM workspaces")?;
+        let mut slugs: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        slugs.extend(RESERVED_SLUGS.iter().map(|slug| (*slug).to_owned()));
+        Ok(slugs)
+    }
+
     pub fn engines_in_use(&self) -> Result<Vec<String>> {
         let connection = self.lock();
         let mut statement = connection.prepare(

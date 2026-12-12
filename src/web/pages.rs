@@ -2211,6 +2211,9 @@ struct WorkspacesPage {
     error: Option<String>,
     /// Show the New workspace form open.
     creating: bool,
+    /// IDs a new workspace can't take, space-separated, for the page to
+    /// show the ID a name will get.
+    taken_slugs: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -2272,10 +2275,10 @@ async fn workspaces_page(
             .into_iter()
             .map(|device| device.name)
             .collect();
-        Ok((found, scope.tokens()?, stored))
+        Ok((found, scope.tokens()?, stored, store.unavailable_slugs()?))
     })
     .await;
-    let (found, tokens, stored) = match loaded {
+    let (found, tokens, stored, taken_slugs) = match loaded {
         Ok(loaded) => loaded,
         Err(response) => return response,
     };
@@ -2387,6 +2390,7 @@ async fn workspaces_page(
             workspaces: cards,
             creating: open == "new",
             error,
+            taken_slugs: taken_slugs.join(" "),
         },
     )
 }
