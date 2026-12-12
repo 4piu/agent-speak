@@ -465,6 +465,8 @@ pub struct AgentSpeakServer {
     web_router: ToolRouter<Self>,
     /// Connected MCP sessions, told when their tool list changes (MT-27).
     peers: Arc<std::sync::Mutex<Vec<rmcp::service::Peer<RoleServer>>>>,
+    /// Uploaded sounds (design.md §9); set in web mode.
+    audio_dir: Arc<std::sync::OnceLock<std::path::PathBuf>>,
 }
 
 /// The longest text a workspace may allow; its engines accept this much.
@@ -671,7 +673,52 @@ impl AgentSpeakServer {
             tool_router,
             web_router,
             peers: Arc::default(),
+            audio_dir: Arc::default(),
         }
+    }
+
+    /// Where soundboard sounds are kept (web mode).
+    pub fn set_audio_dir(&self, path: std::path::PathBuf) {
+        let _ = self.audio_dir.set(path);
+    }
+
+    pub fn audio_dir(&self) -> Option<&std::path::Path> {
+        self.audio_dir.get().map(std::path::PathBuf::as_path)
+    }
+
+    /// Play a soundboard item from the web UI, on the workspace's devices
+    /// (Sounds › Play). Returns the devices it plays on.
+    pub async fn play_item_from_web(
+        &self,
+        item: crate::store::SoundItem,
+        workspace: (UserId, WorkspaceId),
+    ) -> Vec<String> {
+        let caller = Caller {
+            agent: AgentRef::Client(Some(Arc::from("Web UI"))),
+            namespace: Namespace::Workspace(workspace.1.get()),
+            workspace: Some(workspace),
+            ..Caller::LOCAL
+        };
+        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
+        let names: Vec<String> = devices
+            .iter()
+            .filter(|device| device.listening && allowed.permits(device))
+            .map(|device| device.name.clone())
+            .collect();
+        for name in &names {
+            let input = PlayAudioCueInput {
+                cue_id: item.slug.clone(),
+                gain: None,
+                concurrency: None,
+                device: Some(name.clone()),
+                tag: None,
+                workspace: None,
+            };
+            let _ = self
+                .play_board_item(caller.clone(), item.clone(), input)
+                .await;
+        }
+        names
     }
 
     /// Tell every connected agent its tool list may have changed: a
@@ -762,6 +809,11 @@ impl AgentSpeakServer {
             self.profile.playback.maximum_queue_items,
             self.profile.playback.maximum_mix_streams,
         )
+    }
+
+    /// The profile's audio cues, imported once into a soundboard.
+    pub fn profile_audio_cues(&self) -> &[crate::config::AudioCueConfig] {
+        &self.profile.audio_cues
     }
 
     /// The profile's longest text, a workspace's default.
@@ -1181,7 +1233,46 @@ impl AgentSpeakServer {
         annotations(title = "List Audio Cues", read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_type::<AudioCueListOutput>()
     )]
-    async fn list_audio_cues(&self) -> CallToolResult {
+    async fn list_audio_cues(
+        &self,
+        Parameters(input): Parameters<WorkspaceInput>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        // A web agent: its workspace's soundboards (design.md §9).
+        if Caller::of(&context).web.is_some() {
+            let caller = match self.settle(Caller::of(&context), input.workspace).await {
+                Ok(caller) => caller,
+                Err(failure) => return failure.into_result(),
+            };
+            let (policy, items) = match self.workspace_rules(&caller).await {
+                Ok(Some(rules)) => rules,
+                Ok(None) => (Default::default(), Vec::new()),
+                Err(failure) => return failure.into_result(),
+            };
+            if items.is_empty() {
+                return ToolFailure::new(
+                    "permission_denied",
+                    "this workspace has no soundboard to play from",
+                    false,
+                )
+                .into_result();
+            }
+            let default_gain = workspace_default_gain(Some(&policy), &self.profile.playback);
+            return Self::result(&AudioCueListOutput {
+                audio_cues: items
+                    .into_iter()
+                    .map(|item| crate::config::AudioCueSummary {
+                        kind: match item.kind {
+                            crate::store::SoundKind::Phrase(_) => AudioCueKind::Speech,
+                            crate::store::SoundKind::Sound { .. } => AudioCueKind::AudioFile,
+                        },
+                        id: item.slug,
+                        description: Some(item.name),
+                        default_gain,
+                    })
+                    .collect(),
+            });
+        }
         if self.profile.audio_cues.is_empty() {
             return ToolFailure::new(
                 "permission_denied",
@@ -1454,6 +1545,22 @@ impl AgentSpeakServer {
             Ok(caller) => caller,
             Err(failure) => return failure.into_result(),
         };
+        // A web agent plays from its workspace's soundboards (§9).
+        if caller.web.is_some() {
+            let items = match self.workspace_rules(&caller).await {
+                Ok(rules) => rules.map(|(_, items)| items).unwrap_or_default(),
+                Err(failure) => return failure.into_result(),
+            };
+            let Some(item) = items.into_iter().find(|item| item.slug == input.cue_id) else {
+                return ToolFailure::new(
+                    "unknown_audio_cue",
+                    "no item with this ID on the workspace's soundboards",
+                    false,
+                )
+                .into_result();
+            };
+            return self.play_board_item(caller, item, input).await;
+        }
         let Some(cue) = self
             .profile
             .audio_cues
@@ -1543,7 +1650,8 @@ impl AgentSpeakServer {
             Err(failure) => return failure.into_result(),
         };
         let policy = rules.as_ref().map(|(policy, _)| policy);
-        if policy.is_some_and(|policy| !policy.allow_text) {
+        // Play test from the web UI isn't an agent's speech.
+        if caller.web.is_some() && policy.is_some_and(|policy| !policy.allow_text) {
             return ToolFailure::new(
                 "permission_denied",
                 "this workspace doesn't allow speaking any text",
@@ -1664,6 +1772,126 @@ impl AgentSpeakServer {
                 concurrency,
                 history_metadata,
                 Some(input.text.clone()),
+                tag,
+            )
+            .await
+        {
+            Ok(output) => Self::result(&output),
+            Err(error) => error.into_result(),
+        }
+    }
+
+    /// Play a soundboard item: a phrase in the workspace's voice, or an
+    /// uploaded sound from the audio folder.
+    async fn play_board_item(
+        &self,
+        caller: Caller,
+        item: crate::store::SoundItem,
+        input: PlayAudioCueInput,
+    ) -> CallToolResult {
+        use crate::store::SoundKind;
+        let voice = match self.workspace_voice(&caller).await {
+            Ok(voice) => voice,
+            Err(failure) => return failure.into_result(),
+        };
+        let policy = match self.workspace_rules(&caller).await {
+            Ok(rules) => rules.map(|(policy, _)| policy),
+            Err(failure) => return failure.into_result(),
+        };
+        let (gain, concurrency) = match self.resolve_playback_options_in(
+            input.gain,
+            input.concurrency,
+            workspace_default_gain(policy.as_ref(), &self.profile.playback),
+            policy.as_ref(),
+        ) {
+            Ok(options) => options,
+            Err(error) => return error.into_result(),
+        };
+        let audio = match &item.kind {
+            SoundKind::Phrase(_) => {
+                if voice.is_none() && !self.profile.tts.enabled {
+                    return ToolFailure::new(
+                        "playback_unavailable",
+                        "this workspace has no voice to speak phrases with",
+                        false,
+                    )
+                    .into_result();
+                }
+                None
+            }
+            SoundKind::Sound { file, .. } => {
+                let Some(folder) = self.audio_dir() else {
+                    return ToolFailure::new(
+                        "playback_unavailable",
+                        "the server keeps no sounds",
+                        false,
+                    )
+                    .into_result();
+                };
+                let path = folder.join(file);
+                // Checked once up front, so a bad file fails the whole call.
+                if let Err(error) = self.prepare_audio(&path) {
+                    return error.into_result();
+                }
+                Some(path)
+            }
+        };
+        let (kind, text) = (ActivityKind::Cue, Some(item.slug.as_str()));
+        let (targets, tag) = match self
+            .resolve_devices(&caller, input.device, input.tag, kind, text)
+            .await
+        {
+            Ok(found) => found,
+            Err(error) => return error.into_result(),
+        };
+        let device_names = targets
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let playback_id = Uuid::new_v4();
+        let history_metadata = HistoryMetadata {
+            tool: "play_audio_cue",
+            source_kind: if audio.is_some() {
+                "cue_audio_file"
+            } else {
+                "cue_speech"
+            },
+            cue_id: Some(item.slug.clone()),
+            gain,
+            concurrency: concurrency_name(concurrency),
+            device: device_names,
+            spoken_text: None,
+        };
+        let mut jobs = Vec::with_capacity(targets.len());
+        for (name, target) in targets {
+            let job = match (&item.kind, &audio, &voice) {
+                (_, Some(path), _) => match self.prepare_audio(path) {
+                    Ok(audio) => PlaybackJob::audio_to(playback_id, audio, gain as f32, target),
+                    Err(error) => return error.into_result(),
+                },
+                (SoundKind::Phrase(text), None, Some(voice)) => PlaybackJob::speech_with_voice_to(
+                    playback_id,
+                    text.clone(),
+                    voice.clone(),
+                    gain as f32,
+                    target,
+                ),
+                (SoundKind::Phrase(text), None, None) => {
+                    PlaybackJob::speech_to(playback_id, text.clone(), gain as f32, target)
+                }
+                (SoundKind::Sound { .. }, None, _) => unreachable!("sounds have a path"),
+            };
+            jobs.push((name, job));
+        }
+        match self
+            .accept(
+                &caller,
+                playback_id,
+                jobs,
+                concurrency,
+                history_metadata,
+                Some(item.slug.clone()),
                 tag,
             )
             .await

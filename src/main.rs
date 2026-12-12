@@ -244,6 +244,29 @@ async fn run_transports(
                 if guests { "accepted" } else { "refused" }
             );
             server.devices().attach_store(store.clone());
+            let audio_dir = match &web.audio_dir {
+                Some(path) => std::path::absolute(path)?,
+                None => data_dir.join("audio"),
+            };
+            server.set_audio_dir(audio_dir.clone());
+            // The profile's audio cues become an ordinary soundboard, once
+            // (design.md §9).
+            let owner = store.ensure_owner()?;
+            if !server.profile_audio_cues().is_empty()
+                && store.mark_imported("profile-audio-cues")?
+            {
+                match agent_speak::web::sounds::import_profile_cues(
+                    &store,
+                    owner.id,
+                    server.profile_audio_cues(),
+                    &audio_dir,
+                ) {
+                    Ok(count) => {
+                        eprintln!("imported {count} audio cues into the soundboard Imported")
+                    }
+                    Err(error) => eprintln!("audio cues not imported: {error}"),
+                }
+            }
             Some(agent_speak::http::WebSetup {
                 store,
                 settings: std::sync::Arc::new(settings),
@@ -253,10 +276,7 @@ async fn run_transports(
                     tls: false,
                 },
                 webrtc: web.webrtc.clone(),
-                audio_dir: match &web.audio_dir {
-                    Some(path) => std::path::absolute(path)?,
-                    None => data_dir.join("audio"),
-                },
+                audio_dir,
                 data_dir,
             })
         }

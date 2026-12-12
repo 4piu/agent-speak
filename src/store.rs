@@ -519,6 +519,10 @@ CREATE TABLE workspace_soundboards (
     PRIMARY KEY (workspace_id, board_id)
 );
 "#,
+    // 8: one-time imports done (the profile's audio cues).
+    r#"
+CREATE TABLE imports (name TEXT PRIMARY KEY, at INTEGER NOT NULL);
+"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -481,3 +481,23 @@ function paintSliders(root) {
 paintSliders(document);
 document.addEventListener("htmx:afterSwap", (event) => paintSliders(event.target));
 document.addEventListener("agent-speak:devices-redrawn", () => paintSliders(document));
+
+// Sounds › Upload: the chosen file is sent as the request body; the
+// server answers with the page to show, carrying any refusal.
+document.addEventListener("change", async (event) => {
+  const input = event.target;
+  const upload = input.closest?.("[data-upload]");
+  if (!upload || !input.files?.length) return;
+  const file = input.files[0];
+  upload.setAttribute("aria-busy", "true");
+  try {
+    const response = await fetch(upload.dataset.upload, {
+      method: "POST",
+      body: file,
+      headers: { "X-File-Name": encodeURIComponent(file.name) },
+    });
+    location.assign(response.url || location.href);
+  } catch {
+    location.reload();
+  }
+});

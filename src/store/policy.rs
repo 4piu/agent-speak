@@ -270,6 +270,29 @@ impl Store {
         Ok(rows)
     }
 
+    /// Mark a one-time import done. True the first time only.
+    pub fn mark_imported(&self, name: &str) -> Result<bool> {
+        let connection = self.lock();
+        let added = connection.execute(
+            "INSERT OR IGNORE INTO imports (name, at) VALUES (?1, ?2)",
+            params![name, now()],
+        )?;
+        Ok(added == 1)
+    }
+
+    /// An item on any of a user's boards, by its ID.
+    pub fn sound_item(&self, user: UserId, slug: &str) -> Result<Option<SoundItem>> {
+        let connection = self.lock();
+        Ok(connection
+            .query_row(
+                "SELECT slug, name, kind, text, file, duration_ms, bytes FROM soundboard_items
+                 WHERE user_id = ?1 AND slug = ?2",
+                params![user.0, slug],
+                item_from_row,
+            )
+            .optional()?)
+    }
+
     /// Every file an item refers to, so the audio folder can be tidied.
     pub fn sound_files(&self) -> Result<Vec<String>> {
         let connection = self.lock();
@@ -430,8 +453,10 @@ impl UserScope<'_> {
              WHERE board_id = ?1 ORDER BY created_at, id",
         )?;
         let mut used = connection.prepare(
-            "SELECT w.name FROM workspace_soundboards ws JOIN workspaces w ON w.id = ws.workspace_id
-             WHERE ws.board_id = ?1 AND w.allow_boards = 1 ORDER BY w.name",
+            "SELECT COALESCE(w.label, w.name) FROM workspace_soundboards ws
+             JOIN workspaces w ON w.id = ws.workspace_id
+             WHERE ws.board_id = ?1 AND w.allow_boards = 1
+             ORDER BY COALESCE(w.label, w.name) COLLATE NOCASE",
         )?;
         for (id, board) in &mut boards {
             board.items = items

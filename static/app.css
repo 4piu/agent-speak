@@ -916,3 +916,21 @@ main { overflow-wrap: anywhere; }
 /* A titled group inside a device card (Playback) */
 .panel-group { display: flex; flex-direction: column; gap: 10px; }
 .panel-group > .group-label { font-size: 14px; font-weight: 500; }
+/* Sounds: a board's items, with play, edit and remove */
+.sound-items { margin: 0; padding: 0; list-style: none; }
+.sound-item { padding: 10px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.sound-item:first-child { border-top: 0; padding-top: 0; }
+.sound-line { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.sound-line .two { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sound-line .two > span:last-child { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.sound-line .id { font-size: 12px; color: var(--muted); }
+.play-btn { flex: none; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--control-border); border-radius: 50%; background: var(--surface); color: var(--accent); cursor: pointer; }
+.play-btn:hover { border-color: var(--accent); }
+.sound-panel { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2, var(--bg)); }
+.sound-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sound-actions .spacer { flex: 1; }
+.sound-actions label.btn { cursor: pointer; }
+.sound-actions label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sounds .fold-body { display: flex; flex-direction: column; gap: 16px; }
+.sounds .fold-card > summary .two .ws-title { color: var(--text); }
+.sound-line .icon-btn.small { width: 36px; height: 36px; }

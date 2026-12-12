@@ -1,0 +1,56 @@
+{% extends "app.html" %}
+{% block title %}Sounds · Agent Speak{% endblock %}
+{% block main %}
+<main class="page settings sounds">
+<h1 class="visually-hidden">Sounds</h1>
+{% if let Some(message) = error %}{% if !creating %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
+
+{% for board in boards %}
+<details class="fold-card" id="board-{{ board.slug }}"{% if board.open %} open{% endif %}>
+<summary><span class="tile large">{{ crate::web::pages::icon("audio-lines", 20)|safe }}</span><span class="two"><span class="ws-title inline-edit"><strong data-name>{{ board.name }}</strong><button class="icon-btn small" type="button" data-edit-name aria-label="Rename {{ board.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button><form class="inline-rename" method="post" action="/sounds/{{ board.slug }}/rename"><input class="inline-field" name="name" required maxlength="64" value="{{ board.name }}" data-saved="{{ board.name }}" aria-label="Name of {{ board.name }}"></form></span><span>{{ board.summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<div class="fold-body">
+{% if board.items.is_empty() %}<p class="note">No items yet.</p>{% else %}
+<ul class="sound-items" aria-label="Items in {{ board.name }}">
+{% for item in board.items %}<li class="sound-item">
+<div class="sound-line">
+<form method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/play" hx-post="/sounds/{{ board.slug }}/items/{{ item.slug }}/play" hx-target="#play-result-{{ board.slug }}" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="play-btn" type="submit" aria-label="Play {{ item.name }}" title="Play">{{ crate::web::pages::icon("play", 16)|safe }}</button></form>
+<span class="two"><span>{{ item.name }} <span class="mono id">{{ item.slug }}</span></span><span>{{ item.detail }}</span></span>
+<button class="icon-btn small" type="button" data-expand="edit-{{ item.slug }}" aria-controls="edit-{{ item.slug }}" aria-expanded="false" aria-label="Edit {{ item.name }}" title="Edit">{{ crate::web::pages::icon("pencil", 16)|safe }}</button>
+<form method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/remove"><button class="icon-btn small" type="submit" aria-label="Remove {{ item.name }}" title="Remove">{{ crate::web::pages::icon("trash", 16)|safe }}</button></form>
+</div>
+<form class="sound-panel" id="edit-{{ item.slug }}" method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/edit" hidden>
+<label class="panel-field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" value="{{ item.name }}"></label>
+{% if let Some(text) = item.phrase %}<label class="panel-field"><span class="label">Phrase</span><input class="text-field" name="text" required maxlength="1000" value="{{ text }}"></label>{% endif %}
+<div class="inline-edit"><button class="btn quiet" type="button" data-expand="edit-{{ item.slug }}">Cancel</button><button class="btn primary" type="submit">Save</button></div>
+</form>
+</li>{% endfor %}
+</ul>{% endif %}
+<form class="sound-panel" id="add-{{ board.slug }}" method="post" action="/sounds/{{ board.slug }}/phrase" aria-label="Add a phrase" hidden>
+<label class="panel-field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" placeholder="e.g. Tests failed"></label>
+<label class="panel-field"><span class="label">Phrase</span><input class="text-field" name="text" required maxlength="1000" placeholder="e.g. Tests failed. Take a look."></label>
+<div class="inline-edit"><button class="btn quiet" type="button" data-expand="add-{{ board.slug }}">Cancel</button><button class="btn primary" type="submit">Add</button></div>
+</form>
+<div class="actions sound-actions">
+<button class="btn" type="button" data-expand="add-{{ board.slug }}" aria-controls="add-{{ board.slug }}" aria-expanded="false">{{ crate::web::pages::icon("plus", 16)|safe }}Add phrase</button>
+<label class="btn" data-upload="/sounds/{{ board.slug }}/upload">{{ crate::web::pages::icon("upload", 16)|safe }}Upload<input class="visually-hidden" type="file" accept="audio/wav,audio/x-wav,audio/mpeg,audio/flac,audio/ogg,.wav,.mp3,.flac,.ogg"></label>
+<span class="info" title="{{ upload_note }}" aria-label="About uploads" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
+<span class="test-result" id="play-result-{{ board.slug }}" role="status"></span>
+<span class="spacer"></span>
+<form method="post" action="/sounds/{{ board.slug }}/delete"><button class="btn danger" type="submit">Delete board</button></form>
+</div>
+</div>
+</details>
+{% endfor %}
+
+<div class="list-actions">
+<button class="btn" type="button" data-expand="new-board" aria-controls="new-board" aria-expanded="{% if creating %}true{% else %}false{% endif %}">{{ crate::web::pages::icon("plus", 16)|safe }}New soundboard</button>
+</div>
+<form class="connect-card" id="new-board" method="post" action="/sounds"{% if !creating %} hidden{% endif %}>
+<h2>New soundboard</h2>
+{% if creating %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
+<label class="panel-field"><span class="label">Name</span>
+<input class="text-field" name="name" required maxlength="64" placeholder="e.g. Build alerts"></label>
+<div class="actions"><button class="btn primary tall" type="submit">Create</button></div>
+</form>
+</main>
+{% endblock %}

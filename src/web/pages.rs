@@ -97,6 +97,14 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/agents/{name}/remove", post(remove_agent))
         .route("/agents/{name}/rename", post(rename_agent))
         .route("/workspaces", get(workspaces).post(create_workspace))
+        .route("/sounds", get(sounds).post(create_board))
+        // Uploads are checked against Settings › Server; this is a ceiling.
+        .route(
+            "/sounds/{board}/upload",
+            post(upload_sound).layer(axum::extract::DefaultBodyLimit::max(101 * 1024 * 1024)),
+        )
+        .route("/sounds/{board}/{action}", post(change_board))
+        .route("/sounds/{board}/items/{item}/{action}", post(change_item))
         .route("/workspaces/{slug}/test", post(workspace_test))
         .route("/workspaces/{slug}/policy", post(workspace_policy))
         .route("/workspaces/{slug}/{action}", post(change_workspace))
@@ -313,6 +321,12 @@ pub fn icon(name: &str, size: u32) -> String {
         "plus" => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
         "grid" => {
             r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"#
+        }
+        "audio-lines" => {
+            r#"<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>"#
+        }
+        "upload" => {
+            r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>"#
         }
         "server" => {
             r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>"#
@@ -4388,4 +4402,422 @@ async fn settings_page(
             running_for: span(now() - state.started.unix_timestamp()),
         },
     )
+}
+
+// ── Sounds (design.md §9): the user's soundboards ──────────────────────
+
+pub struct BoardCard {
+    pub slug: String,
+    pub name: String,
+    pub summary: String,
+    pub open: bool,
+    pub items: Vec<SoundRow>,
+}
+
+pub struct SoundRow {
+    pub slug: String,
+    pub name: String,
+    pub detail: String,
+    /// A phrase's text, for its edit form; `None` for a sound.
+    pub phrase: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "sounds.html")]
+struct SoundsPage {
+    nav: &'static str,
+    can_sign_out: bool,
+    live: usize,
+    boards: Vec<BoardCard>,
+    error: Option<String>,
+    creating: bool,
+    /// The Upload button's info: formats and the server's limits.
+    upload_note: String,
+}
+
+#[derive(Deserialize, Default)]
+struct SoundsQuery {
+    #[serde(default)]
+    open: String,
+    #[serde(default)]
+    error: String,
+}
+
+fn sound_detail(kind: &crate::store::SoundKind) -> String {
+    match kind {
+        crate::store::SoundKind::Phrase(text) => format!("Phrase · “{text}”"),
+        crate::store::SoundKind::Sound {
+            duration_ms, bytes, ..
+        } => {
+            let seconds = duration_ms.div_ceil(1000);
+            let size = if *bytes >= 1024 * 1024 {
+                format!("{:.1} MB", *bytes as f64 / (1024.0 * 1024.0))
+            } else {
+                format!("{} KB", bytes.div_ceil(1024))
+            };
+            format!("Sound · {}:{:02} · {size}", seconds / 60, seconds % 60)
+        }
+    }
+}
+
+fn sounds_error(code: &str) -> Option<String> {
+    Some(
+        match code {
+            "" => return None,
+            "name" => "Names are 1 to 64 characters.",
+            "phrase" => "A phrase is 1 to 1000 characters.",
+            "id" => "Another item already has that ID.",
+            "big" | "long" | "format" => return Some(upload_error(code)),
+            _ => "That didn't work.",
+        }
+        .to_owned(),
+    )
+}
+
+fn upload_error(code: &str) -> String {
+    let server = crate::web::settings::server();
+    match code {
+        "big" => format!(
+            "That file is larger than {} MB.",
+            server.upload_bytes() / (1024 * 1024)
+        ),
+        "long" => format!("That sound is longer than {} s.", server.upload_seconds()),
+        _ => "That isn't a WAV, MP3, FLAC or Ogg file this server can play.".to_owned(),
+    }
+}
+
+async fn sounds(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Query(query): Query<SoundsQuery>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/sounds");
+    let user = session.user.id;
+    let boards = match blocking(&state.store, move |store| store.user(user).soundboards()).await {
+        Ok(boards) => boards,
+        Err(response) => return response,
+    };
+    let only_one = boards.len() == 1;
+    let cards = boards
+        .into_iter()
+        .map(|board| {
+            let count = board.items.len();
+            BoardCard {
+                summary: format!(
+                    "{} · {}",
+                    plural(count, "item", "items"),
+                    if board.used_by.is_empty() {
+                        "Not used".to_owned()
+                    } else {
+                        format!("Used by {}", board.used_by.join(", "))
+                    }
+                ),
+                open: query.open == board.slug || (query.open.is_empty() && only_one),
+                items: board
+                    .items
+                    .iter()
+                    .map(|item| SoundRow {
+                        slug: item.slug.clone(),
+                        name: item.name.clone(),
+                        detail: sound_detail(&item.kind),
+                        phrase: match &item.kind {
+                            crate::store::SoundKind::Phrase(text) => Some(text.clone()),
+                            crate::store::SoundKind::Sound { .. } => None,
+                        },
+                    })
+                    .collect(),
+                slug: board.slug,
+                name: board.name,
+            }
+        })
+        .collect();
+    let server = crate::web::settings::server();
+    page(
+        StatusCode::OK,
+        SoundsPage {
+            nav: "sounds",
+            can_sign_out: state.can_sign_out().await,
+            live: state.live_count(),
+            boards: cards,
+            creating: query.open == "new",
+            error: sounds_error(&query.error),
+            upload_note: format!(
+                "WAV, MP3, FLAC or Ogg. Up to {} s and {} MB.",
+                server.upload_seconds(),
+                server.upload_bytes() / (1024 * 1024)
+            ),
+        },
+    )
+}
+
+fn sounds_back(open: &str, error: Option<&str>) -> Response {
+    let error = error
+        .map(|code| format!("&error={code}"))
+        .unwrap_or_default();
+    back(&format!("/sounds?open={open}{error}#board-{open}"))
+}
+
+/// A store refusal on Sounds, as one of the page's error codes.
+fn sounds_code(error: &StoreError) -> &'static str {
+    match error {
+        StoreError::InvalidLabel | StoreError::InvalidName(_) => "name",
+        StoreError::AlreadyExists(_) | StoreError::InvalidSlug(_) => "id",
+        StoreError::Refused(_) => "phrase",
+        _ => "error",
+    }
+}
+
+#[derive(Deserialize)]
+struct BoardForm {
+    #[serde(default)]
+    name: String,
+    text: Option<String>,
+}
+
+/// Sounds › New soundboard.
+async fn create_board(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<BoardForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/sounds");
+    let (user, actor) = (session.user.id, session.user.name.clone());
+    let made = tokio::task::spawn_blocking({
+        let store = state.store.clone();
+        move || store.user(user).create_soundboard(&form.name, &actor)
+    })
+    .await;
+    match made {
+        Ok(Ok(slug)) => sounds_back(&slug, None),
+        Ok(Err(error)) => sounds_back("new", Some(sounds_code(&error))),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
+    }
+}
+
+/// Sounds › a board: rename, delete, add a phrase.
+async fn change_board(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path((board, action)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<BoardForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/sounds");
+    let (user, actor) = (session.user.id, session.user.name.clone());
+    let audio_dir = state.setup.audio_dir.clone();
+    let target = board.clone();
+    let done = tokio::task::spawn_blocking({
+        let store = state.store.clone();
+        move || -> Result<(), StoreError> {
+            let scope = store.user(user);
+            match action.as_str() {
+                "rename" => scope.rename_soundboard(&target, &form.name, &actor),
+                "delete" => {
+                    let unused = scope.delete_soundboard(&target, &actor)?;
+                    crate::web::sounds::remove(&audio_dir, &unused);
+                    Ok(())
+                }
+                "phrase" => scope
+                    .add_sound_item(
+                        &target,
+                        &crate::store::NewItem {
+                            slug: None,
+                            name: form.name,
+                            kind: crate::store::SoundKind::Phrase(form.text.unwrap_or_default()),
+                        },
+                        &actor,
+                    )
+                    .map(|_| ()),
+                _ => Err(StoreError::NotFound("action".into())),
+            }
+        }
+    })
+    .await;
+    match done {
+        Ok(Ok(())) => {
+            state.setup.server.notify_tools_changed().await;
+            sounds_back(&board, None)
+        }
+        Ok(Err(StoreError::NotFound(_))) => (StatusCode::NOT_FOUND, "not found\n").into_response(),
+        Ok(Err(error)) => sounds_back(&board, Some(sounds_code(&error))),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
+    }
+}
+
+/// Sounds › Upload: the file is the request body, its name in
+/// `X-File-Name` (the item's name). Checked, then kept under a name the
+/// server chooses (design.md §9).
+async fn upload_sound(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path(board): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/sounds");
+    let (user, actor) = (session.user.id, session.user.name.clone());
+    let server = crate::web::settings::server();
+    let audio_dir = state.setup.audio_dir.clone();
+    let name = headers
+        .get("x-file-name")
+        .and_then(|value| value.to_str().ok())
+        .map(percent_decode)
+        .unwrap_or_default();
+    // The file's name without its extension.
+    let name = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.trim().is_empty() => stem.trim().to_owned(),
+        _ if !name.trim().is_empty() => name.trim().to_owned(),
+        _ => "Sound".to_owned(),
+    };
+    let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
+    let target = board.clone();
+    let done = tokio::task::spawn_blocking({
+        let store = state.store.clone();
+        move || -> Result<(), &'static str> {
+            let scope = store.user(user);
+            scope.soundboard(&target).map_err(|_| "error")?;
+            let stored = crate::web::sounds::store(
+                &audio_dir,
+                &body,
+                server.upload_bytes(),
+                Some(Duration::from_secs(server.upload_seconds())),
+            )
+            .map_err(|message| {
+                if message.starts_with("Larger") {
+                    "big"
+                } else if message.starts_with("Longer") {
+                    "long"
+                } else {
+                    "format"
+                }
+            })?;
+            let file = stored.file.clone();
+            scope
+                .add_sound_item(
+                    &target,
+                    &crate::store::NewItem {
+                        slug: None,
+                        name,
+                        kind: crate::store::SoundKind::Sound {
+                            file: stored.file,
+                            duration_ms: stored.duration_ms,
+                            bytes: stored.bytes,
+                        },
+                    },
+                    &actor,
+                )
+                .map_err(|error| {
+                    crate::web::sounds::remove(&audio_dir, &[file]);
+                    sounds_code(&error)
+                })?;
+            Ok(())
+        }
+    })
+    .await;
+    match done {
+        Ok(Ok(())) => {
+            state.setup.server.notify_tools_changed().await;
+            sounds_back(&board, None)
+        }
+        Ok(Err(code)) => sounds_back(&board, Some(code)),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(hex) = text.get(index + 1..index + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Sounds › an item: edit, remove, play.
+async fn change_item(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path((board, item, action)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<BoardForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/sounds");
+    let (user, actor) = (session.user.id, session.user.name.clone());
+    if action == "play" {
+        let target = item.clone();
+        let found = blocking(&state.store, move |store| {
+            let item = store
+                .sound_item(user, &target)?
+                .ok_or_else(|| StoreError::NotFound("item".into()))?;
+            let default = store
+                .user(user)
+                .workspaces()?
+                .into_iter()
+                .find(|workspace| workspace.is_default)
+                .ok_or_else(|| StoreError::NotFound("workspace".into()))?;
+            Ok((item, default.id))
+        })
+        .await;
+        let (item, workspace) = match found {
+            Ok(found) => found,
+            Err(response) => return response,
+        };
+        let ids = state
+            .setup
+            .server
+            .play_item_from_web(item, (user, workspace))
+            .await;
+        if !headers.contains_key("hx-request") {
+            return sounds_back(&board, None);
+        }
+        let labels = state.device_labels(user).await;
+        let devices: Vec<String> = ids
+            .iter()
+            .map(|id| labels.get(id).cloned().unwrap_or_else(|| id.clone()))
+            .collect();
+        return page(
+            StatusCode::OK,
+            TestResult {
+                devices: devices.join(", "),
+            },
+        );
+    }
+    let audio_dir = state.setup.audio_dir.clone();
+    let done = tokio::task::spawn_blocking({
+        let store = state.store.clone();
+        move || -> Result<(), StoreError> {
+            let scope = store.user(user);
+            match action.as_str() {
+                "edit" => scope.update_sound_item(&item, &form.name, form.text.as_deref(), &actor),
+                "remove" => {
+                    let file = scope.remove_sound_item(&item, &actor)?;
+                    crate::web::sounds::remove(&audio_dir, &file.into_iter().collect::<Vec<_>>());
+                    Ok(())
+                }
+                _ => Err(StoreError::NotFound("action".into())),
+            }
+        }
+    })
+    .await;
+    match done {
+        Ok(Ok(())) => {
+            state.setup.server.notify_tools_changed().await;
+            sounds_back(&board, None)
+        }
+        Ok(Err(StoreError::NotFound(_))) => (StatusCode::NOT_FOUND, "not found\n").into_response(),
+        Ok(Err(error)) => sounds_back(&board, Some(sounds_code(&error))),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
+    }
 }

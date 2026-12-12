@@ -782,7 +782,7 @@ impl Engines {
 
 /// A directory only this user can open (the data directory refuses
 /// anything else, store.rs).
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
     {

@@ -1926,3 +1926,141 @@ fn a_workspace_controls_what_its_agents_play() {
     );
     drop(server);
 }
+
+fn test_wav(seconds: u32) -> Vec<u8> {
+    let rate = 8000_u32;
+    let samples = rate * seconds;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + samples * 2).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    for field in [
+        16_u32.to_le_bytes().to_vec(),
+        1_u16.to_le_bytes().to_vec(),
+        1_u16.to_le_bytes().to_vec(),
+        rate.to_le_bytes().to_vec(),
+        (rate * 2).to_le_bytes().to_vec(),
+        2_u16.to_le_bytes().to_vec(),
+        16_u16.to_le_bytes().to_vec(),
+    ] {
+        bytes.extend_from_slice(&field);
+    }
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(samples * 2).to_le_bytes());
+    bytes.resize(bytes.len() + (samples * 2) as usize, 0);
+    bytes
+}
+
+/// Soundboards (design.md §9): the user's own, built on Sounds from
+/// phrases and uploads; a workspace's agents play from the boards it
+/// allows, by item ID, and from nothing else.
+#[test]
+fn soundboards_are_built_on_sounds_and_played_by_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let created = agent_speak(&["token", "create", "ci"], &data, None);
+    let bearer = format!(
+        "Bearer {}",
+        String::from_utf8(created.stdout).unwrap().trim()
+    );
+    let mut server = start(&data, &config);
+    let port = server.port;
+    let origin = format!("http://127.0.0.1:{port}");
+    let (_, head, _) = exchange(port, "GET", "/", &[], "");
+    let session = cookie_from(&head).unwrap();
+    let form = |path: &str, body: &str| {
+        exchange(
+            port,
+            "POST",
+            path,
+            &[
+                ("Cookie", session.as_str()),
+                ("Origin", origin.as_str()),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body,
+        )
+    };
+    let upload = |path: &str, name: &str, body: &[u8]| {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {session}\r\nOrigin: {origin}\r\nContent-Type: audio/wav\r\nX-File-Name: {name}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    };
+
+    assert_eq!(form("/sounds", "name=Build+alerts").0, 303);
+    assert_eq!(
+        form(
+            "/sounds/build-alerts/phrase",
+            "name=Build+finished&text=Build+finished."
+        )
+        .0,
+        303
+    );
+    // An upload is checked; a refusal says why and keeps nothing.
+    let answer = upload("/sounds/build-alerts/upload", "chime.wav", &test_wav(1));
+    assert!(
+        answer.contains("location: /sounds?open=build-alerts#"),
+        "{answer}"
+    );
+    let answer = upload("/sounds/build-alerts/upload", "notes.txt", b"not audio");
+    assert!(answer.contains("error=format"), "{answer}");
+    let audio = data.join("audio");
+    let files = || std::fs::read_dir(&audio).unwrap().count();
+    assert_eq!(files(), 1, "only the chime is kept");
+    let page = exchange(
+        port,
+        "GET",
+        "/sounds?open=build-alerts",
+        &[("Cookie", session.as_str())],
+        "",
+    )
+    .2;
+    assert!(
+        page.contains("build-finished") && page.contains("Sound · 0:01"),
+        "{page}"
+    );
+
+    // Not on the workspace yet: its agents have nothing to play.
+    let agent = mcp_session(port, "/mcp", Some(&bearer));
+    let list = r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#;
+    let cues = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_audio_cues","arguments":{}}}"#;
+    assert!(!agent(list).1.contains("play_audio_cue"));
+    assert_eq!(
+        form("/workspaces/default/policy", "board=build-alerts&on=1").0,
+        303
+    );
+    assert!(agent(list).1.contains("play_audio_cue"));
+    let (_, body) = agent(cues);
+    assert!(body.contains(r#"\"id\":\"build-finished\""#), "{body}");
+    assert!(body.contains(r#"\"id\":\"chime\""#), "{body}");
+    let play = |id: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"play_audio_cue","arguments":{{"cue_id":"{id}","device":"none"}}}}}}"#
+        )
+    };
+    assert!(agent(&play("tests-failed")).1.contains("unknown_audio_cue"));
+    // Allow soundboard, off: the boards stay chosen but can't be played.
+    assert_eq!(form("/workspaces/default/policy", "allow_boards=0").0, 303);
+    assert!(!agent(list).1.contains("play_audio_cue"));
+    assert!(agent(&play("chime")).1.contains("unknown_audio_cue"));
+
+    // Removing an item deletes its sound; the folder stays private, so the
+    // server still starts.
+    assert_eq!(form("/sounds/build-alerts/items/chime/remove", "").0, 303);
+    assert_eq!(files(), 0);
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    drop(server);
+    let server = start(&data, &config);
+    drop(server);
+}

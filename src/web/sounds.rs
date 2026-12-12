@@ -1,0 +1,289 @@
+//! The audio folder (design.md §9): uploaded sounds, checked by decoding
+//! and stored under names the server chooses, never the uploader's.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use crate::{
+    config::{AudioCueConfig, AudioCueKind},
+    playback::{AudioFormat, PreparedAudio},
+    store::{NewItem, SoundKind, Store, UserId},
+};
+
+/// A stored sound: its file name, length and size.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub file: String,
+    pub duration_ms: u64,
+    pub bytes: u64,
+}
+
+fn extension(format: AudioFormat) -> &'static str {
+    match format {
+        AudioFormat::Wav => "wav",
+        AudioFormat::Mp3 => "mp3",
+        AudioFormat::Flac => "flac",
+        AudioFormat::OggVorbis => "ogg",
+    }
+}
+
+/// Names this module gives files: 32 hex digits and a known extension.
+/// Nothing else in the folder is ever opened or deleted by name.
+pub fn is_ours(name: &str) -> bool {
+    let Some((stem, extension)) = name.split_once('.') else {
+        return false;
+    };
+    stem.len() == 32
+        && stem
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        && ["wav", "mp3", "flac", "ogg"].contains(&extension)
+}
+
+/// Check and keep a sound: at most `maximum_bytes`, decodable as WAV, MP3,
+/// FLAC or Ogg Vorbis, and at most `maximum_length` long when given.
+pub fn store(
+    folder: &Path,
+    bytes: &[u8],
+    maximum_bytes: u64,
+    maximum_length: Option<Duration>,
+) -> Result<Stored, String> {
+    if bytes.len() as u64 > maximum_bytes {
+        return Err(format!(
+            "Larger than {} MB.",
+            maximum_bytes.div_ceil(1024 * 1024)
+        ));
+    }
+    // A new folder is private, like the data folder it usually sits in.
+    if !folder.exists() {
+        crate::engines::private_dir(folder).map_err(|error| error.to_string())?;
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let partial = folder.join(format!(".{id}.partial"));
+    fs::write(&partial, bytes).map_err(|error| error.to_string())?;
+    let checked = PreparedAudio::open(&partial, maximum_length);
+    let info = match checked {
+        Ok(audio) => audio.info(),
+        Err(error) => {
+            let _ = fs::remove_file(&partial);
+            return Err(match error {
+                crate::playback::PlaybackError::AudioTooLong => format!(
+                    "Longer than {} s.",
+                    maximum_length.map_or(0, |limit| limit.as_secs())
+                ),
+                _ => "Not a WAV, MP3, FLAC or Ogg file this server can play.".to_owned(),
+            });
+        }
+    };
+    let file = format!("{id}.{}", extension(info.format));
+    fs::rename(&partial, folder.join(&file)).map_err(|error| error.to_string())?;
+    Ok(Stored {
+        file,
+        duration_ms: info.duration.as_millis() as u64,
+        bytes: info.byte_length,
+    })
+}
+
+/// Delete sounds no item uses any more. Only names this module gave.
+pub fn remove(folder: &Path, files: &[String]) {
+    for file in files.iter().filter(|file| is_ours(file)) {
+        if let Err(error) = fs::remove_file(folder.join(file))
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, file, "an unused sound wasn't deleted");
+        }
+    }
+}
+
+/// The path of one of our sounds, for playing it.
+pub fn path(folder: &Path, file: &str) -> Option<PathBuf> {
+    is_ours(file).then(|| folder.join(file))
+}
+
+/// The profile's audio cues, moved once into an ordinary soundboard named
+/// "Imported" that every workspace may play from (design.md §9). Sounds
+/// are copied into the audio folder. Returns how many items it holds.
+pub fn import_profile_cues(
+    store: &Store,
+    user: UserId,
+    cues: &[AudioCueConfig],
+    folder: &Path,
+) -> Result<usize, String> {
+    if cues.is_empty() {
+        return Ok(0);
+    }
+    let scope = store.user(user);
+    let board = scope
+        .create_soundboard("Imported", "import")
+        .map_err(|error| error.to_string())?;
+    let mut added = 0;
+    for cue in cues {
+        let kind = match cue.kind {
+            AudioCueKind::Speech => match &cue.text {
+                Some(text) => SoundKind::Phrase(text.clone()),
+                None => continue,
+            },
+            AudioCueKind::AudioFile => {
+                let Some(source) = &cue.source else { continue };
+                let bytes = match fs::read(source) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        tracing::warn!(%error, cue = cue.id, "an audio cue wasn't imported");
+                        continue;
+                    }
+                };
+                match store_sound(folder, &bytes) {
+                    Ok(stored) => SoundKind::Sound {
+                        file: stored.file,
+                        duration_ms: stored.duration_ms,
+                        bytes: stored.bytes,
+                    },
+                    Err(error) => {
+                        tracing::warn!(error, cue = cue.id, "an audio cue wasn't imported");
+                        continue;
+                    }
+                }
+            }
+        };
+        let name: String = if cue.description.trim().is_empty() {
+            cue.id.clone()
+        } else {
+            cue.description.trim().chars().take(64).collect()
+        };
+        let item = NewItem {
+            slug: crate::store::valid_slug(&cue.id).then(|| cue.id.clone()),
+            name,
+            kind,
+        };
+        match scope.add_sound_item(&board, &item, "import") {
+            Ok(_) => added += 1,
+            Err(error) => tracing::warn!(%error, cue = cue.id, "an audio cue wasn't imported"),
+        }
+    }
+    // Every workspace keeps playing what its agents could before.
+    for workspace in scope.workspaces().map_err(|error| error.to_string())? {
+        let mut policy = store
+            .workspace_policy(workspace.id)
+            .map_err(|error| error.to_string())?;
+        policy.boards.push(board.clone());
+        scope
+            .workspace(&workspace.slug)
+            .and_then(|inside| inside.set_policy(&policy, "import"))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(added)
+}
+
+/// An imported cue: no upload limits, it was approved in the profile.
+fn store_sound(folder: &Path, bytes: &[u8]) -> Result<Stored, String> {
+    store(folder, bytes, u64::MAX, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(seconds: u32) -> Vec<u8> {
+        let rate = 8000_u32;
+        let samples = rate * seconds;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + samples * 2).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(samples * 2).to_le_bytes());
+        bytes.resize(bytes.len() + (samples * 2) as usize, 0);
+        bytes
+    }
+
+    /// The profile's audio cues become an ordinary board, "Imported", that
+    /// every workspace plays from, so agents keep what they had (§9).
+    #[test]
+    fn profile_cues_become_an_ordinary_board() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("server")).unwrap();
+        let owner = store.ensure_owner().unwrap();
+        let source = directory.path().join("ding.wav");
+        fs::write(&source, wav(1)).unwrap();
+        let cues = [
+            AudioCueConfig {
+                id: "done".into(),
+                kind: AudioCueKind::Speech,
+                source: None,
+                text: Some("All done.".into()),
+                description: "When a task is done".into(),
+                default_gain: 0.5,
+            },
+            AudioCueConfig {
+                id: "ding".into(),
+                kind: AudioCueKind::AudioFile,
+                source: Some(source),
+                text: None,
+                description: String::new(),
+                default_gain: 0.5,
+            },
+        ];
+        let folder = directory.path().join("audio");
+        assert_eq!(
+            import_profile_cues(&store, owner.id, &cues, &folder).unwrap(),
+            2
+        );
+        let board = store.user(owner.id).soundboard("imported").unwrap();
+        assert_eq!(board.name, "Imported");
+        let ids: Vec<&str> = board.items.iter().map(|item| item.slug.as_str()).collect();
+        assert_eq!(ids, ["done", "ding"]);
+        assert_eq!(board.items[0].name, "When a task is done");
+        assert_eq!(board.used_by, ["Default"]);
+        // The sound is a copy in the audio folder.
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    /// Uploads (design.md §9): decoded and checked against the server's
+    /// limits, and kept under a name the server chose.
+    #[test]
+    fn an_upload_is_checked_and_named_by_the_server() {
+        let folder = tempfile::tempdir().unwrap();
+        let stored = store(
+            folder.path(),
+            &wav(1),
+            1 << 20,
+            Some(Duration::from_secs(2)),
+        )
+        .unwrap();
+        assert!(is_ours(&stored.file), "{}", stored.file);
+        assert!(stored.file.ends_with(".wav"));
+        assert_eq!(stored.duration_ms, 1000);
+        assert!(folder.path().join(&stored.file).is_file());
+
+        let too_long = store(
+            folder.path(),
+            &wav(3),
+            1 << 20,
+            Some(Duration::from_secs(2)),
+        );
+        assert_eq!(too_long.unwrap_err(), "Longer than 2 s.");
+        let too_big = store(folder.path(), &wav(1), 1000, None);
+        assert_eq!(too_big.unwrap_err(), "Larger than 1 MB.");
+        assert!(store(folder.path(), b"#!/bin/sh\nrm -rf /\n", 1 << 20, None).is_err());
+        // Refused uploads leave nothing behind.
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+
+        // Only names the server gave are ever deleted.
+        fs::write(folder.path().join("notes.txt"), "keep").unwrap();
+        remove(
+            folder.path(),
+            &["notes.txt".to_owned(), "../x.wav".to_owned(), stored.file],
+        );
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+}

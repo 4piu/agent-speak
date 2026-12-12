@@ -14,6 +14,7 @@ pub mod auth;
 pub mod listen;
 pub mod pages;
 pub mod settings;
+pub mod sounds;
 pub mod webrtc;
 
 use std::{
