@@ -947,10 +947,17 @@ impl Worker {
                 ));
             }
         };
-        if let Some((content, bytes)) = finished
-            && self.play_complete(index, &content, bytes)?
-        {
-            return Ok(());
+        if let Some((content, bytes)) = finished {
+            match self.play_complete(index, &content, bytes) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error @ ProviderError::Output(_)) => {
+                    let message = playback_error_string(&error);
+                    tracing::warn!(%message, "speech couldn't be played");
+                    return self.abandon(index, Some(message));
+                }
+                Err(error) => return Err(error),
+            }
         }
         self.pump_one(index).map(|_| ())
     }
@@ -980,7 +987,7 @@ impl Worker {
             let completion = item.completion.take().expect("completion is held");
             self.audio
                 .play_to(prepared, item.gain, &item.target, completion)
-                .map_err(|error| ProviderError::Process(error.to_string()))?;
+                .map_err(|error| ProviderError::Output(error.to_string()))?;
             self.active.remove(index);
             return Ok(true);
         }
@@ -1046,6 +1053,12 @@ impl Worker {
                 return Ok(false);
             }
             Ok(_) => None,
+            Err(error @ ProviderError::Output(_)) => {
+                let message = playback_error_string(&error);
+                tracing::warn!(%message, "speech couldn't be played");
+                self.abandon(index, Some(message))?;
+                return Ok(true);
+            }
             Err(error @ (ProviderError::Protocol(_) | ProviderError::Remote { .. })) => {
                 Some(playback_error_string(&error))
             }
@@ -1153,7 +1166,7 @@ impl Worker {
                     &item.target,
                     completion,
                 )
-                .map_err(|error| ProviderError::Process(error.to_string()))?;
+                .map_err(|error| ProviderError::Output(error.to_string()))?;
             feed.started = true;
         }
         let bytes_per_second = u64::from(sample_rate_hz) * u64::from(channels) * 2;
@@ -1165,7 +1178,7 @@ impl Worker {
             if self
                 .audio
                 .incremental_queue_len(item.playback_id)
-                .map_err(|error| ProviderError::Process(error.to_string()))?
+                .map_err(|error| ProviderError::Output(error.to_string()))?
                 >= room
             {
                 break;
@@ -1178,7 +1191,7 @@ impl Worker {
             feed.pending_bytes -= length as u64;
             self.audio
                 .append_incremental(item.playback_id, sample_rate_hz, channels, &segment)
-                .map_err(|error| ProviderError::Process(error.to_string()))?;
+                .map_err(|error| ProviderError::Output(error.to_string()))?;
             appended += length as u64;
         }
         let done = feed.finished && feed.pending.is_empty();
@@ -1188,7 +1201,7 @@ impl Worker {
         if done && item.terminal {
             self.audio
                 .finish_incremental(item.playback_id)
-                .map_err(|error| ProviderError::Process(error.to_string()))?;
+                .map_err(|error| ProviderError::Output(error.to_string()))?;
             return Ok(true);
         }
         Ok(false)
@@ -1994,6 +2007,47 @@ while True:
                 "{mode}: playback holds the completion"
             );
             assert!(worker.client.is_some());
+            worker.shutdown().unwrap();
+        }
+    }
+
+    /// A speaker that can't be opened fails only the speech sent to it, with
+    /// that reason; the engine keeps running for the next speech.
+    #[cfg(unix)]
+    #[test]
+    fn an_output_that_cant_open_fails_only_its_speech() {
+        use crate::playback::BackendCompletion;
+        for mode in ["complete", "incremental"] {
+            let Some((_directory, mut worker)) = started_worker(mode) else {
+                return;
+            };
+            let (completion, probe) = CompletionNotifier::for_test(Uuid::new_v4());
+            let _ = worker.command(WorkerCommand::Speak {
+                text: "Hello".into(),
+                utterance_options: Map::new(),
+                gain: 0.5,
+                target: OutputTarget::DeviceId("no-such-output".into()),
+                completion,
+            });
+            drive(&mut worker, |worker| {
+                worker.queue.is_empty() && worker.active.is_empty()
+            })
+            .unwrap();
+            match probe.outcome() {
+                Some(BackendCompletion::Failed(reason)) => assert!(
+                    reason.contains("no-such-output") || reason.contains("output"),
+                    "{mode}: the reason names the output: {reason}"
+                ),
+                other => panic!("{mode}: the speech fails: {other:?}"),
+            }
+            assert!(worker.client.is_some(), "{mode}: the engine keeps running");
+
+            let (_, next) = speak(&mut worker, "Hello again");
+            drive(&mut worker, |worker| {
+                worker.queue.is_empty() && worker.active.is_empty()
+            })
+            .unwrap();
+            assert_eq!(next.outcome(), None, "{mode}: the next speech plays");
             worker.shutdown().unwrap();
         }
     }

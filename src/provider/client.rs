@@ -157,6 +157,10 @@ pub enum ProviderError {
     Discovery(String),
     #[error("provider process failed: {0}")]
     Process(String),
+    /// Playing the provider's audio failed (for example, the output
+    /// couldn't be opened). Only that speech fails; the provider is fine.
+    #[error("{0}")]
+    Output(String),
     #[error("provider protocol error: {0}")]
     Protocol(String),
     #[error("provider request failed ({code}): {message}")]

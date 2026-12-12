@@ -537,14 +537,15 @@ impl RodioEngine {
         Ok(device_id)
     }
 
-    fn play_inner(
+    /// Checks and opens what a new item needs: its output and a paused
+    /// player holding the decoded source.
+    fn prepare_player(
         &mut self,
+        playback_id: Uuid,
         source: PreparedAudio,
         gain: f32,
         target: &OutputTarget,
-        completion: CompletionNotifier,
-    ) -> Result<(), PlaybackError> {
-        let playback_id = completion.playback_id();
+    ) -> Result<(String, Arc<Player>), PlaybackError> {
         if self.active.contains_key(&playback_id) {
             return Err(PlaybackError::Backend(
                 "audio backend already has this active playback ID".into(),
@@ -578,6 +579,30 @@ impl RodioEngine {
                 }
             }
         }
+        Ok((device_id, player))
+    }
+
+    fn play_inner(
+        &mut self,
+        source: PreparedAudio,
+        gain: f32,
+        target: &OutputTarget,
+        completion: CompletionNotifier,
+    ) -> Result<(), PlaybackError> {
+        let playback_id = completion.playback_id();
+        // An item refused before it starts ends with the real reason, not a
+        // dropped callback.
+        let (device_id, player) = match self.prepare_player(playback_id, source, gain, target) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                completion.fail(error.to_string());
+                return Err(error);
+            }
+        };
+        let output = self
+            .outputs
+            .get(&device_id)
+            .expect("prepare_player opened this output");
 
         let state = output.state.clone();
         if let Err(completion) = state.install(completion, player.clone()) {
@@ -628,18 +653,36 @@ impl RodioEngine {
         completion: CompletionNotifier,
     ) -> Result<(), PlaybackError> {
         let playback_id = completion.playback_id();
-        if self.active.contains_key(&playback_id) {
-            return Err(PlaybackError::Backend(
+        let opened = if self.active.contains_key(&playback_id) {
+            Err(PlaybackError::Backend(
                 "audio backend already has this active playback ID".into(),
-            ));
-        }
-        if !(8_000..=96_000).contains(&sample_rate_hz) || !(1..=2).contains(&channels) {
-            return Err(PlaybackError::UnsupportedAudio);
-        }
-        let device_id = self.ensure_output(target)?;
-        let output = self.outputs.get(&device_id).ok_or_else(|| {
-            PlaybackError::Backend("audio output initialization returned no sink".into())
-        })?;
+            ))
+        } else if !(8_000..=96_000).contains(&sample_rate_hz) || !(1..=2).contains(&channels) {
+            Err(PlaybackError::UnsupportedAudio)
+        } else {
+            self.ensure_output(target).and_then(|device_id| {
+                if self.outputs.contains_key(&device_id) {
+                    Ok(device_id)
+                } else {
+                    Err(PlaybackError::Backend(
+                        "audio output initialization returned no sink".into(),
+                    ))
+                }
+            })
+        };
+        // A stream refused before it starts ends with the real reason, not
+        // a dropped callback.
+        let device_id = match opened {
+            Ok(device_id) => device_id,
+            Err(error) => {
+                completion.fail(error.to_string());
+                return Err(error);
+            }
+        };
+        let output = self
+            .outputs
+            .get(&device_id)
+            .expect("the output was just opened");
         let player = Arc::new(Player::connect_new(&output.mixer));
         player.pause();
         player.set_volume(gain);
