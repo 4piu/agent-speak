@@ -54,13 +54,9 @@
 <ul class="cards">
 {% for agent in agents %}
 <li><details class="fold-card"{% if agent.rename.is_some() %} open{% endif %}>
-<summary><span class="two-line"><span class="title ws-title"><span>{{ agent.name }}</span><button class="icon-btn small" type="button" data-expand="rename-agent-{{ loop.index }}" aria-controls="rename-agent-{{ loop.index }}" aria-expanded="false" aria-label="Rename {{ agent.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button></span><span class="where{% if agent.no_workspace %} warn{% endif %}">{{ agent.workspaces }}</span></span><span class="aside">{{ agent.last }}</span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<summary><span class="two-line"><span class="title ws-title inline-edit{% if agent.rename.is_some() %} editing{% endif %}"><span data-name>{{ agent.name }}</span><button class="icon-btn small" type="button" data-edit-name aria-label="Rename {{ agent.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button><form class="inline-rename" method="post" action="/agents/{{ agent.name|urlencode }}/rename"><input class="inline-field" name="name" required maxlength="64" value="{% if let Some((typed, _)) = agent.rename %}{{ typed }}{% else %}{{ agent.name }}{% endif %}" data-saved="{{ agent.name }}" aria-label="Name of {{ agent.name }}" spellcheck="false" autocapitalize="none"{% if let Some((typed, _)) = agent.rename %} data-refused="{{ typed }}" autofocus{% endif %}></form></span><span class="where{% if agent.no_workspace %} warn{% endif %}">{{ agent.workspaces }}</span></span><span class="aside">{{ agent.last }}</span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 <div class="fold-body">
 {% if let Some((_, message)) = agent.rename %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<form class="rename" id="rename-agent-{{ loop.index }}" method="post" action="/agents/{{ agent.name|urlencode }}/rename"{% if agent.rename.is_none() %} hidden{% endif %}>
-<input class="text-field" name="name" required maxlength="64" value="{% if let Some((typed, _)) = agent.rename %}{{ typed }}{% else %}{{ agent.name }}{% endif %}" aria-label="Name" spellcheck="false" autocapitalize="none">
-<button class="btn primary" type="submit">Save</button>
-</form>
 <dl class="facts plain">
 <dt>Connected</dt><dd>{{ crate::web::pages::time_tag(agent.created_at, "date")|safe }}</dd>
 <dt>Last seen from</dt><dd class="mono">{{ agent.from }}</dd>

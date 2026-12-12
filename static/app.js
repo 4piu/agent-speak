@@ -71,6 +71,19 @@ document.addEventListener("htmx:historyRestore", () => { markTab(); refresh(docu
 document.addEventListener("click", (event) => {
   const target = event.target;
 
+  // Rename in place: the pencil turns the name into a field.
+  const pencil = target.closest("[data-edit-name]");
+  if (pencil) {
+    event.preventDefault();
+    startRename(pencil.closest(".inline-edit"));
+    return;
+  }
+  // Clicking into the field mustn't fold the card it sits in.
+  if (target.closest(".inline-rename")) {
+    event.preventDefault();
+    return;
+  }
+
   // Fold and unfold: [data-expand] names the panel it shows or hides. A
   // device card closes the others.
   const toggle = target.closest("[data-expand]");
@@ -321,3 +334,43 @@ function openDialogs(root) {
 }
 document.addEventListener("DOMContentLoaded", () => openDialogs(document));
 document.addEventListener("htmx:afterSettle", (event) => openDialogs(event.target));
+
+// Inline rename: Enter or leaving the field saves a change; Esc puts the
+// name back.
+function startRename(edit) {
+  if (!edit) return;
+  edit.classList.add("editing");
+  const field = edit.querySelector(".inline-field");
+  field.focus();
+  field.select();
+}
+function endRename(field, save) {
+  const edit = field.closest(".inline-edit");
+  const value = field.value.trim();
+  if (save && value && value !== field.dataset.saved && value !== field.dataset.refused) {
+    field.form.requestSubmit();
+    return;
+  }
+  field.value = field.dataset.saved;
+  edit.classList.remove("editing");
+}
+document.addEventListener("keydown", (event) => {
+  const field = event.target.closest?.(".inline-field");
+  if (!field) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    endRename(field, false);
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    endRename(field, true);
+  }
+}, true);
+// A space typed in the field mustn't fold the card (Firefox).
+document.addEventListener("keyup", (event) => {
+  if (event.key === " " && event.target.closest?.(".inline-field")) event.preventDefault();
+}, true);
+document.addEventListener("focusout", (event) => {
+  const field = event.target.closest?.(".inline-field");
+  if (field && field.closest(".inline-edit.editing")) endRename(field, true);
+});

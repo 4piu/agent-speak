@@ -745,7 +745,8 @@ a.wide-button:hover { color: var(--text); }
 }
 
 /* Workspaces (design.md §11.3) */
-.workspaces .ws-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ws-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ws-title .icon-btn.small { width: 24px; height: 24px; flex: none; }
 .icon-btn.small { width: 28px; height: 28px; border: 0; background: none; color: var(--muted); }
 .icon-btn.small:hover { color: var(--text); }
 .workspaces .fold-body { display: flex; flex-direction: column; gap: 16px; }
@@ -755,8 +756,11 @@ a.wide-button:hover { color: var(--text); }
 .workspaces .group-end { padding-top: 16px; border-top: 1px solid var(--divider); }
 .workspaces .setting-row .text { color: var(--text-2); }
 .workspaces .label-line { display: flex; align-items: center; gap: 2px; }
-form.rename:not([hidden]) { display: flex; gap: 8px; align-items: center; }
-form.rename .text-field { max-width: 320px; }
+/* Inline rename: the pencil swaps the name for a field in its place. */
+.inline-edit .inline-rename { display: none; margin: 0; }
+.inline-edit.editing [data-name], .inline-edit.editing [data-edit-name] { display: none; }
+.inline-edit.editing .inline-rename { display: inline-flex; }
+.inline-field { font: inherit; font-weight: 600; color: var(--text); background: var(--surface); border: 1px solid var(--accent); border-radius: 6px; padding: 1px 8px; margin: 0 0 0 -9px; width: min(320px, 60vw); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
 .address { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
 .address pre { flex: 1; min-width: 0; margin: 0; font: 13px "JetBrains Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .address .copy .icon-btn { width: 36px; height: 36px; border: 0; background: none; color: var(--text-2); }
@@ -806,7 +810,7 @@ button.check:focus-visible .box { box-shadow: 0 0 0 3px var(--accent-ring); }
 .engines .alert { display: flex; align-items: center; gap: 8px; }
 .engines .alert form { margin-left: auto; }
 .endpoint-form { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 8px; }
-.endpoint-form .form-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.form-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .voice-picks { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; padding: 4px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .config-footer { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
 .voice-picks legend { margin-bottom: 6px; }

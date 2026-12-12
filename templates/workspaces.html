@@ -22,12 +22,8 @@
 
 {% for workspace in workspaces %}
 <details class="fold-card" id="ws-{{ workspace.slug }}"{% if workspace.open %} open{% endif %}>
-<summary><span class="tile large">{{ crate::web::pages::icon("grid", 20)|safe }}</span><span class="two"><span class="ws-title"><strong>{{ workspace.name }}</strong><button class="icon-btn small" type="button" data-expand="rename-{{ workspace.slug }}" aria-controls="rename-{{ workspace.slug }}" aria-expanded="false" aria-label="Rename {{ workspace.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button>{% if workspace.is_default %}<span class="badge-pill blue">Default</span>{% endif %}</span><span>{{ workspace.summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<summary><span class="tile large">{{ crate::web::pages::icon("grid", 20)|safe }}</span><span class="two"><span class="ws-title inline-edit"><strong data-name>{{ workspace.name }}</strong><button class="icon-btn small" type="button" data-edit-name aria-label="Rename {{ workspace.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button><form class="inline-rename" method="post" action="/workspaces/{{ workspace.slug }}/rename"><input class="inline-field" name="name" required maxlength="64" value="{{ workspace.name }}" data-saved="{{ workspace.name }}" aria-label="Name of {{ workspace.name }}"></form>{% if workspace.is_default %}<span class="badge-pill blue">Default</span>{% endif %}</span><span>{{ workspace.summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 <div class="fold-body">
-<form class="rename" id="rename-{{ workspace.slug }}" method="post" action="/workspaces/{{ workspace.slug }}/rename" hidden>
-<input class="text-field" name="name" required maxlength="64" value="{{ workspace.name }}" aria-label="Name">
-<button class="btn primary" type="submit">Save</button>
-</form>
 
 <section class="group">
 <h3>Address{% if workspace.is_default %} <span class="info" title="Also used when an agent names no workspace." aria-label="About the default address" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span>{% endif %}</h3>
