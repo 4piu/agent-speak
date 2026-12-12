@@ -47,8 +47,10 @@
 <div class="voice-picks">
 {% for voice in form.voices %}{% if !voice.installed %}<label class="check-line"><input type="checkbox" name="voice:{{ voice.id }}" value="1"><span>{{ voice.name }}</span><a class="note" href="{{ voice.license_url }}" target="_blank" rel="noopener">{{ voice.license }}</a><span class="note">{{ voice.size }}</span></label>
 {% endif %}{% endfor %}</div>
-<label class="check-line"><input type="checkbox" name="accept" value="1" required><span>I accept the licenses of what I download</span></label>
+<div class="config-footer">
+<label class="check-line"><input type="checkbox" name="accept" value="1" required><span>I accept licenses</span></label>
 <div class="form-actions"><button class="btn primary" type="submit">Download</button><a class="btn" href="/settings?open=engines#engines">Cancel</a></div>
+</div>
 </form>
 </div>
 {% endif %}
