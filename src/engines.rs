@@ -93,27 +93,27 @@ pub const MANIFEST: &[EngineRelease] = &[
     EngineRelease {
         slug: "pocket-tts",
         name: "Pocket TTS",
-        version: "0.3.0",
+        version: "0.3.1",
         assets: &[
             Asset {
                 target: "aarch64-apple-darwin",
-                sha256: "634e7704e5ab6f9300f71b4f23438768ff64e4c529945bdac9fda916048a0346",
-                size: 5_748_505,
+                sha256: "55651550430d26775fd8b92cad522032e908919496c67bac857c2ffc6fa9ac69",
+                size: 5_771_412,
             },
             Asset {
                 target: "x86_64-apple-darwin",
-                sha256: "5efdf774831b272ce16d2508cc0e0645dd45c11b8e19b280386edffc4a812790",
-                size: 6_509_166,
+                sha256: "8e2eebe7d649ad588ddb835a410f6091556e0a67da1e8104fbed95a5977e925a",
+                size: 6_528_834,
             },
             Asset {
                 target: "x86_64-pc-windows-msvc",
-                sha256: "a13a143381ec7b8bc1f74d68f6ed7958527af87d41ae980caf58405c165273a9",
-                size: 6_697_193,
+                sha256: "42485650d05074a23f8fec74053b53e75247c7351fb226088912142fa0f1f9ed",
+                size: 6_726_775,
             },
             Asset {
                 target: "x86_64-unknown-linux-gnu",
-                sha256: "12c4111d96a35999f328226448191abea8548966110cdad997d4871d4487159d",
-                size: 6_817_814,
+                sha256: "5bf099845019dc6f03432fd7930378027735f557689a8736e0c5e64fdc28e26b",
+                size: 6_836_152,
             },
         ],
     },
