@@ -1,51 +1,48 @@
-# Agent Speak — MCP text-to-speech and audio playback
+# Agent Speak: let your AI agents talk
 
 [![CI](https://github.com/4piu/agent-speak/actions/workflows/ci.yml/badge.svg)](https://github.com/4piu/agent-speak/actions/workflows/ci.yml)
 
-Agent Speak is a local Windows, macOS, and Linux [Model Context Protocol
-(MCP)](https://modelcontextprotocol.io/) server that lets an agent speak and
-play audio. You decide which voices, sounds, files, and output devices are
-available.
+Agent Speak is a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
+server for Windows, macOS and Linux. It lets an AI agent, such as Claude Code
+or Codex, speak out loud: a short summary when a task is done, or a warning
+when it needs you. You decide which voices, sounds and speakers it may use.
 
-```text
-MCP host → Agent Speak → optional UtterPipe provider → TTS engine or service
-```
+You can run it two ways:
+
+- **On your computer.** Your agent's app starts Agent Speak and the agent
+  speaks through this computer's speakers. Nothing listens on the network.
+- **As a server with a web page.** Agents on this computer or on other
+  machines connect over the network, and the speech can play on this
+  computer or on any phone or browser you add, even with the phone locked.
 
 Agent Speak is pre-release software.
 
 ## Contents
 
-- [Requirements](#requirements)
 - [Install](#install)
-- [Quick start](#quick-start)
-- [Configuration](#configuration)
-- [Playback and safety](#playback-and-safety)
+- [Use it on your computer](#use-it-on-your-computer)
+- [Run it as a server](#run-it-as-a-server)
+- [Command line](#command-line)
+- [Speech engines](#speech-engines)
+- [What agents can do](#what-agents-can-do)
 - [Troubleshooting](#troubleshooting)
 - [More documentation](#more-documentation)
 
-## Requirements
-
-- Windows with speech services, macOS 15 or later, or Linux with
-  ALSA-compatible audio
-- On Linux, an independently installed UtterPipe TTS provider;
-  [`utterpipe-espeak-ng`](https://github.com/4piu/utterpipe-espeak-ng) is the
-  built-in default
-- An audio output device and an MCP host that can run a local stdio server
-- A prebuilt release, or Rust 1.89+ to build from source
-
 ## Install
 
-The installers download the latest release, verify its checksum, and install it
-for the current user. The same one-line command handles initial installation,
-reinstallation, and updates: run it again to replace the executable with the
-current latest release. Profiles and provider assets are left untouched. Stop
-running Agent Speak instances first, especially on Windows where an active
-executable may be locked.
+You need Windows with speech services, macOS 15 or later, or Linux with ALSA
+audio. On Linux, speech also needs a speech engine (see
+[Speech engines](#speech-engines)).
 
-At the end, an interactive installer offers to create the optional user profile
-and to register Agent Speak with detected Codex or Claude Code installations.
-It never replaces an existing profile or MCP entry. Use `--no-setup` on Unix or
-`-NoSetup` in PowerShell to install only the executable.
+The installer downloads the latest release, checks its checksum and installs
+it for your user. Run the same command again to update. Your settings are kept.
+Stop Agent Speak first, especially on Windows, where a running program can't
+be replaced.
+
+At the end it offers to create a profile and to register Agent Speak with
+Codex or Claude Code if it finds them. It never replaces an existing profile
+or registration. Add `--no-setup` (Unix) or `-NoSetup` (PowerShell) to install
+only the program.
 
 ### Windows
 
@@ -53,544 +50,285 @@ It never replaces an existing profile or MCP entry. Use `--no-setup` on Unix or
 irm https://raw.githubusercontent.com/4piu/agent-speak/master/install.ps1 | iex
 ```
 
-The default destination is
-`%LOCALAPPDATA%\Programs\UtterPipe\bin\agent-speak.exe`; the installer adds that
-directory to the user `PATH`. Open a new terminal, then verify it:
-
-```powershell
-(Get-Command agent-speak).Source
-```
-
-#### Uninstall on Windows
-
-This removes the executable while preserving profiles and provider assets:
+It installs to `%LOCALAPPDATA%\Programs\UtterPipe\bin\agent-speak.exe` and adds
+that folder to your `PATH`. Open a new terminal to use it. To uninstall:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/4piu/agent-speak/master/install.ps1))) -Uninstall
 ```
 
-### macOS
+### macOS and Linux
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/4piu/agent-speak/master/install.sh | sh
 ```
 
-The default destination is `${XDG_BIN_HOME:-$HOME/.local/bin}/agent-speak`. Add
-that directory to `PATH` if the installer asks you to. Releases are not yet
-signed or notarized; after verifying the download, macOS may require explicit
-approval in System Settings > Privacy & Security.
+It installs to `~/.local/bin/agent-speak` (or `$XDG_BIN_HOME`). Add that folder
+to `PATH` if the installer asks you to. To uninstall, add `-s -- --uninstall`
+after `sh`.
 
-#### Uninstall on macOS
+On macOS, releases aren't signed or notarized yet. After the checksum check,
+macOS may ask you to allow the program in System Settings › Privacy & Security.
 
-This removes the executable while preserving profiles and provider assets:
+On Linux, Agent Speak plays through ALSA. On Arch, Manjaro, Debian and Ubuntu
+the installer checks for the ALSA libraries and, if you use PipeWire, for
+`pipewire-alsa`, and offers the install command if anything is missing. It
+never installs packages without asking. Use `-s -- --skip-audio-check` to skip
+the check.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/4piu/agent-speak/master/install.sh | sh -s -- --uninstall
-```
+### Other ways to install
 
-### Linux
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/4piu/agent-speak/master/install.sh | sh
-```
-
-The default destination is `${XDG_BIN_HOME:-$HOME/.local/bin}/agent-speak`.
-Agent Speak uses ALSA for playback. On Arch/Manjaro and Debian-based systems
-(including Ubuntu), the installer verifies the ALSA runtime and, when PipeWire
-is active, `pipewire-alsa`. If anything is missing, an interactive install
-offers to run the appropriate `pacman` or `apt-get` command; it never changes
-packages without confirmation. A non-interactive run prints the command
-instead. Other distributions receive a warning when active PipeWire lacks a
-detectable ALSA bridge.
-
-Package managers and intentionally custom audio setups can bypass the check:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/4piu/agent-speak/master/install.sh | sh -s -- --skip-audio-check
-```
-
-Text to speech also needs a provider. The self-contained
-`utterpipe-espeak-ng` executable needs no system eSpeak installation; put it
-beside `agent-speak` or on `PATH`.
-
-#### Uninstall on Linux
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/4piu/agent-speak/master/install.sh | sh -s -- --uninstall
-```
-
-### Other installation methods
-
-Prebuilt archives and matching `.sha256` files are available from
+Release archives and their `.sha256` checksums are on
 [GitHub Releases](https://github.com/4piu/agent-speak/releases). To build from
-source, clone the repository and run `cargo build --release --locked`; Linux
-also needs its distribution's ALSA development package.
+source, run `cargo build --release --locked` with Rust 1.89 or later; Linux
+also needs its ALSA development package.
 
-## Quick start
+## Use it on your computer
 
-With no discovered config file, Agent Speak uses a safe built-in default
-configuration:
-arbitrary speech is enabled, while audio files, audio cues, and history are
-disabled. Windows and macOS use their public system TTS APIs; Linux discovers
-`utterpipe-espeak-ng` beside Agent Speak or on `PATH`.
+Your agent's app (the MCP host) starts `agent-speak serve` and talks to it
+directly. Running `serve` yourself in a terminal just waits for that app.
 
-| Command | Purpose | Example |
-| --- | --- | --- |
-| `device list` | List active output devices and stable IDs | `agent-speak device list` |
-| `voices` | List native Windows/macOS voices | `agent-speak voices` |
-| `serve` | Run MCP with discovered layers or the built-in fallback | `agent-speak serve` |
+1. Check that the settings load: `agent-speak config validate`. This plays
+   nothing.
+2. Register Agent Speak with your agent's app (below), using the full path to
+   the program.
+3. Restart the app, then ask the agent: *Say "Agent Speak is ready" out loud.*
 
-`--no-config` explicitly ignores system, user, and working-directory profiles
-and constructs the built-in policy. Its tuning flags require `--no-config`, so
-a typo or diagnostic flag cannot silently bypass discovered configuration:
-
-| Goal | Example |
-| --- | --- |
-| Choose a voice | `agent-speak serve --no-config --voice-id <ID>` |
-| Change the gain policy | `agent-speak serve --no-config --maximum-gain 0.9 --default-gain 0.5` |
-| Change the text limit and diagnostics | `agent-speak serve --no-config --maximum-text-characters 500 --log-level info` |
-
-Run `agent-speak serve --help` for the complete built-in configuration option
-list. Use `agent-speak config validate --no-config` to validate those exact defaults
-without discovery.
-
-`serve` is a stdio MCP process launched by your MCP host; running it directly in
-a terminal appears to wait forever. To get the first sound:
-
-1. Run `agent-speak config validate` to check the selected profile. This does not play
-   sound.
-2. Register Agent Speak with an MCP host using one of the commands below.
-3. Restart or reload the host.
-4. Ask the agent: `Say “Agent Speak is ready” out loud.`
-
-## Configuration
-
-Configuration covers MCP host registration and Agent Speak TOML profiles. A
-profile is required for audio cues, history, fixed output
-routing, or a non-default TTS provider.
-
-### Register with an MCP host
-
-Use an absolute executable path. A stable user profile is recommended for a
-global MCP registration:
+**Claude Code**
 
 ```sh
-agent-speak config create --output "$HOME/.agent-speak.toml"
-agent-speak config validate --config "$HOME/.agent-speak.toml"
+claude mcp add --scope user agent-speak -- /full/path/to/agent-speak serve
 ```
 
-The profile is optional. To deliberately use the built-in defaults with no
-configuration discovery, register `serve --no-config` instead. Bare `serve` opts
-into layered discovery, including a project `.agent-speak.toml` selected from
-the MCP process working directory.
-
-#### Codex
+**Codex**
 
 ```sh
-codex mcp add agent-speak -- /absolute/path/to/agent-speak serve --config /absolute/path/to/.agent-speak.toml
-codex mcp get agent-speak
+codex mcp add agent-speak -- /full/path/to/agent-speak serve
 ```
 
-Codex CLI, IDE, and desktop use the same MCP configuration. Review its tool
-approval policy before enabling unattended audio. See the
-[Codex MCP reference](https://developers.openai.com/codex/mcp).
+**VS Code**: install the
+[Agent Speak extension](https://marketplace.visualstudio.com/items?itemName=4piu.agent-speak).
+It brings its own copy of Agent Speak and registers it for you. Don't also
+register the standalone program unless you want two of them.
 
-#### Claude Code
-
-```sh
-claude mcp add --scope user agent-speak -- /absolute/path/to/agent-speak serve --config /absolute/path/to/.agent-speak.toml
-claude mcp get agent-speak
-```
-
-#### VS Code
-
-The [Agent Speak extension](https://marketplace.visualstudio.com/items?itemName=4piu.agent-speak)
-is the shortest VS Code route: it bundles an isolated runtime and profile,
-registers MCP automatically, and keeps playback local during Remote SSH. Do not
-also register this standalone executable unless you intentionally want a second
-instance.
-
-#### Other MCP hosts
-
-Register the executable's absolute path and the `serve` argument:
+**Other apps** usually take a JSON entry like this:
 
 ```json
 {
   "mcpServers": {
     "agent-speak": {
-      "command": "/absolute/path/to/agent-speak",
+      "command": "/full/path/to/agent-speak",
       "args": ["serve"]
     }
   }
 }
 ```
 
-Typical installer paths are:
+Agent Speak doesn't ask before each sound. If you want the agent to speak
+without asking you each time, approve only the tools you've reviewed in your
+app's settings.
 
-| Platform | Command path |
-| --- | --- |
-| Windows | `%LOCALAPPDATA%\Programs\UtterPipe\bin\agent-speak.exe` |
-| macOS | `/Users/you/.local/bin/agent-speak` |
-| Linux | `/home/you/.local/bin/agent-speak` |
+### Settings for this mode: profiles
 
-Resolve environment-variable and home-directory shorthand before copying the
-path into a host that requires a literal absolute path. Restart or reload the
-host before trying it.
+Without any settings file, Agent Speak uses safe defaults: agents may speak any
+text, and there are no audio cues or history. On Windows and macOS it uses the
+system voice; on Linux it looks for the `utterpipe-espeak-ng` engine.
 
-#### Experimental Streamable HTTP
-
-`serve --http ADDR` exposes the same MCP server through authenticated
-Streamable HTTP for desktop integrations and future remote forwarding:
+To change that, write a profile, a TOML file:
 
 ```sh
-agent-speak serve \
-  --config /absolute/path/to/.agent-speak.toml \
-  --http 127.0.0.1:0 \
-  --descriptor-file /absolute/private/agent-speak-http.json
+agent-speak config create --output ~/.agent-speak.toml
+agent-speak config validate
 ```
 
-Port `0` picks a free port. `--http` is repeatable, and it turns stdio off
-unless `--stdio` is also given. Each address is logged on startup with its
-protocol, such as `listening on http://127.0.0.1:49152/mcp (HTTP)`. Agent
-Speak creates, rather than replaces, the descriptor. It contains a URL ending in `/mcp` and a random
-256-bit bearer token:
+Agent Speak reads these profiles when they exist, each one overriding the one
+before:
 
-```json
-{
-  "schema_version": 1,
-  "transport": "streamable_http",
-  "url": "http://127.0.0.1:49152/mcp",
-  "authorization": { "scheme": "Bearer", "token": "<secret>" }
-}
-```
-
-The descriptor is mode `0600` on POSIX and is removed on orderly shutdown.
-Treat it as a same-user credential: keep it in a private integration-owned
-directory, never copy it into a workspace, and never pass the token on the
-command line. The current transport has one token for the server lifetime;
-restart it to rotate that token. Client registration, per-client credentials,
-and managed Remote SSH forwarding remain extension work, so this command alone
-does not make a desktop port reachable from another machine.
-
-Agent Speak has no per-call approval prompt. Unattended alerts therefore need
-an MCP host that can persist approval after you review the startup profile. For
-Codex, keep approval scoped to the reviewed tools in `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.agent-speak]
-command = "/absolute/path/to/agent-speak"
-args = ["serve"]
-enabled_tools = ["cancel_playback", "get_audio_capabilities", "get_playback_status", "speak_text"]
-default_tools_approval_mode = "prompt"
-
-[mcp_servers.agent-speak.tools.cancel_playback]
-approval_mode = "prompt"
-
-[mcp_servers.agent-speak.tools.get_audio_capabilities]
-approval_mode = "approve"
-
-[mcp_servers.agent-speak.tools.get_playback_status]
-approval_mode = "approve"
-
-[mcp_servers.agent-speak.tools.speak_text]
-approval_mode = "approve"
-```
-
-This keeps tools exposed by a later, broader profile unavailable until you
-explicitly review and add them.
-#### Try it
-
-Talk to the agent naturally; Agent Speak's MCP metadata teaches it the tool
-workflow. With the built-in defaults, try:
-
-- `Say “Agent Speak is ready” out loud.`
-- `When you finish reviewing this file, speak a one-sentence summary.`
-
-With configured audio cues, try `What audio cues are available?` or `Use the
-completion audio cue when this task is done.` Installing the MCP makes audible
-tools available, but the agent should use them only when requested or when an
-approved audio cue description clearly applies.
-
-To register one complete, isolated profile, add its absolute path to the
-arguments:
-
-```json
-"args": ["serve", "--config", "/absolute/path/to/agent-speak.toml"]
-```
-
-### Configuration commands
-
-| Command | Purpose | Example |
-| --- | --- | --- |
-| `config create [--output]` | Write an optional complete profile for the current machine | `agent-speak config create` |
-| `config validate [--config]` | Check the discovered or explicit profile and report its source | `agent-speak config validate` |
-| `serve [--config] [--control-file] [--http ADDR]` | Run MCP over stdio, or over HTTP with `--http`, optionally with a private local-UI control descriptor | `agent-speak serve` |
-| `device list [--format table|toml|json]` | List outputs or print copyable/versioned data | `agent-speak device list --format json` |
-| `voices [--format table|json]` | List native Windows/macOS voices for people or integrations | `agent-speak voices --format json` |
-
-With the web UI (`serve --web`), settings live in its database. These
-commands change them from a terminal, with the same checks as the web UI; a
-running server applies the change within a few seconds:
-
-| Command | Purpose | Example |
-| --- | --- | --- |
-| `config list` | Show the saved server settings (secrets show as `"<saved>"`) | `agent-speak config list` |
-| `config get KEY` / `config set KEY VALUE` / `config unset KEY` | Read, change or reset one server setting | `agent-speak config set server.longest_sound_seconds 30` |
-| `edit workspace\|soundboard\|device ID`, `edit server` | Open a workspace, soundboard, device or the server settings in `$VISUAL` / `$EDITOR`; applied on save and close | `agent-speak edit soundboard build-alerts` |
-
-`edit` works like `crontab -e`: an empty file cancels; an invalid edit
-reopens with the errors as comments; if the same thing changed meanwhile, the
-editor reopens on the current version. In a soundboard, a new sound can name a
-local file (`file = "chime.wav"`); it is checked and copied in. Every
-command takes `--data-dir` when the server uses another data directory.
-
-`config create` asks for a destination in an interactive terminal and defaults
-to the automatically discovered `./.agent-speak.toml`. It never overwrites an
-existing file. Profile
-parsing is strict: unknown fields and invalid combinations are rejected.
-
-The JSON device and voice inventories are versioned with
-`"schema_version": 1` and are intended for local UI integrations. Device JSON
-contains stable IDs, display names, and default status; voice JSON contains the
-same voice metadata shown by the human-readable table. These read-only commands
-inspect the current host and do not load or merge a profile.
-
-### Layered discovery
-
-When a config-consuming command omits `--config`, Agent Speak starts with its
-built-in defaults and loads each existing file in this order:
-
-| Layer | Windows | macOS/Linux |
+| Profile | Windows | macOS and Linux |
 | --- | --- | --- |
 | System | `%ProgramData%\Agent Speak\agent-speak.toml` | `/etc/agent-speak.toml` |
-| User | `%USERPROFILE%\.agent-speak.toml` | `$HOME/.agent-speak.toml` |
-| Working directory | `.\.agent-speak.toml` | `./.agent-speak.toml` |
+| Your user | `%USERPROFILE%\.agent-speak.toml` | `~/.agent-speak.toml` |
+| Current folder | `.\.agent-speak.toml` | `./.agent-speak.toml` |
 
-Later layers have higher priority. Tables merge recursively; later scalars and
-arrays replace earlier values wholesale. A changed `tts.provider` also discards
-fields belonging to the previous provider, so provider options or credentials
-cannot accidentally carry into a different provider. This makes a complete
-user profile plus a small project permission layer natural, and also permits
-smaller layers that inherit built-in defaults:
+`config validate` lists the files it loaded. To use one file and nothing else,
+pass `serve --config /full/path/to/profile.toml`; to ignore every file, pass
+`serve --no-config`. A file that can't be read or has a mistake stops Agent
+Speak with an error; it never runs on half a profile.
 
-```toml
-# ~/.agent-speak.toml
-[tts]
-provider = "utterpipe-pocket-tts"
+A profile has these sections. The [examples](examples/) are complete profiles
+to start from.
 
-[tts.provider_options]
-voice = "alba"
-```
-
-The built-in Windows/macOS `system` provider and every external `utterpipe-*`
-provider keep non-universal settings under `[tts.provider_options]`. For the
-system provider that includes `voice_id`; for external providers it can include
-voice, model, endpoint, or engine-specific settings. Universal host policy such
-as `enabled` and `maximum_characters` stays directly under `[tts]`.
-
-```toml
-# project/.agent-speak.toml
-[permissions]
-arbitrary_text = true
-```
-
-Known relative `logging.history_path` and audio-cue `source` paths resolve from
-the layer that declared them. Provider options are opaque; relative strings
-inside `provider_options` are passed literally, so use absolute paths when a
-provider option represents a file. Any present but unreadable, malformed, or
-invalid layer fails the command—Agent Speak never falls back to a partial
-policy. `agent-speak config validate` prints the loaded sources from lowest to highest
-priority.
-
-An explicit `--config PATH` always loads that one complete file with no
-defaults, discovery, or merging. This is how the VS Code extension keeps its
-managed instance isolated. Working-directory discovery uses the process working
-directory chosen by the shell or MCP host; use an explicit path when that
-directory is not stable.
-
-### Profile file
-
-Start from one of these complete examples:
-
-- [native Windows/macOS TTS](examples/text-profile.toml)
-- [cross-platform eSpeak NG](examples/espeak-provider.toml)
-- [OpenAI-compatible HTTP TTS](examples/openai-http-provider.toml)
-- [offline Pocket TTS](examples/pocket-provider.toml)
-
-| Section | Purpose |
+| Section | What it sets |
 | --- | --- |
-| `[permissions]` | Allow arbitrary text |
-| `[playback]` | Set gain, queueing, concurrency, and duration limits |
-| `[[outputs.devices]]` | Name this machine's audio outputs and tag them; every playback call names a `device` (name) or a `tag`; `get_audio_capabilities` lists only devices that can play now. With no outputs listed, the OS's current default output is switched on |
-| `[tts]` | Select the provider, audio policy, provider permissions, and text limit |
-| `[logging]` | Configure diagnostics and optional history |
-| `[[audio_cues]]` | Define approved speech or audio-file actions |
+| `[permissions]` | Whether agents may speak any text |
+| `[playback]` | Volume (gain) range and default, queue length, sounds at once |
+| `[[outputs.devices]]` | Names and tags for this computer's speakers |
+| `[tts]` | The speech engine, its voice, and the longest text |
+| `[logging]` | Diagnostics and optional history |
+| `[[audio_cues]]` | Fixed phrases or sound files agents may play by name |
 
-Relative audio-file cue sources and history paths are resolved from the profile's directory.
-Agents play only the audio files your cues name; they can't ask for any
-other file. (`arbitrary_local_audio` was removed; a profile setting it to
-`true` is refused.) The examples demonstrate both speech and audio-file cues.
+## Run it as a server
 
-### UtterPipe provider configuration
+```sh
+agent-speak serve --http 127.0.0.1:8787 --web
+```
 
-A provider supplies speech synthesis. The built-in provider is named `system`;
-an external provider is selected by its portable executable name without
-Windows' `.exe`:
+Open <http://127.0.0.1:8787> in a browser. The first time, you're signed in
+automatically and there's one workspace, *Default*. The pages:
+
+- **Activity**: what's playing now and what played recently; **See all**
+  opens the full history.
+- **Devices**: where speech plays. *This computer* lists its speakers; under
+  *Browsers*, add phones and other browsers. Switch each one on or off, and
+  give it tags to address several at once.
+- **Agents**: connect an agent. *Connect an agent* gives you the exact command
+  for Claude Code, Codex and others, with the agent's key in it. The key is
+  shown once.
+- **Workspaces**: one per project. Each has its own address for agents, and
+  chooses which agents and devices it includes, whether agents may speak any
+  text, which soundboards they may play, its voice and volume, and whether
+  history keeps what was said.
+- **Sounds**: soundboards of uploaded sounds and fixed phrases that agents
+  play by name.
+- **Settings**: speech engines (install, update, choose), your password and
+  signed-in browsers, network addresses, limits and the activity log.
+
+Settings for this mode live in the server's data folder, not in profiles.
+The default folder is `~/.local/share/agent-speak/server` on Linux,
+`~/Library/Application Support/Agent Speak/server` on macOS, and
+`%LOCALAPPDATA%\Agent Speak\server` on Windows; change it with `--data-dir`.
+If you used a profile before, its audio cues are copied once into a soundboard
+called *Imported*.
+
+### Phones and other browsers
+
+On the phone, open the server's address and choose **Listen on this device**
+(sign in first if you set a password), or, on a signed-in screen, choose
+**Add a device** and scan the code with the phone. Then tap **Listen** and keep
+the tab open. You can lock the phone. See
+[Phones and browsers](docs/phones-and-browsers.md) for what each status means
+and how to keep it playing.
+
+### Reaching it from other machines
+
+To let phones and agents on your network connect, listen on an address they
+can reach:
+
+```sh
+agent-speak serve --http 0.0.0.0:8787 --web
+```
+
+Before you do:
+
+- **Set a password**: `agent-speak user password`. Until you do, every browser
+  that opens the page is signed in.
+- **Decide about guests.** An agent that sends no key is a *guest*, and may use
+  a workspace that allows guests (the default one does, at first). Turn that
+  off per workspace, or for all with `agent-speak guest disable`.
+- **Plain HTTP isn't encrypted.** Anyone on the same network can read what's
+  sent, including passwords and what agents say. Use it on a network you trust,
+  or over a VPN, or put it behind a reverse proxy that serves HTTPS.
+- **Open the audio ports.** Browsers receive audio on UDP port 8787 (the same
+  number as the web port) and, if UDP is blocked, on TCP port 8788. Change them
+  with `--webrtc-port` and `--webrtc-tcp-port`. If browsers reach this machine
+  through an address it doesn't have itself (port forwarding, NAT), give that
+  address with `--webrtc-address`.
+
+Behind a reverse proxy, add `--trusted-proxy ADDRESS` (an address or a range
+such as `10.0.0.0/8`) so Agent Speak sees each browser's real address. If the
+proxy changes the `Host` header, also add `--public-name https://your.name`.
+
+## Command line
+
+| Command | What it does |
+| --- | --- |
+| `serve` | Run Agent Speak (see the two modes above); `serve --help` lists every option |
+| `config create`, `config validate` | Write or check a profile |
+| `config list`, `get`, `set`, `unset` | Read or change the server's settings, such as `server.longest_sound_seconds` |
+| `edit workspace\|soundboard\|device ID`, `edit server` | Change one of them in your text editor; saved when you close it |
+| `token create`, `list`, `revoke` | Manage agent keys |
+| `user list`, `user password` | Manage the web page's password |
+| `guest enable`, `disable`, `status` | Allow or refuse agents without a key |
+| `device list`, `device remove` | List speakers and browsers, or remove a browser |
+| `voices` | List the Windows or macOS system voices |
+| `provider`, `prepare` | Inspect a speech engine and install its voices or models |
+
+A running server picks up changes made with `config set` and `edit` within a
+few seconds. `edit` checks your changes when you close the editor: if
+something is wrong, it reopens with the errors listed. In a soundboard you can
+name a local sound file, which is checked and copied in. Every server command
+takes `--data-dir` if the server uses a different data folder.
+
+## Speech engines
+
+On Windows and macOS, Agent Speak can use the system voices with no extra
+setup. It can also use these engines, which are separate programs:
+
+| Engine | What it is |
+| --- | --- |
+| [`utterpipe-espeak-ng`](https://github.com/4piu/utterpipe-espeak-ng) | eSpeak NG: small, offline, robotic. The default on Linux |
+| [`utterpipe-pocket-tts`](https://github.com/4piu/utterpipe-pocket-tts) | Pocket TTS: natural voices, offline, needs a model download |
+| [`utterpipe-openai-http`](https://github.com/4piu/utterpipe-openai-http) | Any OpenAI-compatible speech service, local or online |
+
+With the web page, install, update and choose engines in **Settings**; each
+workspace picks its voice. With profiles, put the engine's program next to
+`agent-speak` or on your `PATH`, and name it in `[tts]`:
 
 ```toml
-schema_version = 2
-
-# Selects the speech provider and universal host-side synthesis policy.
 [tts]
-enabled = true
 provider = "utterpipe-espeak-ng"
-maximum_characters = 300
-agent_utterance_options = ["rate_wpm", "pitch"]
-
-# Sets per-request provider defaults that authorized agent values may override.
-[tts.utterance_options]
-voice = "default"
-rate_wpm = 175
-pitch = 50
 ```
 
-Agent Speak checks its own executable directory and then each absolute `PATH`
-directory for that exact external provider. It starts one reusable process for
-`serve`, owns its lifecycle, and keeps playback and decoding in Agent Speak.
+[Engine configuration](docs/provider-configuration.md) covers each setting.
+An engine runs with your user's permissions, and an online service receives
+every text that's spoken.
 
-| Provider | Use | Options and setup |
-| --- | --- | --- |
-| [`utterpipe-espeak-ng`](https://github.com/4piu/utterpipe-espeak-ng) | Embedded, offline eSpeak NG | [voice, rate, pitch, and amplitude](https://github.com/4piu/utterpipe-espeak-ng#agent-speak-configuration) |
-| [`utterpipe-pocket-tts`](https://github.com/4piu/utterpipe-pocket-tts) | Local neural TTS | [model/voice setup and request controls](https://github.com/4piu/utterpipe-pocket-tts#provider-options) |
-| [`utterpipe-openai-http`](https://github.com/4piu/utterpipe-openai-http) | Local or remote OpenAI-compatible service | [endpoint/model setup and request controls](https://github.com/4piu/utterpipe-openai-http#configuration) |
+## What agents can do
 
-`provider_options` is a provider-defined TOML table passed as JSON and fixed for
-the process; expensive model loading and endpoint or credential settings belong
-there. `utterance_options` contains configured defaults sent on every synthesis,
-such as a cheap voice, speed, or tone choice. A provider assigns each key to
-exactly one of those lifecycles.
-Credentials such as `provider_options.api_key` remain plaintext in the profile;
-protect the file and do not commit it.
-
-`agent_utterance_options` is a simple permission allowlist. At startup, the
-provider supplies the exact type, range, choices, and agent-facing explanation
-for each available per-utterance control. Agent Speak exposes only the named
-controls beneath `speak_text.utterance_options`, validates every value locally,
-and overlays it onto configured `utterance_options` without assigning
-engine-specific meaning. A request never changes later speech.
-
-Optional `audio_deliveries` is the host's ordered format policy. When omitted,
-Agent Speak automatically prefers low-latency compressed delivery, then its
-other decodable pairs; every synthesis explicitly selects one initialized pair.
-
-`provider_environment` remains available for providers that explicitly require
-allowlisted environment variables. See the
-[provider configuration reference](docs/provider-configuration.md) for exact
-environment, discovery, storage, and lifecycle behavior.
-
-### Provider management commands
-
-Provider catalogs and assets change only through explicit human CLI commands,
-never during MCP startup or a tool call. Catalog IDs and import kinds come from
-`provider info`; names such as `models` or `voices` are provider conventions,
-not hard-coded Agent Speak concepts.
-
-| Command | Purpose |
+| Tool | What it does |
 | --- | --- |
-| `agent-speak provider info` | Show the resolved executable and provider capabilities |
-| `agent-speak provider catalog --catalog voices` | List one provider-declared catalog |
-| `agent-speak prepare` | Plan, confirm, and install required assets |
-| `agent-speak provider import --kind voice --source /absolute/reference.wav --id my-voice --consent-confirmed` | Import a file using a provider-declared kind |
-| `agent-speak provider remove --artifact voice:my-voice` | Plan and remove an exact provider asset |
+| `get_audio_capabilities` | Lists the devices, tags and limits the agent may use |
+| `speak_text` | Speaks a text, if the workspace or profile allows it |
+| `list_audio_cues`, `play_audio_cue` | Lists and plays sounds and phrases by name, if there are any |
+| `get_playback_status` | Says whether an item is waiting, playing, done or failed |
+| `cancel_playback` | Stops one item |
 
-These commands use discovered layers by default and accept `--config PATH` for
-one complete explicit profile.
+Each call names a device or a tag. A tag plays on every listening device that
+carries it. Each device has its own queue: a new item waits its turn
+(`enqueue`), stops what's playing (`interrupt`), or plays alongside it (`mix`),
+if allowed. A call returns as soon as the item is queued; *completed* means it
+finished playing, not that someone heard it.
 
-Agent Speak negotiates PCM16 WAV, raw PCM16, MP3, or Ogg Opus. A provider may
-support more formats for other hosts; Agent Speak does not negotiate a format
-it cannot decode.
-
-## Playback and safety
-
-| MCP tool | Purpose |
-| --- | --- |
-| `cancel_playback` | Stop an active item or remove a queued item by playback ID |
-| `get_audio_capabilities` | Show the effective profile and available tools |
-| `get_playback_status` | Inspect the current or retained terminal state of an accepted playback ID |
-| `list_audio_cues` | List configured audio cue IDs and descriptions |
-| `play_audio_cue` | Play a configured speech or audio-file cue |
-| `speak_text` | Speak arbitrary text when enabled |
-
-Calls are fire-and-forget: acceptance means the item entered the playback
-queue, not that it finished or was audible. Each output device has its own
-queue, and the modes below apply per device. An item sent to a `tag` plays on
-every listening device carrying it, and agents see it as one item: `playing`
-once any device starts it, terminal once every device is done, and `completed`
-if at least one device played it to the end. `enqueue` adds to the FIFO queue;
-`interrupt` stops every active item, starts the replacement, and retains queued
-items. When startup policy allows `mix`, it starts beside active playback until
-`maximum_mix_streams` is reached, then waits in the same FIFO. An earlier
-enqueued item remains a barrier, so later mix requests cannot skip it. On each
-physical output, requested gains are unchanged while their sum is at most 1.0;
-above that, Agent Speak scales all active gains proportionally to preserve
-relative levels and headroom. Use the returned `playback_id` with
-`get_playback_status` when terminal confirmation matters. States are
-`accepted`, `playing`, `completed`,
-`interrupted`, and `failed`; `completed` is playback completion, not
-human acknowledgement. `cancel_playback` stops an active item or removes a
-queued item; repeating it for a terminal ID is a successful no-op with
-`cancelled = false`. All in-flight states and the newest 256 terminal states are
-retained for the life of that server process. Status and cancellation results
-never include spoken text, cue text, or source paths. WAV, MP3, FLAC, and Ogg
-Vorbis files are supported.
-
-Local human-facing integrations can opt into a separate control channel with
-`agent-speak serve --control-file /absolute/private/control.json`. Agent Speak
-binds an ephemeral IPv4 loopback listener and creates that new descriptor with
-a random session ID and bearer token; on POSIX the descriptor mode is `0600`.
-The channel provides a sanitized newest-first lifecycle snapshot, targeted
-cancellation, and an emergency stop that discards queued work and stops the
-active item. It is never exposed as an MCP tool and returns no spoken text,
-source paths, output identities, or provider diagnostics. Treat the descriptor
-as a same-user secret and let the launching integration choose and protect its
-path. Agent Speak removes it on orderly shutdown.
-
-Playback history is disabled by
-default. Selecting a provider authorizes that native executable to run with
-your user privileges; process separation is not a sandbox, and a remote
-provider may receive every spoken text. Review [SECURITY.md](SECURITY.md).
+Agents never get file paths or spoken text back from status calls. They can't
+play files from your disk; they play only the sounds you uploaded or listed.
 
 ## Troubleshooting
 
-- Run `agent-speak config validate` for discovered layers or
-  `agent-speak config validate --config <PATH>` for one explicit profile before
-  registration.
-- Run `agent-speak device list` again if a fixed endpoint is unavailable.
-- On Linux, confirm the selected `utterpipe-*` executable is beside Agent Speak
-  or in an absolute `PATH` directory, and confirm `aplay -l` works. PipeWire
-  normally needs `pipewire-alsa`; PulseAudio needs its ALSA plugin.
-- Diagnostics go to stderr; stdout is reserved for MCP messages while serving.
+- `agent-speak config validate` shows which profiles load and what's wrong
+  with them.
+- `agent-speak device list` shows the speakers Agent Speak can see.
+- On Linux, check that `aplay -l` lists your sound card. PipeWire needs
+  `pipewire-alsa`; PulseAudio needs its ALSA plugin.
+- If a phone stops playing, see
+  [Phones and browsers](docs/phones-and-browsers.md#if-it-stops-playing).
+- Messages go to the terminal's error output (stderr). Use `--log-level info`
+  or `debug` for more.
 
-### Why not Windows Narrator / Siri
-
-Apple and Microsoft, in their infinite wisdom, keep their best built-in voices
-behind Narrator and Siri instead of exposing them through supported application
-TTS APIs. Agent Speak lists only voices the public APIs actually allow, avoiding
-brittle private-API hacks.
+**Why not Siri or Narrator voices?** Apple and Microsoft don't let other apps
+use them. Agent Speak lists only the voices the system makes available.
 
 ## More documentation
 
-- [Provider configuration](docs/provider-configuration.md) — discovery,
-  environment, options, storage, and lifecycle
-- [Linux containers](docs/linux-containers.md) — edge-case ALSA/udev setup
-- [UtterPipe integration contract](docs/utterpipe-integration.md) — host and
-  provider protocol details for developers
-- [Security](SECURITY.md) — trust boundaries and deployment guidance
-- [Third-party notices](THIRD_PARTY_NOTICES.md) — distributable dependency
-  licenses and source obligations
-- [Release integrity](docs/release-integrity.md) — checksum, signing, and
-  notarization status
+- [Phones and browsers](docs/phones-and-browsers.md): listening on a phone,
+  statuses, and keeping it playing
+- [Engine configuration](docs/provider-configuration.md): every setting for
+  speech engines in a profile
+- [Linux containers](docs/linux-containers.md): sound inside an LXC container
+- [Security](SECURITY.md): what Agent Speak protects, and how to report a
+  problem
+- [Release integrity](docs/release-integrity.md): checking downloads
+- [Third-party notices](THIRD_PARTY_NOTICES.md): licences of included software
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE).

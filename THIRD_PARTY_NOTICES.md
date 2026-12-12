@@ -15,6 +15,13 @@ directory in every release source archive, or from
 per-package notices are reproduced in `THIRD_PARTY_LICENSES.html`; no Agent
 Speak source file is derived from a Symphonia source file.
 
+## Web page
+
+The web page includes htmx (0BSD), Web Awesome (MIT) with the Lit (BSD-3-Clause)
+and Floating UI (MIT) code it bundles, Font Awesome Free icons (CC BY 4.0) and
+Lucide icons (ISC). Their licence texts are at the end of
+`THIRD_PARTY_LICENSES.html`.
+
 Ogg Opus decoding uses the separately listed, permissively licensed
 `symphonia-adapter-libopus` and `opusic-sys` packages.
 

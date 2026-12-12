@@ -1,9 +1,10 @@
 # Provider configuration
 
-This is the user-facing reference for selecting an independently installed
-[UtterPipe](https://github.com/4piu/utterpipe) TTS provider in Agent Speak. For
-the wire contract and host implementation details, see
-[the integration specification](utterpipe-integration.md).
+This page covers choosing and setting up a speech engine in a profile, the
+settings file used when Agent Speak runs on your computer. Speech engines are
+separate programs (also called providers) that speak the
+[UtterPipe](https://github.com/4piu/utterpipe) protocol. With the web page
+(`serve --web`), install and choose engines in **Settings** instead.
 
 ## Select and discover a provider
 

@@ -570,19 +570,19 @@ pub struct ServeArgs {
     pub webrtc_addresses: Vec<std::net::IpAddr>,
 
     /// Serve HTTPS with this certificate chain (PEM).
-    #[arg(long, value_name = "PATH", requires_all = ["tls_key", "web"], conflicts_with = "acme")]
+    #[arg(long, value_name = "PATH", requires_all = ["tls_key", "web"], conflicts_with = "acme", hide = true)]
     pub tls_cert: Option<PathBuf>,
 
     /// Private key for `--tls-cert` (PEM).
-    #[arg(long, value_name = "PATH", requires = "tls_cert")]
+    #[arg(long, value_name = "PATH", requires = "tls_cert", hide = true)]
     pub tls_key: Option<PathBuf>,
 
     /// Obtain a certificate for this domain with ACME.
-    #[arg(long, value_name = "DOMAIN", requires = "web")]
+    #[arg(long, value_name = "DOMAIN", requires = "web", hide = true)]
     pub acme: Option<String>,
 
     /// Contact address for the ACME account.
-    #[arg(long, value_name = "EMAIL", requires = "acme")]
+    #[arg(long, value_name = "EMAIL", requires = "acme", hide = true)]
     pub acme_email: Option<String>,
 }
 
@@ -626,7 +626,9 @@ pub enum ServeError {
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("`{0}` isn't available yet; built-in HTTPS arrives in a later phase")]
+#[error(
+    "`{0}` isn't available in this version: serve HTTPS through a reverse proxy (see `--trusted-proxy`)"
+)]
 pub struct NotYetAvailableFlag(pub &'static str);
 
 impl ServeArgs {
@@ -1475,7 +1477,7 @@ mod tests {
                 "/k.pem"
             ])
             .unwrap_err()
-            .contains("later phase")
+            .contains("reverse proxy")
         );
         assert!(
             plan(&[
@@ -1486,7 +1488,7 @@ mod tests {
                 "speak.example.net"
             ])
             .unwrap_err()
-            .contains("later phase")
+            .contains("reverse proxy")
         );
     }
 
