@@ -442,7 +442,7 @@ impl Status {
         match self {
             Self::Playing => "Playing",
             Self::Ready => "Ready",
-            Self::NeedsTap => "Needs a tap",
+            Self::NeedsTap => "Paused",
             Self::Paused => "Paused",
             Self::Offline => "Offline",
             Self::Off => "Off",

@@ -91,7 +91,7 @@
 </section>
 <section class="section" aria-labelledby="browsers-heading" data-live-shape="browsers-{{ browsers_on }}">
 <div class="section-head tall"><span class="group-title"><h2 id="browsers-heading">Browsers</h2>{% call group_switch("browsers", browsers_on, "browsers-heading") %}{% endcall %}</span>
-{% if browsers_on %}<form method="post" action="/devices/add" hx-boost="false"><button class="btn primary" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}Add phone</button></form>{% endif %}</div>
+{% if browsers_on %}<form method="post" action="/devices/add" hx-boost="false"><input type="hidden" name="from" value="devices"><button class="btn primary" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}Add phone</button></form>{% endif %}</div>
 {% if browsers_on %}
 <ul class="device-cards">
 <li class="device-card new-browser" id="this-browser-new" hidden>

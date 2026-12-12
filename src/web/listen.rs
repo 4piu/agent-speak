@@ -796,6 +796,15 @@ struct AddDevicePage<'a> {
     base: &'a str,
     qr: &'a str,
     minutes: i64,
+    /// Where Done goes: the page Add was pressed on.
+    done: &'static str,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct AddDeviceForm {
+    /// "devices" when Add was pressed on Devices; else Activity.
+    #[serde(default)]
+    from: String,
 }
 
 /// "Add a device": a setup code, as a QR code and as text.
@@ -803,7 +812,9 @@ async fn add_device(
     State(state): State<ListenState>,
     Extension(client): Extension<Client>,
     headers: HeaderMap,
+    axum::extract::Form(form): axum::extract::Form<AddDeviceForm>,
 ) -> Response {
+    let done = if form.from == "devices" { "/devices" } else { "/" };
     let session = match state
         .auth
         .require_session(&headers, client.https, "/")
@@ -838,6 +849,7 @@ async fn add_device(
     let mut response = page(
         StatusCode::OK,
         AddDevicePage {
+            done,
             code: code.expose(),
             base: &base,
             qr: &qr,

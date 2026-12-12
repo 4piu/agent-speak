@@ -224,7 +224,7 @@ function listen(root) {
     if (stuck) {
       const [title, why] = pausedByUser ? ["Paused", "Paused from the lock screen or headphones."]
         : lostToOtherApp ? ["Paused by your phone", "Another app took over the sound."]
-        : playRefused ? ["Needs a tap", "The browser stopped the sound until you tap."]
+        : playRefused ? ["Paused", "The browser stopped the sound until you tap."]
         : ["Paused by your phone", "The sound stopped."];
       $("pause-title").textContent = title;
       $("pause-why").textContent = why;
