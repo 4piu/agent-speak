@@ -311,4 +311,4 @@ jobs:
             --verify-tag \
             --generate-notes \
             "${notes[@]}" \
-            --title "Agent Speak $GITHUB_REF_NAME"
+            --title "$GITHUB_REF_NAME"
