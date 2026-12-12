@@ -934,3 +934,5 @@ main { overflow-wrap: anywhere; }
 .sounds .fold-body { display: flex; flex-direction: column; gap: 16px; }
 .sounds .fold-card > summary .two .ws-title { color: var(--text); }
 .sound-line .icon-btn.small { width: 36px; height: 36px; }
+/* A single slider fills from the track's start to its handle's centre. */
+.slider-track:not(.pair)::after { left: 0; width: calc(10px + (100% - 20px) * var(--high, 0)); }
