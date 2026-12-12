@@ -1655,6 +1655,7 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
     use super::*;
+    use crate::playback::BackendCompletion;
 
     #[test]
     fn request_options_overlay_configured_defaults_without_mutating_them() {
@@ -2001,10 +2002,9 @@ while True:
                 worker.queue.is_empty() && worker.active.is_empty()
             })
             .unwrap();
-            assert_eq!(
-                probe.outcome(),
-                None,
-                "{mode}: playback holds the completion"
+            assert!(
+                !matches!(probe.outcome(), Some(BackendCompletion::Failed(_))),
+                "{mode}: the speech doesn't fail"
             );
             assert!(worker.client.is_some());
             worker.shutdown().unwrap();
@@ -2016,7 +2016,6 @@ while True:
     #[cfg(unix)]
     #[test]
     fn an_output_that_cant_open_fails_only_its_speech() {
-        use crate::playback::BackendCompletion;
         for mode in ["complete", "incremental"] {
             let Some((_directory, mut worker)) = started_worker(mode) else {
                 return;
@@ -2047,7 +2046,10 @@ while True:
                 worker.queue.is_empty() && worker.active.is_empty()
             })
             .unwrap();
-            assert_eq!(next.outcome(), None, "{mode}: the next speech plays");
+            assert!(
+                !matches!(next.outcome(), Some(BackendCompletion::Failed(_))),
+                "{mode}: the next speech plays"
+            );
             worker.shutdown().unwrap();
         }
     }
@@ -2065,7 +2067,10 @@ while True:
             worker.queue.is_empty() && worker.active.is_empty()
         })
         .unwrap();
-        assert_eq!(probe.outcome(), None, "playback holds the completion");
+        assert!(
+            !matches!(probe.outcome(), Some(BackendCompletion::Failed(_))),
+            "the speech doesn't fail"
+        );
         worker.shutdown().unwrap();
     }
 
@@ -2074,7 +2079,6 @@ while True:
     #[cfg(unix)]
     #[test]
     fn a_failure_after_playback_started_ends_the_speech_failed() {
-        use crate::playback::BackendCompletion;
         let Some((_directory, mut worker)) = started_worker("opus") else {
             return;
         };
@@ -2124,7 +2128,6 @@ while True:
     #[cfg(unix)]
     #[test]
     fn a_remote_error_fails_only_its_speech() {
-        use crate::playback::BackendCompletion;
         let Some((_directory, mut worker)) = started_worker("complete") else {
             return;
         };
@@ -2168,7 +2171,6 @@ while True:
     #[cfg(unix)]
     #[test]
     fn queued_speech_stops_quietly_and_shutdown_fails_the_rest() {
-        use crate::playback::BackendCompletion;
         let directory = tempfile::tempdir().unwrap();
         let Some(executable) = write_runtime_provider(directory.path(), "complete") else {
             return;

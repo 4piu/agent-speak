@@ -277,7 +277,7 @@ impl Client {
                 "provider kill-on-close Windows Job Object could not be created; refusing to spawn without descendant cleanup: {error}"
             ))
         })?;
-        let child = command.spawn().map_err(|source| {
+        let child = spawn_when_not_busy(&mut command).map_err(|source| {
             ProviderError::Process(format!(
                 "could not start '{}': {source}",
                 executable.display()
@@ -1618,6 +1618,24 @@ pub(crate) fn write_credit(
             .unwrap_or_else(|poisoned| poisoned.into_inner()),
         &payload,
     )
+}
+
+/// Starts the engine, retrying briefly while its program is "busy". On Unix a
+/// program that was just written (for example an engine installed a moment
+/// ago) can't be run while another starting process still holds it open for
+/// writing; that clears within milliseconds.
+fn spawn_when_not_busy(command: &mut Command) -> std::io::Result<Child> {
+    const BUSY: i32 = 26; // ETXTBSY on Linux and macOS
+    let mut attempts = 0;
+    loop {
+        match command.spawn() {
+            Err(error) if error.raw_os_error() == Some(BUSY) && cfg!(unix) && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn baseline_environment(
