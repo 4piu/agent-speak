@@ -1337,8 +1337,8 @@ fn the_web_ui_pages_and_their_actions() {
         !page.contains("Built-in Audio") && page.contains("Add phone"),
         "{page}"
     );
-    let saved = std::fs::read_to_string(data.join("settings.toml")).unwrap();
-    assert!(saved.contains("this_computer = false"), "{saved}");
+    // Kept in the database now (design.md §9), not a settings file.
+    assert!(!data.join("settings.toml").exists());
     assert_eq!(post("/devices/groups", "group=browsers&action=off").0, 303);
     assert!(!get("/devices").2.contains("Add phone"));
     // Play test answers where it plays; with both groups off, nowhere.
@@ -1427,17 +1427,26 @@ fn the_web_ui_pages_and_their_actions() {
     assert!(page.contains("7 days"), "{page}");
     drop(server);
 
-    // An earlier version's server-wide History setting is carried over to
-    // every workspace once, then no longer written (design.md §11.3).
+    // An earlier version's settings.toml is imported once and renamed; its
+    // server-wide History is carried over to every workspace (§11.3, §9).
     std::fs::write(
         data.join("settings.toml"),
         "[history]\nkeep_text = true\nretention_seconds = 3600\n",
     )
     .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            data.join("settings.toml"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
     let (server, page) = restart();
     assert!(page.contains("1 hour"), "{page}");
-    let saved = std::fs::read_to_string(data.join("settings.toml")).unwrap();
-    assert!(!saved.contains("history"), "{saved}");
+    assert!(!data.join("settings.toml").exists());
+    assert!(data.join("settings.toml.imported").exists());
     drop(server);
 }
 

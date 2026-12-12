@@ -452,8 +452,23 @@ pub struct ServeArgs {
     pub web: bool,
 
     /// Keep accounts, tokens and devices in this directory.
-    #[arg(long, value_name = "DIR", requires = "web")]
+    #[arg(
+        long,
+        value_name = "DIR",
+        requires = "web",
+        env = "AGENT_SPEAK_DATA_DIR"
+    )]
     pub data_dir: Option<PathBuf>,
+
+    /// Keep uploaded sounds in this directory [default: `audio` in the
+    /// data directory].
+    #[arg(
+        long,
+        value_name = "DIR",
+        requires = "web",
+        env = "AGENT_SPEAK_AUDIO_DIR"
+    )]
+    pub audio_dir: Option<PathBuf>,
 
     /// An extra origin pages may post from, such as
     /// `https://speak.example.net` behind a proxy that rewrites the Host
@@ -513,6 +528,8 @@ pub struct ServePlan {
 pub struct WebPlan {
     /// `None` means the per-user default location.
     pub data_dir: Option<PathBuf>,
+    /// `None`: `audio` in the data directory.
+    pub audio_dir: Option<PathBuf>,
     pub public_names: Vec<PublicName>,
     pub trusted_proxies: Vec<IpNet>,
     pub webrtc: crate::web::webrtc::WebRtcOptions,
@@ -579,6 +596,7 @@ impl ServeArgs {
             descriptor_file: self.descriptor_file.clone(),
             web: self.web.then(|| WebPlan {
                 data_dir: self.data_dir.clone(),
+                audio_dir: self.audio_dir.clone(),
                 public_names: self.public_names.clone(),
                 trusted_proxies: self.trusted_proxies.clone(),
                 webrtc: crate::web::webrtc::WebRtcOptions {

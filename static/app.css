@@ -880,3 +880,13 @@ main { overflow-wrap: anywhere; }
 .sign-ins li + li { border-top: 1px solid var(--border); }
 .sign-ins li .two { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
 .sign-ins li form { margin: 0; }
+/* Number settings: label, field, unit (Settings › Server, workspaces, devices) */
+.number-rows { display: flex; flex-direction: column; gap: 12px; }
+.number-row { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.number-row .label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; color: var(--text-2, inherit); }
+.text-field.number { width: 96px; flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.number-row .unit { width: 72px; flex: none; color: var(--muted); }
+.server-fold { display: flex; flex-direction: column; gap: 18px; }
+.folders { margin: 0; padding-top: 14px; border-top: 1px solid var(--border); display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 14px; }
+.folders dt { color: var(--muted); display: flex; align-items: center; gap: 2px; }
+.folders dd { margin: 0; font: 13px "JetBrains Mono", monospace; overflow-wrap: anywhere; }

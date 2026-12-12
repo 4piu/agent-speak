@@ -36,6 +36,30 @@
 </div>
 </details>
 
+<details class="fold-card" id="server"{% if is_open("server") %} open{% endif %}>
+{% call head("server", "Server", server.summary()) %}{% endcall %}
+<div class="fold-body server-fold">
+{% if let Some(error) = server.error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<form class="number-rows" method="post" action="/settings/server">
+<label class="number-row"><span class="label">Longest sound <span class="info" title="Any sound or speech stops here. 0: no limit." aria-label="About longest sound" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field number" name="longest_sound" type="number" min="0" max="3600" value="{{ server.longest_sound }}" required><span class="unit">s</span></label>
+<label class="number-row"><span class="label">Longest upload</span><input class="text-field number" name="upload_seconds" type="number" min="1" max="600" value="{{ server.upload_seconds }}" required><span class="unit">s</span></label>
+<label class="number-row"><span class="label">Largest upload</span><input class="text-field number" name="upload_megabytes" type="number" min="1" max="100" value="{{ server.upload_megabytes }}" required><span class="unit">MB</span></label>
+<div class="form-actions"><button class="btn primary" type="submit">Save</button></div>
+</form>
+<div class="setting-row"><span class="text">Server log</span>
+<details class="select"><summary aria-label="Server log level">{{ server.log_label }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+<form class="popup" method="post" action="/settings/server" role="listbox" aria-label="Server log level">
+{% for choice in server.log_levels %}<button class="option{% if choice.current %} current{% endif %}" type="submit" name="log_level" value="{{ choice.value }}" role="option" aria-selected="{% if choice.current %}true{% else %}false{% endif %}">{{ choice.label }}</button>{% endfor %}
+</form>
+</details>
+</div>
+<dl class="folders">
+<dt>Data</dt><dd>{{ server.data_dir }}</dd>
+<dt>Audio <span class="info" title="Set when the server starts." aria-label="About folders" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></dt><dd>{{ server.audio_dir }}</dd>
+</dl>
+</div>
+</details>
+
 <details class="fold-card" id="network"{% if is_open("network") %} open{% endif %}>
 {% call head("security", "Network", network_summary()) %}{% endcall %}
 <div class="fold-body">

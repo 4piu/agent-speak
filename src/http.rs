@@ -69,6 +69,10 @@ pub struct WebSetup {
     pub settings: Arc<crate::web::settings::SettingsFile>,
     pub policy: crate::web::WebPolicy,
     pub webrtc: crate::web::webrtc::WebRtcOptions,
+    /// Shown in Settings › Server; set when the server starts.
+    pub data_dir: std::path::PathBuf,
+    /// Uploaded sounds (design.md §9).
+    pub audio_dir: std::path::PathBuf,
 }
 
 /// Running authenticated MCP listeners that share one bearer token.
@@ -210,6 +214,8 @@ impl HttpMcpServer {
                         trusted_proxies: setup.policy.trusted_proxies.clone(),
                     },
                     settings: setup.settings.clone(),
+                    data_dir: setup.data_dir.clone(),
+                    audio_dir: setup.audio_dir.clone(),
                 };
                 let auth = crate::web::McpAuth { store: setup.store };
                 (

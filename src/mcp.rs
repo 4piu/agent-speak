@@ -220,9 +220,12 @@ impl Speech {
                 }),
                 maximum_characters: self.maximum_characters,
             };
+            // Settings › Server › Longest sound, as when this engine starts.
             let tts = UtterPipeTts::new_with_audio(
                 config,
-                self.maximum_audio_seconds,
+                crate::web::settings::server()
+                    .longest_sound_seconds
+                    .unwrap_or(self.maximum_audio_seconds),
                 output.shared_client(),
             )?;
             self.engines.insert(
@@ -647,6 +650,11 @@ impl AgentSpeakServer {
             streams,
             tool_router,
         }
+    }
+
+    /// The profile's longest sound, for Settings › Server's default.
+    pub fn profile_maximum_audio_seconds(&self) -> u64 {
+        self.profile.playback.maximum_audio_seconds
     }
 
     /// Home's test sentence, credited to the web UI. Returns how many
@@ -1730,9 +1738,12 @@ pub fn preflight_config_media(profile: &ProfileConfig) -> Result<(), ServerStart
     Ok(())
 }
 
+/// Settings › Server › Longest sound, else the profile's (design.md §9).
 fn duration_limit(profile: &ProfileConfig) -> Option<Duration> {
-    (profile.playback.maximum_audio_seconds != 0)
-        .then(|| Duration::from_secs(profile.playback.maximum_audio_seconds))
+    let seconds = crate::web::settings::server()
+        .longest_sound_seconds
+        .unwrap_or(profile.playback.maximum_audio_seconds);
+    (seconds != 0).then(|| Duration::from_secs(seconds))
 }
 
 fn prepare_audio_path(

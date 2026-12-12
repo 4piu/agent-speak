@@ -20,6 +20,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod policy;
+pub use policy::{DevicePlayback, NewItem, SoundItem, SoundKind, Soundboard, WorkspacePolicy};
+
 const DATABASE_FILE: &str = "agent-speak.db";
 
 /// Prefixes make leaked secrets greppable and matchable by secret scanners
@@ -460,6 +463,61 @@ ALTER TABLE workspaces ADD COLUMN voice_id TEXT;
     // Account's signed-in list (design.md §10.2).
     r#"
 ALTER TABLE sessions ADD COLUMN browser TEXT;
+"#,
+    // 7: one store (design.md §9): server settings, what a workspace's
+    // agents may play and how loud, each device's playback, soundboards.
+    r#"
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+ALTER TABLE workspaces ADD COLUMN allow_text INTEGER NOT NULL DEFAULT 1 CHECK (allow_text IN (0, 1));
+ALTER TABLE workspaces ADD COLUMN allow_boards INTEGER NOT NULL DEFAULT 1 CHECK (allow_boards IN (0, 1));
+ALTER TABLE workspaces ADD COLUMN maximum_characters INTEGER;
+ALTER TABLE workspaces ADD COLUMN default_gain REAL;
+ALTER TABLE workspaces ADD COLUMN minimum_gain REAL;
+ALTER TABLE workspaces ADD COLUMN maximum_gain REAL;
+
+ALTER TABLE devices ADD COLUMN master_volume REAL NOT NULL DEFAULT 1.0;
+ALTER TABLE devices ADD COLUMN queue_items INTEGER;
+ALTER TABLE devices ADD COLUMN mix_streams INTEGER;
+
+CREATE TABLE soundboards (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    slug       TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (user_id, slug),
+    UNIQUE (id, user_id)
+);
+
+-- An item's ID is unique among all of its user's boards, so an agent names
+-- just the item.
+CREATE TABLE soundboard_items (
+    id          INTEGER PRIMARY KEY,
+    board_id    INTEGER NOT NULL,
+    user_id     INTEGER NOT NULL,
+    slug        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('phrase', 'sound')),
+    text        TEXT,
+    file        TEXT,
+    duration_ms INTEGER,
+    bytes       INTEGER,
+    created_at  INTEGER NOT NULL,
+    UNIQUE (user_id, slug),
+    FOREIGN KEY (board_id, user_id) REFERENCES soundboards(id, user_id) ON DELETE CASCADE,
+    CHECK ((kind = 'phrase' AND text IS NOT NULL AND file IS NULL)
+        OR (kind = 'sound' AND file IS NOT NULL AND text IS NULL))
+);
+
+CREATE TABLE workspace_soundboards (
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    board_id     INTEGER NOT NULL REFERENCES soundboards(id) ON DELETE CASCADE,
+    PRIMARY KEY (workspace_id, board_id)
+);
 "#,
 ];
 

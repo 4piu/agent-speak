@@ -200,26 +200,28 @@ async fn run_transports(
             let store =
                 tokio::task::spawn_blocking(move || agent_speak::store::Store::open(&store_dir))
                     .await??;
-            // Settings changed in the web UI (design.md §9).
-            let settings = agent_speak::web::settings::SettingsFile::new(&data_dir);
+            // Server settings live in the database (design.md §9); an
+            // earlier version's settings.toml is imported once.
+            let store = std::sync::Arc::new(store);
+            let settings = agent_speak::web::settings::SettingsFile::new(store.clone(), &data_dir);
             store.ensure_owner()?;
-            match settings.load() {
-                Ok(saved) => {
-                    saved.apply(server.devices().groups());
+            match settings.import_earlier_file() {
+                Ok(Some(earlier)) => {
+                    eprintln!(
+                        "imported settings.toml into the database (renamed settings.toml.imported)"
+                    );
                     // History moved to each workspace (design.md §11.3).
-                    if let Some(history) = saved.earlier_history() {
+                    if let Some(history) = earlier.earlier_history() {
                         store.adopt_history_policy(history)?;
-                        let kept = agent_speak::web::settings::WebSettings::current(
-                            server.devices().groups(),
-                        );
-                        if let Err(error) = settings.save(&kept) {
-                            eprintln!("web settings {}: {error}", settings.path().display());
-                        }
                     }
                 }
+                Ok(None) => {}
+                Err(error) => eprintln!("settings.toml not imported: {error}"),
+            }
+            match settings.load() {
+                Ok(saved) => saved.apply(server.devices().groups()),
                 Err(error) => eprintln!(
-                    "web settings {}: {error}; using the defaults until Settings is changed",
-                    settings.path().display()
+                    "server settings: {error}; using the defaults until Settings is changed"
                 ),
             }
             for (workspace, policy) in store.history_policies()? {
@@ -240,7 +242,6 @@ async fn run_transports(
                 "agents without a token: {}",
                 if guests { "accepted" } else { "refused" }
             );
-            let store = std::sync::Arc::new(store);
             server.devices().attach_store(store.clone());
             Some(agent_speak::http::WebSetup {
                 store,
@@ -251,6 +252,11 @@ async fn run_transports(
                     tls: false,
                 },
                 webrtc: web.webrtc.clone(),
+                audio_dir: match &web.audio_dir {
+                    Some(path) => std::path::absolute(path)?,
+                    None => data_dir.join("audio"),
+                },
+                data_dir,
             })
         }
     };
@@ -370,7 +376,7 @@ impl ShutdownSignal {
     }
 }
 
-fn initialize_diagnostics(level: LogLevel) -> Result<(), io::Error> {
+fn log_filter(level: LogLevel) -> tracing_subscriber::EnvFilter {
     let agent_level = match level {
         LogLevel::Error => "error",
         LogLevel::Warning => "warn",
@@ -378,13 +384,21 @@ fn initialize_diagnostics(level: LogLevel) -> Result<(), io::Error> {
         LogLevel::Debug => "debug",
         LogLevel::Trace => "trace",
     };
-    let filter = tracing_subscriber::EnvFilter::builder()
+    tracing_subscriber::EnvFilter::builder()
         .with_default_directive(LevelFilter::ERROR.into())
-        .parse_lossy(format!("agent_speak={agent_level}"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .parse_lossy(format!("agent_speak={agent_level}"))
+}
+
+fn initialize_diagnostics(level: LogLevel) -> Result<(), io::Error> {
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(log_filter(level))
         .with_writer(io::stderr)
         .with_ansi(false)
-        .try_init()
-        .map_err(io::Error::other)
+        .with_filter_reloading();
+    // Settings › Server › Server log changes it live (design.md §9).
+    let handle = builder.reload_handle();
+    agent_speak::web::settings::on_log_level(move |level| {
+        let _ = handle.reload(log_filter(level));
+    });
+    builder.try_init().map_err(io::Error::other)
 }

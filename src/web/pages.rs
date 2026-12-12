@@ -62,6 +62,9 @@ pub struct AppSetup {
     pub network: NetworkFacts,
     /// Where Settings changes are saved (design.md §9).
     pub settings: Arc<crate::web::settings::SettingsFile>,
+    pub data_dir: std::path::PathBuf,
+    /// Uploaded sounds (design.md §9).
+    pub audio_dir: std::path::PathBuf,
 }
 
 #[derive(Clone)]
@@ -103,6 +106,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         )
         .route("/settings/engines/pocket-tts/setup", post(pocket_setup))
         .route("/settings/account/password", post(change_password))
+        .route("/settings/server", post(save_server_settings))
         .route("/settings/account/sign-ins/{id}/end", post(end_sign_in))
         .route(
             "/settings/engines/pocket-tts/voices/{voice}/remove",
@@ -308,6 +312,9 @@ pub fn icon(name: &str, size: u32) -> String {
         "plus" => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
         "grid" => {
             r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"#
+        }
+        "server" => {
+            r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>"#
         }
         "user" => r#"<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>"#,
         "lock" => {
@@ -1855,10 +1862,7 @@ async fn set_group(
         _ => return (StatusCode::BAD_REQUEST, "unknown group\n").into_response(),
     }
     if !state.save_settings().await {
-        tracing::warn!(
-            path = %state.setup.settings.path().display(),
-            "device group switches weren't saved"
-        );
+        tracing::warn!("device group switches weren't saved");
         return back("/devices?error=save");
     }
     back("/devices")
@@ -2825,6 +2829,7 @@ struct SettingsPage {
     open: String,
     engines: EnginesFold,
     account: AccountFold,
+    server: ServerFold,
     addresses: Vec<Address>,
     audio: String,
     proxies: Vec<String>,
@@ -3623,6 +3628,74 @@ async fn pocket_remove_voice(
 }
 
 #[derive(Deserialize)]
+struct ServerForm {
+    longest_sound: Option<String>,
+    upload_seconds: Option<String>,
+    upload_megabytes: Option<String>,
+    log_level: Option<String>,
+}
+
+/// Settings › Server: saved in the database and in effect at once
+/// (design.md §9). A form sends either the numbers or the log level.
+async fn save_server_settings(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<ServerForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/settings");
+    let mut settings =
+        crate::web::settings::WebSettings::current(state.setup.server.devices().groups());
+    let number = |text: &Option<String>| -> Result<Option<u64>, ()> {
+        match text.as_deref().map(str::trim) {
+            None => Ok(None),
+            Some(text) => text.parse().map(Some).map_err(|_| ()),
+        }
+    };
+    let parsed = (|| -> Result<(), ()> {
+        if let Some(value) = number(&form.longest_sound)? {
+            settings.server.longest_sound_seconds = Some(value);
+        }
+        if let Some(value) = number(&form.upload_seconds)? {
+            settings.server.upload_seconds = Some(value);
+        }
+        if let Some(value) = number(&form.upload_megabytes)? {
+            settings.server.upload_megabytes = Some(value);
+        }
+        if let Some(level) = &form.log_level {
+            settings.server.log_level = Some(
+                crate::web::settings::parse_value(&format!("\"{level}\""))
+                    .ok()
+                    .and_then(|value| value.try_into().ok())
+                    .ok_or(())?,
+            );
+        }
+        Ok(())
+    })();
+    let refused = match parsed {
+        Err(()) => Some("Use whole numbers.".to_owned()),
+        Ok(()) => settings.server.check().err(),
+    };
+    if let Some(message) = refused {
+        let mut who = Who::of(&session, &headers);
+        who.server_error = Some(message);
+        return settings_page(
+            &state,
+            &who,
+            "server".into(),
+            None,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    settings.apply(state.setup.server.devices().groups());
+    if !state.save_settings().await {
+        tracing::warn!("Settings › Server wasn't saved");
+    }
+    back("/settings?open=server#server")
+}
+
+#[derive(Deserialize)]
 struct PasswordForm {
     /// The password now; asked only when one is set.
     #[serde(default)]
@@ -3865,6 +3938,8 @@ struct Who {
     secret: String,
     /// A refused password change: why.
     password_error: Option<String>,
+    /// Refused Settings › Server values: why.
+    server_error: Option<String>,
 }
 
 impl Who {
@@ -3874,6 +3949,74 @@ impl Who {
             name: session.user.name.clone(),
             secret: super::auth::session_secret(headers).unwrap_or_default(),
             password_error: None,
+            server_error: None,
+        }
+    }
+}
+
+/// Settings › Server (design.md §9): ceilings that protect the machine.
+pub struct ServerFold {
+    pub longest_sound: u64,
+    pub upload_seconds: u64,
+    pub upload_megabytes: u64,
+    pub log_levels: Vec<Choice>,
+    pub log_label: &'static str,
+    pub data_dir: String,
+    pub audio_dir: String,
+    pub error: Option<String>,
+}
+
+impl ServerFold {
+    pub fn summary(&self) -> String {
+        let sound = if self.longest_sound == 0 {
+            "Sounds of any length".to_owned()
+        } else {
+            format!("Sounds up to {} s", self.longest_sound)
+        };
+        format!("{sound} · uploads up to {} MB", self.upload_megabytes)
+    }
+}
+
+fn log_label(level: crate::config::LogLevel) -> &'static str {
+    use crate::config::LogLevel;
+    match level {
+        LogLevel::Error => "Errors",
+        LogLevel::Warning => "Warnings",
+        LogLevel::Info => "Info",
+        LogLevel::Debug => "Debug",
+        LogLevel::Trace => "Trace",
+    }
+}
+
+impl AppState {
+    fn server_fold(&self, error: Option<String>) -> ServerFold {
+        use crate::config::LogLevel;
+        let server = crate::web::settings::server();
+        let level = server.log_level.unwrap_or(LogLevel::Warning);
+        ServerFold {
+            longest_sound: server
+                .longest_sound_seconds
+                .unwrap_or(self.setup.server.profile_maximum_audio_seconds()),
+            upload_seconds: server.upload_seconds(),
+            upload_megabytes: server.upload_bytes() / (1024 * 1024),
+            log_levels: [
+                LogLevel::Error,
+                LogLevel::Warning,
+                LogLevel::Info,
+                LogLevel::Debug,
+            ]
+            .into_iter()
+            .map(|choice| Choice {
+                value: format!("{choice:?}").to_lowercase(),
+                label: log_label(choice).to_owned(),
+                current: choice == level,
+                disabled: false,
+            })
+            .collect(),
+            log_label: log_label(level),
+            data_dir: self.setup.data_dir.display().to_string(),
+            audio_dir: self.setup.audio_dir.display().to_string(),
+            error,
         }
     }
 }
@@ -3955,6 +4098,7 @@ async fn settings_page(
                 .map(ToString::to_string)
                 .collect(),
             engines: state.engines_fold(editing).await,
+            server: state.server_fold(who.server_error.clone()),
             account: AccountFold {
                 name: who.name.clone(),
                 has_password,
