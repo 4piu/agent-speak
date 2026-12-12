@@ -674,10 +674,20 @@ impl Worker {
     /// asks it to cancel. `failure` ends a completion still held.
     fn abandon(&mut self, index: usize, failure: Option<String>) -> Result<(), ProviderError> {
         let item = &mut self.active[index];
-        if let (Some(completion), Some(message)) = (item.completion.take(), failure) {
-            completion.fail(message);
+        match failure {
+            Some(message) => {
+                end_failed(
+                    &mut self.audio,
+                    item.playback_id,
+                    item.completion.take(),
+                    message,
+                );
+            }
+            None => {
+                item.completion = None;
+                let _ = self.audio.stop(item.playback_id);
+            }
         }
-        let _ = self.audio.stop(item.playback_id);
         item.stopped = true;
         item.sink = None;
         // Credit for everything buffered, so the provider can finish.
@@ -886,11 +896,13 @@ impl Worker {
             Ok(result) => result,
             Err(error) => {
                 let message = playback_error_string(&error);
-                if let Some(completion) = self.active[index].completion.take() {
-                    completion.fail(message);
-                }
-                let item = self.active.remove(index);
-                let _ = self.audio.stop(item.playback_id);
+                let mut item = self.active.remove(index);
+                end_failed(
+                    &mut self.audio,
+                    item.playback_id,
+                    item.completion.take(),
+                    message,
+                );
                 return if matches!(error, ProviderError::Remote { .. }) {
                     Ok(())
                 } else {
@@ -1083,7 +1095,8 @@ impl Worker {
             }
             // Decoded audio waits in `feed`; stop taking more past the
             // playback queue's worth, so the decoder (and credit) wait too.
-            while feed.pending.len() < MAX_DECODED_PENDING {
+            // Once the decoder said Complete its thread is gone: stop asking.
+            while !feed.finished && feed.pending.len() < MAX_DECODED_PENDING {
                 match decoder.output.try_recv() {
                     Ok(DecodedMessage::Pcm {
                         sample_rate_hz,
@@ -1237,10 +1250,12 @@ impl Worker {
         tracing::warn!(provider = %self.slug, %error, "UtterPipe provider failed");
         let message = playback_error_string(error);
         for mut item in self.active.drain(..) {
-            let _ = self.audio.stop(item.playback_id);
-            if let Some(completion) = item.completion.take() {
-                completion.fail(message.clone());
-            }
+            end_failed(
+                &mut self.audio,
+                item.playback_id,
+                item.completion.take(),
+                message.clone(),
+            );
         }
         self.cancellations.clear();
         if let Some(mut client) = self.client.take() {
@@ -1258,10 +1273,12 @@ impl Worker {
             .map(|(cancel_id, _)| cancel_id)
             .collect();
         for mut item in self.active.drain(..) {
-            let _ = self.audio.stop(item.playback_id);
-            if let Some(completion) = item.completion.take() {
-                completion.fail("Agent Speak is shutting down");
-            }
+            end_failed(
+                &mut self.audio,
+                item.playback_id,
+                item.completion.take(),
+                "Agent Speak is shutting down".into(),
+            );
             if !item.terminal {
                 pending.insert(item.request_id);
             }
@@ -1392,6 +1409,25 @@ fn validate_encoded_sample_metadata(metadata: &Value) -> Result<(), ProviderErro
         ));
     }
     Ok(())
+}
+
+/// End a speech that failed: its completion fails, whether the runtime
+/// still holds it or, once its audio started, the output does.
+fn end_failed(
+    audio: &mut RodioAudio,
+    playback_id: Uuid,
+    completion: Option<CompletionNotifier>,
+    message: String,
+) {
+    match completion {
+        Some(completion) => {
+            completion.fail(message);
+            let _ = audio.stop(playback_id);
+        }
+        None => {
+            let _ = audio.abort(playback_id, message);
+        }
+    }
 }
 
 fn decode_complete(
@@ -1625,8 +1661,9 @@ mod tests {
 # A protocol major 2 runtime provider for the worker's tests. The text picks
 # the behaviour: "hold..." streams one frame and waits for cancellation,
 # "fail" ends with an error, "cancel-audio-after" and "cancel-original-first"
-# break the cancellation order. Grants up to two synthesis slots.
-import hashlib, json, os, struct, sys
+# break the cancellation order. Grants up to two synthesis slots. Mode
+# "opus" streams Ogg Opus incrementally, as OpenAI-compatible servers do.
+import hashlib, json, os, struct, sys, time
 
 MODE = "__MODE__"
 
@@ -1668,7 +1705,10 @@ pcm = b'\1\0' * 800
 wav = (b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' +
        struct.pack('<IHHIIHH', 16, 1, 1, 8000, 16000, 2, 16) +
        b'data' + struct.pack('<I', len(pcm)) + pcm)
-audio_format = 'audio/wav;codec=pcm_s16le' if MODE == 'complete' else 'audio/pcm;codec=pcm_s16le'
+opus = bytes.fromhex('__OPUS__')
+DELIVERY = 'incremental' if MODE == 'opus' else MODE
+audio_format = ('audio/wav;codec=pcm_s16le' if MODE == 'complete'
+                else 'audio/ogg;codecs=opus' if MODE == 'opus' else 'audio/pcm;codec=pcm_s16le')
 
 hello = read_hello()
 fixed_schema = {'$schema':'https://json-schema.org/draft/2020-12/schema','type':'object','additionalProperties':False,'properties':{}}
@@ -1678,7 +1718,8 @@ payload = json.dumps({'kind': 'response', 'id': hello['id'], 'result': {
     'provider': {'slug': 'fake', 'name': 'Runtime Fake', 'vendor': 'Tests', 'version': '0.1.0'},
     'capabilities': ['synthesis', 'synthesis.cancel'],
     'audio_deliveries': [{'mode':'complete','format':'audio/wav;codec=pcm_s16le'},
-                         {'mode':'incremental','format':'audio/pcm;codec=pcm_s16le'}],
+                         {'mode':'incremental','format':'audio/pcm;codec=pcm_s16le'},
+                         {'mode':'incremental','format':'audio/ogg;codecs=opus'}],
     'utterance_schema_profile':'utterpipe.utterance-options/1',
     'provider_options_schema':fixed_schema, 'management_options_schema':fixed_schema,
     'catalogs':[], 'import_kinds':[],
@@ -1702,7 +1743,7 @@ while True:
                             'maxProperties':64,'properties':{}}
         canonical = json.dumps(utterance_schema, sort_keys=True, separators=(',', ':')).encode()
         control({'kind': 'response', 'id': request_id, 'result': {
-            'ready': True, 'audio_deliveries': [{'mode': MODE, 'format': audio_format}],
+            'ready': True, 'audio_deliveries': [{'mode': DELIVERY, 'format': audio_format}],
             'utterance_options_schema': utterance_schema,
             'utterance_options_schema_digest': 'sha256:' + hashlib.sha256(canonical).hexdigest(),
             'slots': {'synthesis': min(2, message['params']['slots']['synthesis'])}
@@ -1713,12 +1754,21 @@ while True:
             control({'kind': 'response', 'id': request_id, 'error': {'code': 'synthesis_failed', 'message': 'no'}})
             continue
         stream, next_stream = next_stream, next_stream + 2
-        content = {'type': 'audio', 'mode': MODE, 'format': audio_format, 'sample_rate_hz': 8000, 'channels': 1}
+        content = {'type': 'audio', 'mode': DELIVERY, 'format': audio_format}
+        if MODE != 'opus':
+            content.update({'sample_rate_hz': 8000, 'channels': 1})
         if MODE == 'complete':
             content['byte_length'] = len(wav)
         control({'kind': 'event', 'event': 'stream.open', 'params': {
             'stream': stream, 'request_id': request_id, 'content': content}})
-        body = wav if MODE == 'complete' else pcm
+        body = wav if MODE == 'complete' else opus if MODE == 'opus' else pcm
+        if text == 'fail-late':
+            # Audio enough to start playing, then the engine fails.
+            data(stream, body[:len(body) * 3 // 4])
+            time.sleep(0.5)
+            data(stream, b'', 2)
+            control({'kind': 'response', 'id': request_id, 'error': {'code': 'synthesis_failed', 'message': 'broke'}})
+            continue
         if text.startswith('hold') or text.startswith('cancel'):
             data(stream, body[:401])
             held[request_id] = (stream, text, body[401:])
@@ -1948,6 +1998,45 @@ while True:
         }
     }
 
+    /// OpenAI-compatible servers stream Ogg Opus: it plays to its end, and
+    /// the finished decoder isn't mistaken for a failed one.
+    #[cfg(unix)]
+    #[test]
+    fn streamed_opus_plays_to_its_end() {
+        let Some((_directory, mut worker)) = started_worker("opus") else {
+            return;
+        };
+        let (_, probe) = speak(&mut worker, "Hello");
+        drive(&mut worker, |worker| {
+            worker.queue.is_empty() && worker.active.is_empty()
+        })
+        .unwrap();
+        assert_eq!(probe.outcome(), None, "playback holds the completion");
+        worker.shutdown().unwrap();
+    }
+
+    /// An engine failing after its audio started playing ends the speech
+    /// as failed, not playing forever.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_after_playback_started_ends_the_speech_failed() {
+        use crate::playback::BackendCompletion;
+        let Some((_directory, mut worker)) = started_worker("opus") else {
+            return;
+        };
+        let (_, probe) = speak(&mut worker, "fail-late");
+        drive(&mut worker, |worker| {
+            worker.queue.is_empty() && worker.active.is_empty()
+        })
+        .unwrap();
+        let outcome = probe.outcome();
+        assert!(
+            matches!(outcome, Some(BackendCompletion::Failed(_))),
+            "it ends failed: {outcome:?}"
+        );
+        worker.shutdown().unwrap();
+    }
+
     /// Slots bound what runs at once; the rest waits in order, and stopping
     /// one frees its slot for the next.
     #[cfg(unix)]
@@ -2055,13 +2144,21 @@ while True:
         .find(|path| Path::new(path).is_file())
     }
 
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     #[cfg(unix)]
     fn write_runtime_provider(directory: &Path, mode: &str) -> Option<PathBuf> {
         let interpreter = python_interpreter()?;
         let executable = directory.join(format!("utterpipe-runtime-{mode}"));
         let source = FAKE_RUNTIME_PROVIDER
             .replace("__PYTHON__", interpreter)
-            .replace("__MODE__", mode);
+            .replace("__MODE__", mode)
+            .replace(
+                "__OPUS__",
+                &hex(include_bytes!("../../tests/fixtures/tone.opus")),
+            );
         fs::write(&executable, source).unwrap();
         let mut permissions = fs::metadata(&executable).unwrap().permissions();
         permissions.set_mode(0o700);

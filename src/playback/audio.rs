@@ -368,6 +368,18 @@ impl StreamState {
         }
     }
 
+    /// End one item as failed: the actor learns why (not a user stop).
+    fn fail_item(&self, playback_id: Uuid, message: String) {
+        if let Some(active) = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&playback_id)
+        {
+            active.completion.fail(message);
+        }
+    }
+
     fn fail(&self) {
         self.failed.store(true, Ordering::SeqCst);
         let active = self
@@ -433,6 +445,10 @@ trait AudioEngine: 'static {
     fn incremental_queue_len(&self, playback_id: Uuid) -> Result<usize, PlaybackError>;
     fn finish_incremental(&mut self, playback_id: Uuid) -> Result<(), PlaybackError>;
     fn stop(&mut self, playback_id: Uuid) -> Result<(), PlaybackError>;
+    /// Stop an item whose source failed after it started; it ends failed.
+    fn abort(&mut self, playback_id: Uuid, _message: String) -> Result<(), PlaybackError> {
+        self.stop(playback_id)
+    }
     fn finished(&mut self, playback_id: Uuid);
     fn shutdown(&mut self) -> Result<(), PlaybackError>;
 }
@@ -709,13 +725,26 @@ impl RodioEngine {
     }
 
     fn stop(&mut self, playback_id: Uuid) -> Result<(), PlaybackError> {
+        self.stop_with(playback_id, None)
+    }
+
+    /// Stop an item: as asked (its completion is dropped; the actor already
+    /// knows), or because what fed it failed (`failure`: it ends as failed).
+    fn stop_with(
+        &mut self,
+        playback_id: Uuid,
+        failure: Option<String>,
+    ) -> Result<(), PlaybackError> {
         let Some(active) = self.active.get(&playback_id) else {
             return Ok(());
         };
         let device_id = active.device_id.clone();
         let player = active.player.clone();
         if let Some(output) = self.outputs.get(&active.device_id) {
-            output.state.cancel(playback_id);
+            match failure {
+                Some(message) => output.state.fail_item(playback_id, message),
+                None => output.state.cancel(playback_id),
+            }
         }
         player.stop();
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
@@ -834,6 +863,10 @@ impl AudioEngine for RodioEngine {
         RodioEngine::stop(self, playback_id)
     }
 
+    fn abort(&mut self, playback_id: Uuid, message: String) -> Result<(), PlaybackError> {
+        RodioEngine::stop_with(self, playback_id, Some(message))
+    }
+
     fn finished(&mut self, playback_id: Uuid) {
         RodioEngine::finished(self, playback_id);
     }
@@ -920,6 +953,11 @@ enum AudioCommand {
     },
     Stop {
         playback_id: Uuid,
+        response: Sender<Result<(), PlaybackError>>,
+    },
+    Abort {
+        playback_id: Uuid,
+        message: String,
         response: Sender<Result<(), PlaybackError>>,
     },
     Finished(Uuid),
@@ -1059,6 +1097,25 @@ impl RodioAudio {
         })
     }
 
+    /// Stop an item whose source failed after it started: it ends failed
+    /// with `message` instead of waiting for audio that won't come.
+    pub(crate) fn abort(
+        &mut self,
+        playback_id: Uuid,
+        message: String,
+    ) -> Result<(), PlaybackError> {
+        if !self.owned.contains(&playback_id) {
+            return Ok(());
+        }
+        self.call(|response| AudioCommand::Abort {
+            playback_id,
+            message,
+            response,
+        })?;
+        self.owned.remove(&playback_id);
+        Ok(())
+    }
+
     pub(crate) fn finish_incremental(&mut self, playback_id: Uuid) -> Result<(), PlaybackError> {
         self.call(|response| AudioCommand::FinishIncremental {
             playback_id,
@@ -1126,6 +1183,13 @@ fn run_audio_service(engine: &mut impl AudioEngine, commands: Receiver<AudioComm
                 response,
             } => {
                 let _ = response.send(engine.stop(playback_id));
+            }
+            AudioCommand::Abort {
+                playback_id,
+                message,
+                response,
+            } => {
+                let _ = response.send(engine.abort(playback_id, message));
             }
             AudioCommand::Finished(playback_id) => engine.finished(playback_id),
             AudioCommand::Shutdown(response) => {
