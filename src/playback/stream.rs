@@ -487,12 +487,25 @@ mod tests {
         let encoded = streams.encoded_frames(1);
         // ~20 frames in 400 ms, not three times that.
         assert!((15..=26).contains(&encoded), "{encoded} frames encoded");
-        let mut counts = Vec::new();
+        // Every connection gets the same frames. They're drained one after
+        // another while the encoder keeps going, so a later one may hold a
+        // frame or two more: compare what they all have.
+        let mut heard = Vec::new();
         for receiver in &mut receivers {
-            counts.push(collect(receiver, Duration::from_millis(1)).await.len());
+            let packets = collect(receiver, Duration::from_millis(1)).await;
+            heard.push(
+                packets
+                    .iter()
+                    .map(|packet| packet.timestamp)
+                    .collect::<Vec<_>>(),
+            );
         }
-        assert!(counts[0] > 5);
-        assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
+        let shortest = heard.iter().map(Vec::len).min().unwrap();
+        assert!(shortest > 5, "{heard:?}");
+        for timestamps in &heard {
+            assert_eq!(timestamps[..shortest], heard[0][..shortest]);
+            assert!(timestamps.len() - shortest <= 2, "{heard:?}");
+        }
     }
 
     #[tokio::test]
