@@ -1865,6 +1865,8 @@ async fn set_group(
 
 pub struct AgentRow {
     pub name: String,
+    /// Its rename form came back refused: what was typed and why.
+    pub rename: Option<(String, String)>,
     pub last: String,
     pub created_at: i64,
     pub from: String,
@@ -1959,6 +1961,24 @@ async fn agents_page(
     error: Option<String>,
     open_form: bool,
 ) -> Response {
+    agents_page_with(state, user, connected, error, open_form, None).await
+}
+
+/// The Agents page, with a refused rename (agent, typed name, why) shown
+/// on that agent's card.
+async fn agents_page_with(
+    state: &AppState,
+    user: UserId,
+    connected: Option<(String, Vec<Command>)>,
+    error: Option<String>,
+    open_form: bool,
+    mut rename: Option<(String, String, String)>,
+) -> Response {
+    let status = if error.is_some() || rename.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
     let listed = blocking(&state.store, move |store| {
         let scope = store.user(user);
         Ok((scope.tokens()?, scope.workspaces()?))
@@ -1967,11 +1987,6 @@ async fn agents_page(
     let (tokens, workspaces) = match listed {
         Ok(listed) => listed,
         Err(response) => return response,
-    };
-    let status = if error.is_some() {
-        StatusCode::UNPROCESSABLE_ENTITY
-    } else {
-        StatusCode::OK
     };
     let (connected, commands) = match connected {
         Some((name, commands)) => (Some(name), commands),
@@ -1986,6 +2001,9 @@ async fn agents_page(
             agents: tokens
                 .into_iter()
                 .map(|token| AgentRow {
+                    rename: rename
+                        .take_if(|(agent, ..)| *agent == token.name)
+                        .map(|(_, typed, message)| (typed, message)),
                     name: token.name,
                     last: match token.last_used_at {
                         None => "Not used yet".into(),
@@ -2650,10 +2668,10 @@ async fn connect_agent(
     let secret = match created {
         Ok(secret) => secret,
         Err(_) => {
-            let message = if crate::config::valid_entry_id(&name) {
+            let message = if crate::store::clean_label(&name).is_ok() {
                 format!("An agent named “{name}” already exists.")
             } else {
-                "Use letters, digits, “.”, “_” or “-”, starting with a letter or digit.".to_owned()
+                "Use 1 to 64 characters.".to_owned()
             };
             return agents_page(&state, user, None, Some(message), false).await;
         }
@@ -2691,20 +2709,31 @@ async fn rename_agent(
     if new_name == name {
         return back("/agents");
     }
-    let renamed = blocking(&state.store, {
-        let new_name = new_name.clone();
-        move |store| store.user(user).rename_token(&name, &new_name, &actor)
-    })
-    .await;
+    let renamed = {
+        let (name, new_name) = (name.clone(), new_name.clone());
+        let store = state.store.clone();
+        tokio::task::spawn_blocking(move || store.user(user).rename_token(&name, &new_name, &actor))
+            .await
+            .unwrap_or_else(|_| Err(StoreError::InvalidLabel))
+    };
     match renamed {
         Ok(()) => back("/agents"),
-        Err(_) => {
-            let message = if crate::config::valid_entry_id(&new_name) {
-                format!("An agent named “{new_name}” already exists.")
-            } else {
-                "Use letters, digits, “.”, “_” or “-”, starting with a letter or digit.".to_owned()
+        Err(error) => {
+            let message = match error {
+                StoreError::AlreadyExists(_) => {
+                    format!("An agent named “{new_name}” already exists.")
+                }
+                _ => "Use 1 to 64 characters.".to_owned(),
             };
-            agents_page(&state, user, None, Some(message), false).await
+            agents_page_with(
+                &state,
+                user,
+                None,
+                None,
+                false,
+                Some((name, new_name, message)),
+            )
+            .await
         }
     }
 }

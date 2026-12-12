@@ -1558,6 +1558,8 @@ impl<'a> UserScope<'a> {
         limited_to: Option<&str>,
         actor: &str,
     ) -> Result<Secret> {
+        let name = clean_label(name)?;
+        let name = name.as_str();
         let secret = new_secret(AGENT_TOKEN_PREFIX)?;
         let mut connection = self.store.lock();
         let transaction = connection.transaction()?;
@@ -1648,7 +1650,9 @@ impl<'a> UserScope<'a> {
     /// Rename an agent. Its key, workspaces and history stay; the agent
     /// itself never sees the name.
     pub fn rename_token(&self, name: &str, new_name: &str, actor: &str) -> Result<()> {
-        check_name(new_name)?;
+        // A display name only: the agent never sees it (design.md §11).
+        let new_name = clean_label(new_name)?;
+        let new_name = new_name.as_str();
         let mut connection = self.store.lock();
         let transaction = connection.transaction()?;
         let renamed = transaction.execute(
@@ -2982,7 +2986,8 @@ mod tests {
         );
     }
 
-    /// An agent can be renamed; its key keeps working and names stay unique.
+    /// An agent's name is only a label: renamed freely (unique, 1 to 64
+    /// characters), its key keeps working.
     #[test]
     fn an_agent_is_renamed_and_keeps_its_key() {
         let store = Store::open_in_memory().unwrap();
@@ -2994,11 +2999,13 @@ mod tests {
             user.rename_token("laptop", "desk", "owner"),
             Err(StoreError::AlreadyExists(_))
         ));
+        // Only a display name: spaces and any letters are fine.
         assert!(matches!(
-            user.rename_token("laptop", "no spaces", "owner"),
-            Err(StoreError::InvalidName(_))
+            user.rename_token("laptop", "", "owner"),
+            Err(StoreError::InvalidLabel)
         ));
-        user.rename_token("laptop", "work-laptop", "owner").unwrap();
+        user.rename_token("laptop", "Work laptop · Claude", "owner")
+            .unwrap();
         assert!(
             store
                 .authenticate_agent(secret.expose(), None)
@@ -3011,7 +3018,10 @@ mod tests {
             .into_iter()
             .map(|token| token.name)
             .collect();
-        assert!(names.contains(&"work-laptop".to_owned()), "{names:?}");
+        assert!(
+            names.contains(&"Work laptop · Claude".to_owned()),
+            "{names:?}"
+        );
         assert!(!names.contains(&"laptop".to_owned()));
     }
 
