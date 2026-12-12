@@ -1478,6 +1478,10 @@ fn capabilities_call(workspace: Option<&str>) -> String {
 /// `workspace` argument, else the default; the agent's assignments are
 /// the boundary. Managed on the Workspaces tab (§11.3).
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "uses stand-in outputs, which only debug builds read"
+)]
 fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("server");
