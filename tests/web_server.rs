@@ -380,12 +380,15 @@ fn signing_in_and_out_of_the_web_ui() {
         403
     );
 
+    // One user: the form asks only for the password (design.md §10.2).
+    let login = exchange(port, "GET", "/login", &[], "").2;
+    assert!(!login.contains("Username"), "{login}");
     let (status, head) = request(
         port,
         "POST",
         "/login",
         &form,
-        "name=admin&password=a+long+enough+passphrase",
+        "password=a+long+enough+passphrase",
     );
     assert_eq!(status, 303, "{head}");
     assert!(
@@ -1005,7 +1008,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert!(
         get("/listen?error=signin", "")
             .2
-            .contains("Wrong username or password.")
+            .contains("Wrong password.")
     );
     let (status, head, _) = post(
         "/login",

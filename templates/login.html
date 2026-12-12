@@ -6,10 +6,10 @@
 <form class="card" method="post" action="/login">
 <h1>Sign in</h1>
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<div class="field">
+{% if let Some(account) = account %}<input type="text" name="name" value="{{ account }}" autocomplete="username" hidden>{% else %}<div class="field">
 <label for="name">Username</label>
 <input class="input" id="name" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{{ name }}">
-</div>
+</div>{% endif %}
 <div class="field">
 <label for="password">Password</label>
 <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>

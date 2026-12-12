@@ -1044,6 +1044,13 @@ impl Store {
         Ok(users)
     }
 
+    /// The user, while there is exactly one (design.md §10.2): signing in
+    /// then asks only for the password.
+    pub fn only_user(&self) -> Result<Option<User>> {
+        let mut users = self.users()?;
+        Ok(if users.len() == 1 { users.pop() } else { None })
+    }
+
     pub fn users(&self) -> Result<Vec<User>> {
         let connection = self.lock();
         let mut statement =
