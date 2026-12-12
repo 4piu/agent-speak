@@ -98,6 +98,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/agents/{name}/rename", post(rename_agent))
         .route("/workspaces", get(workspaces).post(create_workspace))
         .route("/workspaces/{slug}/test", post(workspace_test))
+        .route("/workspaces/{slug}/policy", post(workspace_policy))
         .route("/workspaces/{slug}/{action}", post(change_workspace))
         .route("/settings", get(settings))
         .route(
@@ -2102,6 +2103,19 @@ pub struct WorkspaceCard {
     /// Its engine installs more voices in Settings (Pocket TTS).
     pub more_voices: bool,
     pub open: bool,
+    /// Speech control (design.md §9).
+    pub allow_text: bool,
+    pub maximum_characters: usize,
+    pub allow_boards: bool,
+    pub boards: Vec<Chip>,
+    /// Volumes in percent.
+    pub default_volume: u32,
+    pub minimum_volume: u32,
+    pub maximum_volume: u32,
+}
+
+fn percent(gain: f64) -> u32 {
+    (gain * 100.0).round().clamp(0.0, 100.0) as u32
 }
 
 /// The value the Engine select sends for the profile file's engine.
@@ -2275,17 +2289,34 @@ async fn workspaces_page(
         let mut found = Vec::new();
         for workspace in scope.workspaces()? {
             let inside = scope.workspace_by_id(workspace.id)?;
-            found.push((workspace, inside.device_names()?, inside.agent_names()?));
+            let policy = store.workspace_policy(workspace.id)?;
+            found.push((
+                workspace,
+                inside.device_names()?,
+                inside.agent_names()?,
+                policy,
+            ));
         }
+        let boards: Vec<(String, String)> = scope
+            .soundboards()?
+            .into_iter()
+            .map(|board| (board.slug, board.name))
+            .collect();
         let stored: Vec<String> = scope
             .devices()?
             .into_iter()
             .map(|device| device.name)
             .collect();
-        Ok((found, scope.tokens()?, stored, store.unavailable_slugs()?))
+        Ok((
+            found,
+            scope.tokens()?,
+            stored,
+            store.unavailable_slugs()?,
+            boards,
+        ))
     })
     .await;
-    let (found, tokens, stored, taken_slugs) = match loaded {
+    let (found, tokens, stored, taken_slugs, boards) = match loaded {
         Ok(loaded) => loaded,
         Err(response) => return response,
     };
@@ -2302,7 +2333,7 @@ async fn workspaces_page(
     let os_default = state.setup.server.os_default();
     let cards = found
         .into_iter()
-        .map(|(workspace, devices, agents)| {
+        .map(|(workspace, devices, agents, policy)| {
             // An output with no saved settings counts as in the default.
             let device_in = |row: &DeviceRow| {
                 devices.contains(&row.name)
@@ -2381,6 +2412,34 @@ async fn workspaces_page(
                     .is_some_and(|voice| voice.engine == "pocket-tts"),
                 voice_choices,
                 voice_note,
+                allow_text: policy.allow_text,
+                maximum_characters: policy
+                    .maximum_characters
+                    .map_or(state.setup.server.profile_maximum_characters(), |limit| {
+                        limit as usize
+                    }),
+                allow_boards: policy.allow_boards,
+                boards: boards
+                    .iter()
+                    .map(|(slug, name)| Chip {
+                        value: slug.clone(),
+                        label: name.clone(),
+                        on: policy.boards.contains(slug),
+                        locked: false,
+                        dimmed: false,
+                    })
+                    .collect(),
+                default_volume: percent(state.setup.server.default_gain_in(&policy)),
+                minimum_volume: percent(
+                    policy
+                        .minimum_gain
+                        .unwrap_or(state.setup.server.profile_gains().0),
+                ),
+                maximum_volume: percent(
+                    policy
+                        .maximum_gain
+                        .unwrap_or(state.setup.server.profile_gains().1),
+                ),
             }
         })
         .collect();
@@ -2400,6 +2459,103 @@ async fn workspaces_page(
             taken_slugs: taken_slugs.join(" "),
         },
     )
+}
+
+#[derive(Deserialize)]
+struct PolicyForm {
+    allow_text: Option<u8>,
+    allow_boards: Option<u8>,
+    /// A soundboard chip: its slug and whether it's now on.
+    board: Option<String>,
+    on: Option<u8>,
+    maximum_characters: Option<String>,
+    default_volume: Option<u32>,
+    minimum_volume: Option<u32>,
+    maximum_volume: Option<u32>,
+}
+
+/// Workspaces › Speech control and volume (design.md §9). Each control
+/// sends only its own fields; the rest stay as saved. Connected agents
+/// are told their tools may have changed (MT-27).
+async fn workspace_policy(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Form(form): Form<PolicyForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/workspaces");
+    let user = session.user.id;
+    let actor = session.user.name.clone();
+    let back_to = format!("/workspaces?open={slug}#{slug}");
+    let profile_default = state.setup.server.profile_gains().2;
+    let saved = blocking(&state.store, {
+        let slug = slug.clone();
+        move |store| {
+            let scope = store.user(user);
+            let workspace = scope.workspace(&slug)?;
+            let id = scope
+                .workspaces()?
+                .into_iter()
+                .find(|found| found.slug == slug)
+                .map(|found| found.id)
+                .ok_or_else(|| StoreError::NotFound("workspace".into()))?;
+            let mut policy = store.workspace_policy(id)?;
+            if let Some(on) = form.allow_text {
+                policy.allow_text = on == 1;
+            }
+            if let Some(on) = form.allow_boards {
+                policy.allow_boards = on == 1;
+            }
+            if let Some(board) = form.board {
+                policy.boards.retain(|slug| *slug != board);
+                if form.on == Some(1) {
+                    policy.boards.push(board);
+                }
+            }
+            if let Some(text) = form.maximum_characters {
+                let limit: u32 = text
+                    .trim()
+                    .parse()
+                    .map_err(|_| StoreError::Refused("Use a whole number.".into()))?;
+                if limit == 0 || limit > crate::mcp::WORKSPACE_TEXT_CEILING {
+                    return Err(StoreError::Refused(format!(
+                        "Longest text is 1 to {} characters.",
+                        crate::mcp::WORKSPACE_TEXT_CEILING
+                    )));
+                }
+                policy.maximum_characters = Some(limit);
+            }
+            let gain = |volume: u32| f64::from(volume.min(100)) / 100.0;
+            if let Some(volume) = form.minimum_volume {
+                policy.minimum_gain = Some(gain(volume));
+            }
+            if let Some(volume) = form.maximum_volume {
+                policy.maximum_gain = Some(gain(volume));
+            }
+            if let Some(volume) = form.default_volume {
+                policy.default_gain = Some(gain(volume));
+            }
+            // Moving the range keeps the default inside it.
+            let (low, high) = (
+                policy.minimum_gain.unwrap_or(0.0),
+                policy.maximum_gain.unwrap_or(1.0),
+            );
+            let default = policy.default_gain.unwrap_or(profile_default);
+            if low <= high && !(low..=high).contains(&default) {
+                policy.default_gain = Some(default.clamp(low, high));
+            }
+            workspace.set_policy(&policy, &actor)
+        }
+    })
+    .await;
+    match saved {
+        Ok(()) => {
+            state.setup.server.notify_tools_changed().await;
+            back(&back_to)
+        }
+        Err(response) => response,
+    }
 }
 
 #[derive(Deserialize)]

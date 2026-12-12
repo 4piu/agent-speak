@@ -409,3 +409,74 @@ document.addEventListener("input", (event) => {
   const taken = new Set((form.dataset.taken || "").split(" ").filter(Boolean));
   slug.value = freeSlug(wanted, taken);
 });
+
+// Sliders (Workspaces, Devices): show the value while dragging, keep a
+// range's handles apart, and save on release. Number fields marked
+// data-autosubmit save when changed.
+function paintSlider(track) {
+  const inputs = track.querySelectorAll(".slider");
+  const values = [...inputs].map((input) => Number(input.value));
+  const [low, high] = inputs.length === 2 ? values : [0, values[0]];
+  track.style.setProperty("--low", `${low}%`);
+  track.style.setProperty("--high", `${high}%`);
+  const output = track.closest(".slider-row")?.querySelector(".slider-value");
+  if (output) output.textContent = inputs.length === 2 ? `${low}–${high}%` : `${high}%`;
+}
+document.addEventListener("input", (event) => {
+  const input = event.target.closest?.(".slider");
+  if (!input) return;
+  const track = input.closest(".slider-track");
+  const pair = track.querySelectorAll(".slider");
+  if (pair.length === 2) {
+    const [low, high] = pair;
+    if (Number(low.value) > Number(high.value)) {
+      if (input === low) low.value = high.value;
+      else high.value = low.value;
+    }
+  }
+  paintSlider(track);
+});
+// A slider saves in the background once it rests, so arrow keys keep
+// focus; the default volume follows the range as the server keeps it.
+const sliderSaves = new WeakMap();
+function saveSlider(form) {
+  clearTimeout(sliderSaves.get(form));
+  sliderSaves.set(form, setTimeout(async () => {
+    try {
+      const response = await fetch(form.action, {
+        method: "POST",
+        body: new URLSearchParams(new FormData(form)),
+        redirect: "manual",
+      });
+      if (response.type !== "opaqueredirect" && !response.ok) location.reload();
+    } catch {
+      location.reload();
+    }
+  }, 500));
+}
+document.addEventListener("change", (event) => {
+  const field = event.target;
+  if (field.matches?.(".slider")) {
+    const card = field.closest(".fold-card");
+    const pair = field.closest(".slider-track.pair");
+    const single = card?.querySelector('.slider[name="default_volume"]');
+    const range = card?.querySelector(".slider-track.pair");
+    if ((pair || field === single) && single && range) {
+      const [low, high] = range.querySelectorAll(".slider");
+      const clamped = Math.min(Math.max(Number(single.value), Number(low.value)), Number(high.value));
+      if (clamped !== Number(single.value)) {
+        single.value = clamped;
+        paintSlider(single.closest(".slider-track"));
+      }
+    }
+    saveSlider(field.form);
+    return;
+  }
+  const form = field.closest?.("form[data-autosubmit]") ?? (field.matches?.("[data-autosubmit]") ? field.form : null);
+  if (form && (!field.checkValidity || field.checkValidity())) form.requestSubmit();
+});
+function paintSliders(root) {
+  root.querySelectorAll?.(".slider-track").forEach(paintSlider);
+}
+paintSliders(document);
+document.addEventListener("htmx:afterSwap", (event) => paintSliders(event.target));

@@ -218,7 +218,8 @@ impl Speech {
                     utterance_options: voice.utterance_options.clone(),
                     agent_utterance_options: Vec::new(),
                 }),
-                maximum_characters: self.maximum_characters,
+                // Each workspace checks its own longest text (§9).
+                maximum_characters: self.maximum_characters.max(WORKSPACE_TEXT_CEILING as usize),
             };
             // Settings › Server › Longest sound, as when this engine starts.
             let tts = UtterPipeTts::new_with_audio(
@@ -457,8 +458,17 @@ pub struct AgentSpeakServer {
     /// The profile's engine (OS default) is running; false once it was
     /// stopped for removal (design.md §9).
     os_default_running: Arc<std::sync::atomic::AtomicBool>,
+    /// Local callers' tools: the profile's.
     tool_router: ToolRouter<Self>,
+    /// Web callers' tools, each workspace seeing those its settings allow
+    /// (design.md §9).
+    web_router: ToolRouter<Self>,
+    /// Connected MCP sessions, told when their tool list changes (MT-27).
+    peers: Arc<std::sync::Mutex<Vec<rmcp::service::Peer<RoleServer>>>>,
 }
+
+/// The longest text a workspace may allow; its engines accept this much.
+pub const WORKSPACE_TEXT_CEILING: u32 = 5000;
 
 impl AgentSpeakServer {
     /// Preflight configured media, initialize only the required native
@@ -614,27 +624,37 @@ impl AgentSpeakServer {
         utterance_options_schema: Option<serde_json::Value>,
         streams: DeviceStreams,
     ) -> Self {
+        let with_schema = |mut router: ToolRouter<Self>| {
+            if let Some(route) = router.map.get_mut("speak_text") {
+                let input_schema = Arc::make_mut(&mut route.attr.input_schema);
+                let properties = input_schema
+                    .get_mut("properties")
+                    .and_then(serde_json::Value::as_object_mut)
+                    .expect("generated speak_text schema has object properties");
+                match utterance_options_schema.as_ref() {
+                    Some(schema) => {
+                        properties.insert("utterance_options".into(), schema.clone());
+                    }
+                    None => {
+                        properties.remove("utterance_options");
+                    }
+                }
+            }
+            router
+        };
         let mut tool_router = Self::tool_router();
         for name in TOOL_NAMES {
             if !config.capabilities().tools.iter().any(|tool| tool == name) {
                 tool_router.remove_route(name);
             }
         }
-        if let Some(route) = tool_router.map.get_mut("speak_text") {
-            let input_schema = Arc::make_mut(&mut route.attr.input_schema);
-            let properties = input_schema
-                .get_mut("properties")
-                .and_then(serde_json::Value::as_object_mut)
-                .expect("generated speak_text schema has object properties");
-            match utterance_options_schema.as_ref() {
-                Some(schema) => {
-                    properties.insert("utterance_options".into(), schema.clone());
-                }
-                None => {
-                    properties.remove("utterance_options");
-                }
-            }
+        let tool_router = with_schema(tool_router);
+        // Speaking any text still needs the profile's permission.
+        let mut web_router = Self::tool_router();
+        if !config.profile().permissions.arbitrary_text {
+            web_router.remove_route("speak_text");
         }
+        let web_router = with_schema(web_router);
 
         let activity = Activity::default();
         activity.follow(playback.subscribe());
@@ -649,7 +669,107 @@ impl AgentSpeakServer {
             directory: Self::directory(&config, &streams),
             streams,
             tool_router,
+            web_router,
+            peers: Arc::default(),
         }
+    }
+
+    /// Tell every connected agent its tool list may have changed: a
+    /// workspace's settings or soundboards changed (MT-27). Agents list
+    /// again; one whose list didn't change loses nothing.
+    pub async fn notify_tools_changed(&self) {
+        let peers = self
+            .peers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let mut gone = Vec::new();
+        for (index, peer) in peers.iter().enumerate() {
+            if peer.is_transport_closed() || peer.notify_tool_list_changed().await.is_err() {
+                gone.push(index);
+            }
+        }
+        if !gone.is_empty() {
+            let mut kept = self
+                .peers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            kept.retain(|peer| !peer.is_transport_closed());
+        }
+    }
+
+    /// The tools this caller sees: the profile's for a local caller; for a
+    /// web caller, those its workspace allows (design.md §9).
+    async fn tools_for(&self, caller: Caller) -> Vec<rmcp::model::Tool> {
+        if caller.web.is_none() {
+            return self.tool_router.list_all();
+        }
+        let all = self.web_router.list_all();
+        // An agent that must name a workspace sees every tool; each call
+        // is still checked against the workspace it names.
+        let Ok(caller) = self.settle(caller, None).await else {
+            return all;
+        };
+        let Ok(Some((policy, items))) = self.workspace_rules(&caller).await else {
+            return all;
+        };
+        all.into_iter()
+            .filter(|tool| match tool.name.as_ref() {
+                "speak_text" => policy.allow_text,
+                "list_audio_cues" | "play_audio_cue" => !items.is_empty(),
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// A web caller's workspace settings and the soundboard items it may
+    /// play; `None` for a local caller.
+    async fn workspace_rules(
+        &self,
+        caller: &Caller,
+    ) -> Result<Option<(crate::store::WorkspacePolicy, Vec<crate::store::SoundItem>)>, ToolFailure>
+    {
+        let (Some((_, workspace)), Some(store)) = (caller.workspace, self.directory.store()) else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            Ok::<_, crate::store::StoreError>((
+                store.workspace_policy(workspace)?,
+                store.workspace_items(workspace)?,
+            ))
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(Some)
+        .ok_or_else(|| {
+            ToolFailure::new(
+                "playback_unavailable",
+                "the server's store is unavailable",
+                true,
+            )
+        })
+    }
+
+    /// The volume an agent in this workspace gets when it sets none.
+    pub fn default_gain_in(&self, policy: &crate::store::WorkspacePolicy) -> f64 {
+        workspace_default_gain(Some(policy), &self.profile.playback)
+    }
+
+    /// The profile's longest text, a workspace's default.
+    pub fn profile_maximum_characters(&self) -> usize {
+        self.profile.tts.maximum_characters
+    }
+
+    /// The profile's lowest, highest and default gain, a workspace's
+    /// defaults.
+    pub fn profile_gains(&self) -> (f64, f64, f64) {
+        let playback = &self.profile.playback;
+        (
+            playback.minimum_gain,
+            playback.maximum_gain,
+            playback.default_gain,
+        )
     }
 
     /// The profile's longest sound, for Settings › Server's default.
@@ -799,15 +919,29 @@ impl AgentSpeakServer {
         concurrency: Option<PolicyConcurrency>,
         default_gain: f64,
     ) -> Result<(f64, ConcurrencyMode), ToolFailure> {
+        self.resolve_playback_options_in(gain, concurrency, default_gain, None)
+    }
+
+    /// As above, within a workspace's allowed volume range when it set one.
+    fn resolve_playback_options_in(
+        &self,
+        gain: Option<f64>,
+        concurrency: Option<PolicyConcurrency>,
+        default_gain: f64,
+        workspace: Option<&crate::store::WorkspacePolicy>,
+    ) -> Result<(f64, ConcurrencyMode), ToolFailure> {
         let gain = gain.unwrap_or(default_gain);
         let policy = &self.profile.playback;
-        if !gain.is_finite() || gain < policy.minimum_gain || gain > policy.maximum_gain {
+        let minimum = workspace
+            .and_then(|workspace| workspace.minimum_gain)
+            .unwrap_or(policy.minimum_gain);
+        let maximum = workspace
+            .and_then(|workspace| workspace.maximum_gain)
+            .unwrap_or(policy.maximum_gain);
+        if !gain.is_finite() || gain < minimum || gain > maximum {
             return Err(ToolFailure::new(
                 "invalid_gain",
-                format!(
-                    "gain must be between {:.2} and {:.2}",
-                    policy.minimum_gain, policy.maximum_gain
-                ),
+                format!("gain must be between {minimum:.2} and {maximum:.2}"),
                 false,
             ));
         }
@@ -1198,6 +1332,33 @@ impl AgentSpeakServer {
             }
             Err(failure) => return failure.into_result(),
         };
+        // A workspace's own tools and limits (design.md §9).
+        if let Ok(Some((policy, _))) = self.workspace_rules(&caller).await {
+            capabilities.tools = self
+                .tools_for(caller.clone())
+                .await
+                .into_iter()
+                .map(|tool| tool.name.into_owned())
+                .collect();
+            capabilities.tools.sort();
+            capabilities.permissions.arbitrary_text &= policy.allow_text;
+            capabilities.tts.enabled &= policy.allow_text;
+            if let Some(limit) = policy.maximum_characters {
+                capabilities.tts.maximum_characters = limit as usize;
+            }
+            if let Some(gain) = policy.minimum_gain {
+                capabilities.playback.minimum_gain = gain;
+            }
+            if let Some(gain) = policy.maximum_gain {
+                capabilities.playback.maximum_gain = gain;
+            }
+            capabilities.playback.default_gain =
+                workspace_default_gain(Some(&policy), &self.profile.playback);
+            capabilities.audio_cues_available = capabilities
+                .tools
+                .iter()
+                .any(|tool| tool == "play_audio_cue");
+        }
         let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
         capabilities.devices = devices::summaries(&devices, &allowed);
         let (workspace, workspaces) = self.workspace_summaries(&caller).await;
@@ -1359,6 +1520,42 @@ impl AgentSpeakServer {
             Ok(voice) => voice,
             Err(failure) => return failure.into_result(),
         };
+        let rules = match self.workspace_rules(&caller).await {
+            Ok(rules) => rules,
+            Err(failure) => return failure.into_result(),
+        };
+        let policy = rules.as_ref().map(|(policy, _)| policy);
+        if policy.is_some_and(|policy| !policy.allow_text) {
+            return ToolFailure::new(
+                "permission_denied",
+                "this workspace doesn't allow speaking any text",
+                false,
+            )
+            .into_result();
+        }
+        if input.text.trim().is_empty() {
+            return ToolFailure::new("text_empty", "text must not be empty", false).into_result();
+        }
+        let maximum_characters = policy
+            .and_then(|policy| policy.maximum_characters)
+            .map_or(self.profile.tts.maximum_characters, |limit| limit as usize);
+        if input.text.chars().count() > maximum_characters {
+            return ToolFailure::new(
+                "text_too_long",
+                format!("text must contain no more than {maximum_characters} characters"),
+                false,
+            )
+            .into_result();
+        }
+        let (gain, concurrency) = match self.resolve_playback_options_in(
+            input.gain,
+            input.concurrency,
+            workspace_default_gain(policy, &self.profile.playback),
+            policy,
+        ) {
+            Ok(options) => options,
+            Err(error) => return error.into_result(),
+        };
         // An installed engine speaks even when the profile's speech is off.
         if !self.profile.permissions.arbitrary_text
             || (voice.is_none() && !self.profile.tts.enabled)
@@ -1370,28 +1567,6 @@ impl AgentSpeakServer {
             )
             .into_result();
         }
-        if input.text.trim().is_empty() {
-            return ToolFailure::new("text_empty", "text must not be empty", false).into_result();
-        }
-        if input.text.chars().count() > self.profile.tts.maximum_characters {
-            return ToolFailure::new(
-                "text_too_long",
-                format!(
-                    "text must contain no more than {} characters",
-                    self.profile.tts.maximum_characters
-                ),
-                false,
-            )
-            .into_result();
-        }
-        let (gain, concurrency) = match self.resolve_playback_options(
-            input.gain,
-            input.concurrency,
-            self.profile.playback.default_gain,
-        ) {
-            Ok(options) => options,
-            Err(error) => return error.into_result(),
-        };
         let (kind, text) = (ActivityKind::Speech, Some(input.text.as_str()));
         let (targets, tag) = match self
             .resolve_devices(&caller, input.device, input.tag, kind, text)
@@ -1518,13 +1693,56 @@ impl AgentSpeakServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for AgentSpeakServer {
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        Ok(rmcp::model::ListToolsResult {
+            result_type: Some(rmcp::model::ResultType::COMPLETE),
+            tools: self.tools_for(Caller::of(&context)).await,
+            meta: None,
+            next_cursor: None,
+            ttl_ms: None,
+            cache_scope: None,
+        })
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let web = Caller::of(&context).web.is_some();
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        if web {
+            self.web_router.call(call).await
+        } else {
+            self.tool_router.call(call).await
+        }
+    }
+
+    async fn on_initialized(&self, context: rmcp::service::NotificationContext<RoleServer>) {
+        let mut peers = self
+            .peers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        peers.retain(|peer| !peer.is_transport_closed());
+        peers.push(context.peer);
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(
-                "agent-speak",
-                env!("CARGO_PKG_VERSION"),
-            ))
-            .with_instructions(SERVER_INSTRUCTIONS)
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
+        )
+        .with_server_info(Implementation::new(
+            "agent-speak",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(SERVER_INSTRUCTIONS)
     }
 }
 
@@ -1736,6 +1954,25 @@ pub fn preflight_config_media(profile: &ProfileConfig) -> Result<(), ServerStart
         })?;
     }
     Ok(())
+}
+
+/// A workspace's default volume, else the profile's, kept inside the
+/// workspace's allowed range (design.md §9).
+fn workspace_default_gain(
+    policy: Option<&crate::store::WorkspacePolicy>,
+    playback: &crate::config::PlaybackConfig,
+) -> f64 {
+    let Some(policy) = policy else {
+        return playback.default_gain;
+    };
+    let low = policy.minimum_gain.unwrap_or(playback.minimum_gain);
+    let high = policy.maximum_gain.unwrap_or(playback.maximum_gain);
+    let default = policy.default_gain.unwrap_or(playback.default_gain);
+    if low <= high {
+        default.clamp(low, high)
+    } else {
+        default
+    }
 }
 
 /// Settings › Server › Longest sound, else the profile's (design.md §9).

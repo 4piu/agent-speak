@@ -1765,3 +1765,164 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     );
     assert!(chip(&get("/workspaces").2, "Built-in Audio"));
 }
+
+/// Read a stream until `needle` shows up, or `within` passes.
+fn stream_shows(stream: &mut TcpStream, needle: &str, within: Duration) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    let mut received = String::new();
+    let mut buffer = [0_u8; 4096];
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    while std::time::Instant::now() < deadline {
+        match stream.read(&mut buffer) {
+            Ok(0) => return false,
+            Ok(read) => {
+                received.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                if received.contains(needle) {
+                    return true;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    false
+}
+
+/// Speech control and volume are per workspace (design.md §9): its agents
+/// see and may call only what it allows, at volumes in its range, and a
+/// connected agent is told when that changes (MT-27).
+#[test]
+fn a_workspace_controls_what_its_agents_play() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("speech.toml");
+    std::fs::write(
+        &config,
+        INERT_PROFILE.replace("arbitrary_text = false", "arbitrary_text = true"),
+    )
+    .unwrap();
+    let created = agent_speak(&["token", "create", "ci"], &data, None);
+    let bearer = format!(
+        "Bearer {}",
+        String::from_utf8(created.stdout).unwrap().trim()
+    );
+    let server = start(&data, &config);
+    let port = server.port;
+    let origin = format!("http://127.0.0.1:{port}");
+    let (_, head, _) = exchange(port, "GET", "/", &[], "");
+    let session = cookie_from(&head).unwrap();
+    let post = |path: &str, body: &str| {
+        exchange(
+            port,
+            "POST",
+            path,
+            &[
+                ("Cookie", session.as_str()),
+                ("Origin", origin.as_str()),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            body,
+        )
+    };
+    let list = r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#;
+    let speak = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"speak_text","arguments":{"text":"hello there","device":"none"}}}"#;
+
+    // A connected agent's own stream, to hear about changes.
+    let initialize = exchange(
+        port,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+            ("Authorization", bearer.as_str()),
+        ],
+        INITIALIZE,
+    );
+    let id = initialize
+        .1
+        .lines()
+        .find_map(|line| line.strip_prefix("mcp-session-id: "))
+        .expect("a session")
+        .trim()
+        .to_owned();
+    exchange(
+        port,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+            ("Authorization", bearer.as_str()),
+            ("Mcp-Session-Id", id.as_str()),
+        ],
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\nAuthorization: {bearer}\r\nMcp-Session-Id: {id}\r\n\r\n"
+    )
+    .unwrap();
+
+    let agent = mcp_session(port, "/mcp", Some(&bearer));
+    assert!(agent(list).1.contains(r#""name":"speak_text""#));
+
+    // Speech control › Allow any text, off: gone from the list, refused.
+    assert_eq!(post("/workspaces/default/policy", "allow_text=0").0, 303);
+    assert!(
+        stream_shows(
+            &mut stream,
+            "notifications/tools/list_changed",
+            Duration::from_secs(3)
+        ),
+        "the connected agent is told"
+    );
+    let (_, body) = agent(list);
+    assert!(!body.contains(r#""name":"speak_text""#), "{body}");
+    let (_, body) = agent(speak);
+    assert!(body.contains("doesn't allow speaking any text"), "{body}");
+
+    // Longest text, and the volume range: what agents are told, and a
+    // default outside the range follows it.
+    assert_eq!(
+        post(
+            "/workspaces/default/policy",
+            "allow_text=1&maximum_characters=5"
+        )
+        .0,
+        303
+    );
+    assert_eq!(
+        post(
+            "/workspaces/default/policy",
+            "minimum_volume=10&maximum_volume=30"
+        )
+        .0,
+        303
+    );
+    let (_, body) = agent(&capabilities_call(None));
+    assert!(body.contains(r#"\"maximum_characters\":5"#), "{body}");
+    assert!(body.contains(r#"\"maximum_gain\":0.3"#), "{body}");
+    assert!(body.contains(r#"\"default_gain\":0.3"#), "{body}");
+    let (_, body) = agent(speak);
+    assert!(body.contains("no more than 5 characters"), "{body}");
+    let loud = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"speak_text","arguments":{"text":"hi","gain":0.5,"device":"none"}}}"#;
+    let (_, body) = agent(loud);
+    assert!(
+        body.contains("gain must be between 0.10 and 0.30"),
+        "{body}"
+    );
+
+    // A lowest volume above the highest is refused.
+    assert_eq!(
+        post(
+            "/workspaces/default/policy",
+            "minimum_volume=60&maximum_volume=20"
+        )
+        .0,
+        422
+    );
+    drop(server);
+}
