@@ -5,20 +5,7 @@
 {% endmacro %}
 {% block main %}
 <main class="page settings workspaces">
-<div class="page-head">
 <h1 class="visually-hidden">Workspaces</h1>
-<button class="btn" type="button" data-expand="new-workspace" aria-controls="new-workspace" aria-expanded="{% if creating %}true{% else %}false{% endif %}">{{ crate::web::pages::icon("plus", 16)|safe }}New workspace</button>
-</div>
-
-<form class="connect-card" id="new-workspace" method="post" action="/workspaces" data-slug-form data-taken="{{ taken_slugs }}"{% if !creating %} hidden{% endif %}>
-<h2>New workspace</h2>
-{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<label class="panel-field"><span class="label">Name</span>
-<input class="text-field" name="name" required maxlength="64" placeholder="e.g. Client work"></label>
-<label class="panel-field"><span class="label">ID <span class="info" title="Agents use it in the address. It can't change later." aria-label="About the ID" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
-<input class="text-field mono" name="slug" maxlength="32" placeholder="From the name" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></label>
-<div class="actions"><button class="btn primary tall" type="submit">Create</button></div>
-</form>
 
 {% for workspace in workspaces %}
 <details class="fold-card" id="ws-{{ workspace.slug }}"{% if workspace.open %} open{% endif %}>
@@ -98,5 +85,19 @@
 </div>
 </details>
 {% endfor %}
+
+<div class="list-actions">
+<button class="btn" type="button" data-expand="new-workspace" aria-controls="new-workspace" aria-expanded="{% if creating %}true{% else %}false{% endif %}">{{ crate::web::pages::icon("plus", 16)|safe }}New workspace</button>
+</div>
+
+<form class="connect-card" id="new-workspace" method="post" action="/workspaces" data-slug-form data-taken="{{ taken_slugs }}"{% if !creating %} hidden{% endif %}>
+<h2>New workspace</h2>
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<label class="panel-field"><span class="label">Name</span>
+<input class="text-field" name="name" required maxlength="64" placeholder="e.g. Client work"></label>
+<label class="panel-field"><span class="label">ID <span class="info" title="Agents use it in the address. It can't change later." aria-label="About the ID" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<input class="text-field mono" name="slug" maxlength="32" placeholder="From the name" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></label>
+<div class="actions"><button class="btn primary tall" type="submit">Create</button></div>
+</form>
 </main>
 {% endblock %}

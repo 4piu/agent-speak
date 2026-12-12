@@ -868,3 +868,7 @@ main { overflow-wrap: anywhere; }
 #here-heading { display: flex; gap: 6px; min-width: 0; }
 #here-heading .muted-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #here-heading > span:first-child { flex: none; white-space: nowrap; }
+/* A list's add action (Connect agent, New workspace) follows its cards. */
+.list-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+.list-actions + .connect-card { margin-top: 12px; }
+.cards + .list-actions { margin-top: 2px; }
