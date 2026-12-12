@@ -504,24 +504,32 @@ document.addEventListener("change", (event) => {
   }
 });
 
-// Phone header: the current tab scrolls into view, and the fade that says
-// "more tabs" goes once the end is reached.
-function fitNav() {
+// Phone header: when a page opens, its tab scrolls into view; the fade
+// that says "more tabs" goes once the end is reached. Scrolling only
+// updates the fade: bringing the tab back then would fight the user's drag.
+function navFade() {
   const nav = document.querySelector(".app-nav");
-  if (!nav) return;
-  const current = nav.querySelector('[aria-current="page"]');
-  if (current && nav.scrollWidth > nav.clientWidth) {
+  nav?.classList.toggle("at-end", nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 2);
+}
+let shownTab = null;
+function showCurrentTab() {
+  const nav = document.querySelector(".app-nav");
+  const current = nav?.querySelector('[aria-current="page"]');
+  // Only when the page changed: live updates settle too.
+  const changed = current?.getAttribute("href") !== shownTab;
+  shownTab = current?.getAttribute("href") ?? null;
+  if (changed && current && nav.scrollWidth > nav.clientWidth) {
     const left = current.offsetLeft - nav.offsetLeft;
     if (left + current.offsetWidth > nav.scrollLeft + nav.clientWidth || left < nav.scrollLeft) {
       nav.scrollLeft = left - 16;
     }
   }
-  nav.classList.toggle("at-end", nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 2);
+  navFade();
 }
-fitNav();
-document.querySelector(".app-nav")?.addEventListener("scroll", fitNav, { passive: true });
-document.addEventListener("htmx:afterSettle", fitNav);
-window.addEventListener("resize", fitNav);
+showCurrentTab();
+document.querySelector(".app-nav")?.addEventListener("scroll", navFade, { passive: true });
+document.addEventListener("htmx:afterSettle", showCurrentTab);
+window.addEventListener("resize", navFade);
 
 // Info icons (.info with a title): a wa-tooltip, shown at once on mouse
 // hover and on keyboard focus, and toggled by a click or tap, which is
