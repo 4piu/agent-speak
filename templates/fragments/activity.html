@@ -8,14 +8,14 @@
 {% for target in item.targets %}{% if target.id != skip_device %}<li class="chip">{{ target.label }}</li>{% endif %}{% endfor %}
 </ul>
 {% endif %}
-<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="btn skip" type="submit">{{ crate::web::pages::icon("skip", 16)|safe }}Skip</button></form>
+<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn skip" type="submit">{{ crate::web::pages::icon("skip", 16)|safe }}Skip</button></form>
 </article>
 {% endmacro %}
 {% macro waiting_list(items, label) %}
 <ul class="list-box" aria-label="{{ label }}">
 {% for item in items.iter() %}
 <li class="waiting-line"><span class="two"><span class="quote-line">{{ item.quote }}</span><span class="meta">{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% else if !item.devices.is_empty() %} · {{ item.devices }}{% endif %} · {{ item.result }}</span></span>
-<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none"><button class="btn small" type="submit">Skip</button></form></li>
+<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn small" type="submit">Skip</button></form></li>
 {% endfor %}
 </ul>
 {% endmacro %}
@@ -48,12 +48,12 @@
 <section class="section" aria-labelledby="attention-heading">
 <h2 id="attention-heading">Needs attention</h2>
 {% for row in view.attention %}
-<div class="attention-line"><span class="dot attention"></span><span class="what">{{ row.label }} needs a tap</span><a href="/devices?open={{ row.anchor }}">See device</a></div>
+<div class="attention-line"><span class="dot attention"></span><span class="what">{{ row.label }} is paused</span><a href="/devices?open={{ row.anchor }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">See device</a></div>
 {% endfor %}
 </section>
 {% endif %}
 <section class="section" aria-labelledby="recent-heading">
-<div class="section-head"><h2 id="recent-heading">Recent</h2><a class="link-more" href="/history">See all{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
+<div class="section-head"><h2 id="recent-heading">Recent</h2><a class="link-more" href="/history" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">See all{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
 {% if view.recent.is_empty() %}<p class="empty">Nothing yet.</p>{% else %}
 <ul class="timeline">
 {% for item in view.recent %}
