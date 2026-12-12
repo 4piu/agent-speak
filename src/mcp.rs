@@ -2765,7 +2765,7 @@ tags = ["office"]
             .unwrap()
             .to_owned();
 
-        let terminal = tokio::time::timeout(Duration::from_secs(1), async {
+        let terminal = tokio::time::timeout(crate::test_support::WAIT, async {
             loop {
                 let status = server
                     .get_playback_status_as(
@@ -2996,7 +2996,7 @@ tags = ["office"]
             .unwrap()
             .to_owned();
 
-        let terminal = tokio::time::timeout(Duration::from_secs(1), async {
+        let terminal = tokio::time::timeout(crate::test_support::WAIT, async {
             loop {
                 let status = server
                     .get_playback_status_as(
@@ -3193,7 +3193,8 @@ tags = ["office"]
             prepare_audio_path(&path, None).unwrap_err(),
             PlaybackError::NotRegularFile
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // Refused without waiting for a writer, which would never come.
+        assert!(started.elapsed() < crate::test_support::WAIT);
     }
 
     #[cfg(target_os = "macos")]
@@ -3365,7 +3366,7 @@ tags = ["office"]
             .as_str()
             .unwrap()
             .to_owned();
-        let terminal = tokio::time::timeout(Duration::from_secs(1), async {
+        let terminal = tokio::time::timeout(crate::test_support::WAIT, async {
             loop {
                 let arguments = json!({ "playback_id": playback_id })
                     .as_object()

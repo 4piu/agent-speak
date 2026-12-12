@@ -8,6 +8,9 @@ use std::{
     time::Duration,
 };
 
+mod common;
+use common::WAIT;
+
 const INERT_PROFILE: &str = include_str!("fixtures/inert-profile.toml");
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#;
 
@@ -95,7 +98,7 @@ fn start(data: &std::path::Path, config: &std::path::Path) -> Server {
         }
         let _ = sender.send(Err(seen.lock().unwrap().join("\n")));
     });
-    let port = match receiver.recv_timeout(Duration::from_secs(60)) {
+    let port = match receiver.recv_timeout(WAIT) {
         Ok(Ok(port)) => port,
         Ok(Err(output)) => panic!("server exited before listening:\n{output}"),
         Err(error) => panic!("server did not report its address: {error}"),
@@ -124,9 +127,7 @@ fn exchange(
     body: &str,
 ) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
@@ -767,7 +768,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         303
     );
     assert!(
-        feed_says(&mut feed, "event: devices", Duration::from_secs(3)),
+        feed_says(&mut feed, "event: devices"),
         "the live feed announces the device change"
     );
     assert!(
@@ -828,7 +829,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
 
     // Its feed says what it's playing now: nothing yet. Only the device's
     // own credential opens it.
-    let (status, head, body) = exchange_briefly(port, "/listen/events?text=1", &phone);
+    let (status, head, body) = exchange_until(port, "/listen/events?text=1", &phone, "\"id\":null");
     assert_eq!(status, 200, "{head}");
     assert!(head.contains("content-type: text/event-stream"), "{head}");
     assert!(
@@ -1416,7 +1417,7 @@ fn the_web_ui_pages_and_their_actions() {
     assert!(!get("/history").2.contains("isn't kept"));
 
     // The live feed is a Server-Sent Events stream.
-    let (status, head, _) = exchange_briefly(port, "/events", &session);
+    let (status, head, _) = exchange_until(port, "/events", &session, "\r\n\r\n");
     assert_eq!(status, 200);
     assert!(head.contains("content-type: text/event-stream"), "{head}");
 
@@ -1471,24 +1472,27 @@ fn the_web_ui_pages_and_their_actions() {
     drop(server);
 }
 
-/// Open a streaming response and read only its head.
-fn exchange_briefly(port: u16, path: &str, cookie: &str) -> (u16, String, String) {
+/// Open a streaming response and read it until `needle` arrives.
+fn exchange_until(port: u16, path: &str, cookie: &str, needle: &str) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .unwrap();
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\n\r\n"
     )
     .unwrap();
-    // Whatever arrives before the stream goes quiet.
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
     let mut received = Vec::new();
     let mut buffer = [0_u8; 4096];
-    while received.len() < 16_384 {
+    while !String::from_utf8_lossy(&received).contains(needle)
+        && std::time::Instant::now() < deadline
+    {
         match stream.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(read) => received.extend_from_slice(&buffer[..read]),
+            Err(_) => {}
         }
     }
     let text = String::from_utf8_lossy(&received).to_string();
@@ -1509,16 +1513,16 @@ fn open_feed(port: u16, session: &str) -> TcpStream {
         "GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {session}\r\n\r\n"
     )
     .unwrap();
-    feed.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    feed.set_read_timeout(Some(WAIT)).unwrap();
     let mut first = [0_u8; 64];
     assert!(feed.read(&mut first).unwrap() > 0, "the feed is open");
     feed
 }
 
-/// Whether an event with this `event:` line arrives on the feed within
-/// `within`, with a data line: browsers drop events whose data is empty.
-fn feed_says(feed: &mut TcpStream, line: &str, within: Duration) -> bool {
-    let deadline = std::time::Instant::now() + within;
+/// Whether an event with this `event:` line arrives on the feed, with a data
+/// line: browsers drop events whose data is empty.
+fn feed_says(feed: &mut TcpStream, line: &str) -> bool {
+    let deadline = std::time::Instant::now() + WAIT;
     let mut received = String::new();
     let mut buffer = [0_u8; 4096];
     feed.set_read_timeout(Some(Duration::from_millis(200)))
@@ -1564,7 +1568,7 @@ fn shutdown_ends_open_live_feeds() {
         "GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {session}\r\n\r\n"
     )
     .unwrap();
-    feed.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    feed.set_read_timeout(Some(WAIT)).unwrap();
     let mut first = [0_u8; 64];
     assert!(feed.read(&mut first).unwrap() > 0, "the feed is open");
 
@@ -1577,7 +1581,7 @@ fn shutdown_ends_open_live_feeds() {
             break;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < WAIT,
             "the server is still waiting on the open feed"
         );
         std::thread::sleep(Duration::from_millis(50));
@@ -1787,9 +1791,9 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     assert!(chip(&get("/workspaces").2, "Built-in Audio"));
 }
 
-/// Read a stream until `needle` shows up, or `within` passes.
-fn stream_shows(stream: &mut TcpStream, needle: &str, within: Duration) -> bool {
-    let deadline = std::time::Instant::now() + within;
+/// Read a stream until `needle` shows up.
+fn stream_shows(stream: &mut TcpStream, needle: &str) -> bool {
+    let deadline = std::time::Instant::now() + WAIT;
     let mut received = String::new();
     let mut buffer = [0_u8; 4096];
     stream
@@ -1893,11 +1897,7 @@ fn a_workspace_controls_what_its_agents_play() {
     // Speech control › Allow any text, off: gone from the list, refused.
     assert_eq!(post("/workspaces/default/policy", "allow_text=0").0, 303);
     assert!(
-        stream_shows(
-            &mut stream,
-            "notifications/tools/list_changed",
-            Duration::from_secs(3)
-        ),
+        stream_shows(&mut stream, "notifications/tools/list_changed"),
         "the connected agent is told"
     );
     let (_, body) = agent(list);
@@ -2120,7 +2120,7 @@ fn the_cli_edits_the_store_and_the_running_server_applies_it() {
         None,
     );
     assert!(set.status.success(), "{set:?}");
-    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    let deadline = std::time::Instant::now() + WAIT;
     while !settings_page().contains("Sounds up to 45 s") {
         assert!(
             std::time::Instant::now() < deadline,

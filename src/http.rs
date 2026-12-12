@@ -448,7 +448,6 @@ mod tests {
             streamable_http_client::StreamableHttpClientTransportConfig,
         },
     };
-    use std::time::Duration;
 
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -507,7 +506,7 @@ mod tests {
 
         let unauthorized = StreamableHttpClientTransport::from_uri(descriptor.url.clone());
         assert!(
-            tokio::time::timeout(Duration::from_secs(2), ().serve(unauthorized))
+            tokio::time::timeout(crate::test_support::WAIT, ().serve(unauthorized))
                 .await
                 .unwrap()
                 .is_err()

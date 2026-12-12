@@ -778,6 +778,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::WAIT;
 
     const LIMITS: LivenessLimits = LivenessLimits {
         silence: Duration::from_secs(30),
@@ -789,6 +790,7 @@ mod tests {
         rtc: Rtc,
         socket: UdpSocket,
         pending: Option<SdpPendingOffer>,
+        connected: bool,
         media: usize,
     }
 
@@ -809,6 +811,7 @@ mod tests {
                 rtc,
                 socket,
                 pending: Some(pending),
+                connected: false,
                 media: 0,
             };
             (browser, offer.to_sdp_string())
@@ -820,12 +823,13 @@ mod tests {
             self.rtc.sdp_api().accept_answer(pending, answer).unwrap();
         }
 
-        /// Drive the peer for a while, counting received audio frames.
-        fn drive(&mut self, how_long: Duration) {
+        /// Drive the peer until `done` holds, counting received audio frames.
+        fn drive_until(&mut self, done: impl Fn(&Self) -> bool) {
             let local = self.socket.local_addr().unwrap();
-            let until = Instant::now() + how_long;
+            let until = Instant::now() + WAIT;
             let mut buffer = vec![0_u8; 2_048];
-            while Instant::now() < until {
+            while !done(self) {
+                assert!(Instant::now() < until, "the browser never got there");
                 loop {
                     match self.rtc.poll_output().unwrap() {
                         Output::Timeout(_) => break,
@@ -834,6 +838,7 @@ mod tests {
                                 .socket
                                 .send_to(&transmit.contents, transmit.destination);
                         }
+                        Output::Event(Event::Connected) => self.connected = true,
                         Output::Event(Event::MediaData(_)) => self.media += 1,
                         Output::Event(_) => {}
                     }
@@ -892,18 +897,23 @@ mod tests {
         assert_eq!(hub.sessions(5), 1);
         assert!(streams.is_listening(5), "the session subscribes the device");
 
-        let browser = tokio::task::spawn_blocking(move || {
-            browser.drive(Duration::from_millis(600));
+        // Once connected, the half-second tone arrives as ~25 frames.
+        let mut browser = tokio::task::spawn_blocking(move || {
+            browser.drive_until(|browser| browser.connected);
             browser
-        });
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+        .await
+        .unwrap();
         let player = Player::connect_new(&streams.mixer(5).unwrap());
         player.append(tone());
-        let mut browser = browser.await.unwrap();
-        browser.drive(Duration::from_millis(400));
-        // Half a second of tone is ~25 frames; some arrive before DTLS is up.
+        let browser = tokio::task::spawn_blocking(move || {
+            browser.drive_until(|browser| browser.media >= 20);
+            browser
+        })
+        .await
+        .unwrap();
         assert!(
-            browser.media >= 10,
+            browser.media >= 20,
             "{} audio frames received",
             browser.media
         );
@@ -917,6 +927,7 @@ mod tests {
         server: SocketAddr,
         pending: Option<SdpPendingOffer>,
         inbox: Vec<u8>,
+        connected: bool,
         media: usize,
     }
 
@@ -947,15 +958,17 @@ mod tests {
                 server,
                 pending: Some(pending),
                 inbox: Vec::new(),
+                connected: false,
                 media: 0,
             };
             (browser, offer.to_sdp_string())
         }
 
-        fn drive(&mut self, how_long: Duration) {
-            let until = Instant::now() + how_long;
+        fn drive_until(&mut self, done: impl Fn(&Self) -> bool) {
+            let until = Instant::now() + WAIT;
             let mut buffer = vec![0_u8; 4_096];
-            while Instant::now() < until {
+            while !done(self) {
+                assert!(Instant::now() < until, "the browser never got there");
                 loop {
                     match self.rtc.poll_output().unwrap() {
                         Output::Timeout(_) => break,
@@ -965,6 +978,7 @@ mod tests {
                             self.stream.write_all(&size.to_be_bytes()).unwrap();
                             self.stream.write_all(&transmit.contents).unwrap();
                         }
+                        Output::Event(Event::Connected) => self.connected = true,
                         Output::Event(Event::MediaData(_)) => self.media += 1,
                         Output::Event(_) => {}
                     }
@@ -1024,17 +1038,23 @@ mod tests {
             .accept_answer(pending, SdpAnswer::from_sdp_string(&answer).unwrap())
             .unwrap();
 
-        let browser = tokio::task::spawn_blocking(move || {
-            browser.drive(Duration::from_millis(600));
+        // Once connected, the half-second tone arrives as ~25 frames.
+        let mut browser = tokio::task::spawn_blocking(move || {
+            browser.drive_until(|browser| browser.connected);
             browser
-        });
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+        .await
+        .unwrap();
         let player = Player::connect_new(&streams.mixer(6).unwrap());
         player.append(tone());
-        let mut browser = browser.await.unwrap();
-        browser.drive(Duration::from_millis(400));
+        let browser = tokio::task::spawn_blocking(move || {
+            browser.drive_until(|browser| browser.media >= 20);
+            browser
+        })
+        .await
+        .unwrap();
         assert!(
-            browser.media >= 10,
+            browser.media >= 20,
             "{} audio frames over TCP",
             browser.media
         );
@@ -1046,9 +1066,7 @@ mod tests {
         let hub = hub(&streams);
         let mut oversized = TcpStream::connect(hub.tcp_local_addr()).unwrap();
         oversized.write_all(&[0xff, 0xff, 1, 2, 3]).unwrap();
-        oversized
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        oversized.set_read_timeout(Some(WAIT)).unwrap();
         let mut buffer = [0_u8; 16];
         assert!(
             matches!(oversized.read(&mut buffer), Ok(0) | Err(_)),
@@ -1059,19 +1077,24 @@ mod tests {
         let flood: Vec<TcpStream> = (0..MAXIMUM_UNCLAIMED_PER_ADDRESS + 4)
             .map(|_| TcpStream::connect(hub.tcp_local_addr()).unwrap())
             .collect();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let open = flood
-            .iter()
-            .filter(|stream| {
-                stream
-                    .set_read_timeout(Some(Duration::from_millis(50)))
-                    .unwrap();
-                let mut byte = [0_u8; 1];
-                // Still open: the read times out rather than ending.
-                matches!((&**stream).read(&mut byte), Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
-            })
-            .count();
-        assert_eq!(open, MAXIMUM_UNCLAIMED_PER_ADDRESS);
+        let open = || {
+            flood
+                .iter()
+                .filter(|stream| {
+                    stream
+                        .set_read_timeout(Some(Duration::from_millis(50)))
+                        .unwrap();
+                    let mut byte = [0_u8; 1];
+                    // Still open: the read times out rather than ending.
+                    matches!((&**stream).read(&mut byte), Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
+                })
+                .count()
+        };
+        let until = Instant::now() + WAIT;
+        while open() > MAXIMUM_UNCLAIMED_PER_ADDRESS {
+            assert!(Instant::now() < until, "the extra connections stay open");
+        }
+        assert_eq!(open(), MAXIMUM_UNCLAIMED_PER_ADDRESS);
     }
 
     #[tokio::test]

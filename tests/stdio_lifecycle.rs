@@ -9,6 +9,9 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+mod common;
+use common::WAIT;
+
 const INERT_PROFILE: &str = include_str!("fixtures/inert-profile.toml");
 
 #[test]
@@ -40,7 +43,7 @@ fn stdio_eof_stops_the_server_and_removes_its_control_descriptor() {
     )
     .unwrap();
 
-    let descriptor_deadline = Instant::now() + Duration::from_secs(5);
+    let descriptor_deadline = Instant::now() + WAIT;
     while !control.exists() {
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -64,7 +67,7 @@ fn stdio_eof_stops_the_server_and_removes_its_control_descriptor() {
     );
     drop(host_input);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             assert!(status.success(), "server exited unsuccessfully: {status}");
@@ -125,7 +128,7 @@ fn http_sigterm_stops_the_server_and_removes_its_private_descriptor() {
         .spawn()
         .unwrap();
 
-    let descriptor_deadline = Instant::now() + Duration::from_secs(5);
+    let descriptor_deadline = Instant::now() + WAIT;
     while !descriptor.exists() {
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -153,7 +156,7 @@ fn http_sigterm_stops_the_server_and_removes_its_private_descriptor() {
     // SAFETY: `child.id()` is the live process created above and SIGTERM does
     // not access memory in this process.
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
-    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    let exit_deadline = Instant::now() + WAIT;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             assert!(
@@ -191,7 +194,7 @@ fn stdio_alongside_http_ends_both_when_stdin_closes() {
         .spawn()
         .unwrap();
 
-    let descriptor_deadline = Instant::now() + Duration::from_secs(5);
+    let descriptor_deadline = Instant::now() + WAIT;
     while !descriptor.exists() {
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -205,7 +208,7 @@ fn stdio_alongside_http_ends_both_when_stdin_closes() {
     }
 
     drop(child.stdin.take());
-    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    let exit_deadline = Instant::now() + WAIT;
     loop {
         if child.try_wait().unwrap().is_some() {
             assert!(

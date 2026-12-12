@@ -1580,7 +1580,7 @@ mod tests {
             .unwrap();
 
         let mut audible = 0;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let deadline = tokio::time::Instant::now() + crate::test_support::WAIT;
         loop {
             let state = handle.status(id).await.unwrap().unwrap().state;
             while let Ok(packet) = connection.try_recv() {
@@ -1596,7 +1596,17 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "never completed");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        // 300 ms of tone is about 15 frames.
+        // 300 ms of tone is about 15 frames. Playback completes once the
+        // tone is mixed; its last frames may still be on their way.
+        while audible < 10 {
+            let packet = tokio::time::timeout_at(deadline, connection.recv())
+                .await
+                .expect("the tone's frames never arrived")
+                .unwrap();
+            if packet.payload.len() > 20 {
+                audible += 1;
+            }
+        }
         assert!((10..=20).contains(&audible), "{audible} audible frames");
         handle.shutdown().await.unwrap();
     }
@@ -1667,7 +1677,7 @@ mod tests {
             .remove(&speech_id)
             .unwrap()
             .complete();
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + crate::test_support::WAIT;
         loop {
             if handle.status(speech_id).await.unwrap().unwrap().state
                 == crate::playback::PlaybackState::Completed

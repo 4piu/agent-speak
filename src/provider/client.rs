@@ -2000,6 +2000,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn failed_handshake_terminates_and_reaps_provider() {
+        let _turn = crate::test_support::engine_turn();
         let interpreter = [
             "/usr/bin/python3",
             "/usr/local/bin/python3",
@@ -2050,6 +2051,7 @@ time.sleep(60)
     #[cfg(unix)]
     #[test]
     fn shutdown_rejects_a_nonzero_provider_exit() {
+        let _turn = crate::test_support::engine_turn();
         let interpreter = [
             "/usr/bin/python3",
             "/usr/local/bin/python3",
@@ -2098,6 +2100,7 @@ sys.exit(7)
     #[cfg(unix)]
     #[test]
     fn fake_provider_completes_management_handshake_initialize_validate_and_shutdown() {
+        let _turn = crate::test_support::engine_turn();
         let interpreter = [
             "/usr/bin/python3",
             "/usr/local/bin/python3",
@@ -2173,7 +2176,7 @@ while True:
             )
             .unwrap();
         let validation = client
-            .call("provider.validate", json!({}), Duration::from_secs(1))
+            .call("provider.validate", json!({}), crate::test_support::WAIT)
             .unwrap();
         assert_eq!(validation["status"], "ready");
         client.shutdown().unwrap();

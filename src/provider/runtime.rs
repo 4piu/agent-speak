@@ -1655,7 +1655,10 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
     use super::*;
-    use crate::playback::BackendCompletion;
+    use crate::{
+        playback::BackendCompletion,
+        test_support::{WAIT, engine_turn},
+    };
 
     #[test]
     fn request_options_overlay_configured_defaults_without_mutating_them() {
@@ -1937,19 +1940,38 @@ while True:
     /// Drives the worker by hand until `done` holds.
     #[cfg(unix)]
     fn drive(worker: &mut Worker, done: impl Fn(&Worker) -> bool) -> Result<(), ProviderError> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WAIT;
         while !done(worker) {
             assert!(Instant::now() < deadline, "worker made no progress");
-            worker.dispatch();
-            let Some(client) = worker.client.as_ref() else {
-                return Ok(());
-            };
-            match client.frames.recv_timeout(Duration::from_millis(20)) {
-                Ok(frame) => worker.frame(frame?)?,
-                Err(_) => worker.pump()?,
-            }
+            step(worker)?;
         }
         Ok(())
+    }
+
+    /// One round of the worker's loop.
+    #[cfg(unix)]
+    fn step(worker: &mut Worker) -> Result<(), ProviderError> {
+        worker.dispatch();
+        let Some(client) = worker.client.as_ref() else {
+            return Ok(());
+        };
+        match client.frames.recv_timeout(Duration::from_millis(20)) {
+            Ok(frame) => worker.frame(frame?),
+            Err(_) => worker.pump(),
+        }
+    }
+
+    /// Drives the worker until the speech has ended, and says how.
+    #[cfg(unix)]
+    fn end_of(worker: &mut Worker, probe: &crate::playback::NotifierProbe) -> BackendCompletion {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(outcome) = probe.outcome() {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "the speech never ended");
+            step(worker).unwrap();
+        }
     }
 
     #[cfg(unix)]
@@ -1979,6 +2001,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn a_v1_only_provider_is_refused() {
+        let _turn = engine_turn();
         let directory = tempfile::tempdir().unwrap();
         let Some(executable) = write_runtime_provider(directory.path(), "v1") else {
             return;
@@ -1993,6 +2016,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn complete_and_incremental_speech_reach_playback_and_free_their_slots() {
+        let _turn = engine_turn();
         for mode in ["complete", "incremental"] {
             let Some((_directory, mut worker)) = started_worker(mode) else {
                 return;
@@ -2002,9 +2026,10 @@ while True:
                 worker.queue.is_empty() && worker.active.is_empty()
             })
             .unwrap();
-            assert!(
-                !matches!(probe.outcome(), Some(BackendCompletion::Failed(_))),
-                "{mode}: the speech doesn't fail"
+            assert_eq!(
+                end_of(&mut worker, &probe),
+                BackendCompletion::Completed,
+                "{mode}: the speech plays to its end"
             );
             assert!(worker.client.is_some());
             worker.shutdown().unwrap();
@@ -2016,6 +2041,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn an_output_that_cant_open_fails_only_its_speech() {
+        let _turn = engine_turn();
         for mode in ["complete", "incremental"] {
             let Some((_directory, mut worker)) = started_worker(mode) else {
                 return;
@@ -2032,8 +2058,8 @@ while True:
                 worker.queue.is_empty() && worker.active.is_empty()
             })
             .unwrap();
-            match probe.outcome() {
-                Some(BackendCompletion::Failed(reason)) => assert!(
+            match end_of(&mut worker, &probe) {
+                BackendCompletion::Failed(reason) => assert!(
                     reason.contains("no-such-output") || reason.contains("output"),
                     "{mode}: the reason names the output: {reason}"
                 ),
@@ -2046,8 +2072,9 @@ while True:
                 worker.queue.is_empty() && worker.active.is_empty()
             })
             .unwrap();
-            assert!(
-                !matches!(next.outcome(), Some(BackendCompletion::Failed(_))),
+            assert_eq!(
+                end_of(&mut worker, &next),
+                BackendCompletion::Completed,
                 "{mode}: the next speech plays"
             );
             worker.shutdown().unwrap();
@@ -2059,6 +2086,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn streamed_opus_plays_to_its_end() {
+        let _turn = engine_turn();
         let Some((_directory, mut worker)) = started_worker("opus") else {
             return;
         };
@@ -2067,9 +2095,10 @@ while True:
             worker.queue.is_empty() && worker.active.is_empty()
         })
         .unwrap();
-        assert!(
-            !matches!(probe.outcome(), Some(BackendCompletion::Failed(_))),
-            "the speech doesn't fail"
+        assert_eq!(
+            end_of(&mut worker, &probe),
+            BackendCompletion::Completed,
+            "the speech plays to its end"
         );
         worker.shutdown().unwrap();
     }
@@ -2079,6 +2108,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn a_failure_after_playback_started_ends_the_speech_failed() {
+        let _turn = engine_turn();
         let Some((_directory, mut worker)) = started_worker("opus") else {
             return;
         };
@@ -2087,9 +2117,9 @@ while True:
             worker.queue.is_empty() && worker.active.is_empty()
         })
         .unwrap();
-        let outcome = probe.outcome();
+        let outcome = end_of(&mut worker, &probe);
         assert!(
-            matches!(outcome, Some(BackendCompletion::Failed(_))),
+            matches!(outcome, BackendCompletion::Failed(_)),
             "it ends failed: {outcome:?}"
         );
         worker.shutdown().unwrap();
@@ -2100,6 +2130,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn speech_beyond_the_slots_waits_and_a_stop_frees_a_slot() {
+        let _turn = engine_turn();
         let Some((_directory, mut worker)) = started_worker("incremental") else {
             return;
         };
@@ -2128,6 +2159,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn a_remote_error_fails_only_its_speech() {
+        let _turn = engine_turn();
         let Some((_directory, mut worker)) = started_worker("complete") else {
             return;
         };
@@ -2138,10 +2170,10 @@ while True:
         })
         .unwrap();
         assert!(matches!(
-            failed.outcome(),
-            Some(BackendCompletion::Failed(_))
+            end_of(&mut worker, &failed),
+            BackendCompletion::Failed(_)
         ));
-        assert_eq!(fine.outcome(), None);
+        assert_eq!(end_of(&mut worker, &fine), BackendCompletion::Completed);
         assert!(worker.client.is_some(), "the provider stays up");
         worker.shutdown().unwrap();
     }
@@ -2149,6 +2181,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn cancellation_order_violations_are_provider_failures() {
+        let _turn = engine_turn();
         for (text, expected) in [
             ("cancel-audio-after", "audio after accepting"),
             ("cancel-original-first", "after the synthesis terminal"),
@@ -2171,6 +2204,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn queued_speech_stops_quietly_and_shutdown_fails_the_rest() {
+        let _turn = engine_turn();
         let directory = tempfile::tempdir().unwrap();
         let Some(executable) = write_runtime_provider(directory.path(), "complete") else {
             return;
@@ -2262,6 +2296,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn fake_runtime_allows_exactly_one_process_restart() {
+        let _turn = engine_turn();
         let directory = tempfile::tempdir().unwrap();
         let Some(executable) = write_runtime_provider(directory.path(), "complete") else {
             return;

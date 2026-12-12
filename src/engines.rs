@@ -1160,6 +1160,7 @@ if shutdown: write({{'kind':'response','id':shutdown['id'],'result':{{'accepted'
     /// protocol; until then the version in use stays in use.
     #[test]
     fn an_engine_is_installed_only_when_its_download_matches_and_it_starts() {
+        let _turn = crate::test_support::engine_turn();
         if TARGET != Some(TARGET_FOR_TESTS) {
             return;
         }

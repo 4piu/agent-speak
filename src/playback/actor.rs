@@ -1438,7 +1438,7 @@ mod tests {
         }
 
         async fn wait_started(&self, count: usize) {
-            let deadline = Instant::now() + Duration::from_secs(1);
+            let deadline = Instant::now() + crate::test_support::WAIT;
             while self.started().len() < count {
                 assert!(Instant::now() < deadline, "playback actor timed out");
                 tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1534,7 +1534,7 @@ mod tests {
         }
 
         async fn wait_started(&self, count: usize) {
-            let deadline = Instant::now() + Duration::from_secs(1);
+            let deadline = Instant::now() + crate::test_support::WAIT;
             while self.started().len() < count {
                 assert!(Instant::now() < deadline, "playback actor timed out");
                 tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1601,7 +1601,7 @@ mod tests {
         playback_id: Uuid,
         expected: PlaybackState,
     ) -> PlaybackStatus {
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + crate::test_support::WAIT;
         loop {
             if let Some(status) = handle.status(playback_id).await.unwrap()
                 && status.state == expected
@@ -2215,7 +2215,7 @@ mod tests {
         control.wait_started(2).await;
         assert_eq!(control.started(), vec![first, second]);
 
-        let failed = tokio::time::timeout(Duration::from_secs(1), async {
+        let failed = tokio::time::timeout(crate::test_support::WAIT, async {
             loop {
                 let event = events.recv().await.unwrap();
                 if event.playback_id == first && event.state == PlaybackState::Failed {
@@ -2256,7 +2256,7 @@ mod tests {
 
         let handle = PlaybackHandle::spawn(1, || Ok(PanicBackend)).unwrap();
         let first = tokio::time::timeout(
-            Duration::from_secs(2),
+            crate::test_support::WAIT,
             handle.submit(job(Uuid::new_v4()), ConcurrencyMode::Enqueue),
         )
         .await

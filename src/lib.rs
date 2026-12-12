@@ -18,4 +18,6 @@ pub mod playback;
 mod private_file;
 pub mod provider;
 pub mod store;
+#[cfg(test)]
+mod test_support;
 pub mod web;

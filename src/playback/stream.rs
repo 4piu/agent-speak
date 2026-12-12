@@ -379,6 +379,7 @@ mod tests {
     use rodio::{Player, buffer::SamplesBuffer};
 
     use super::*;
+    use crate::test_support::WAIT;
 
     /// Decode packets back to samples, filling DTX gaps with silence.
     fn decode(packets: &[Packet]) -> Vec<f32> {
@@ -434,6 +435,28 @@ mod tests {
         packets
     }
 
+    /// Packets until they cover `length` of audio: a tone's frames all
+    /// arrive, however slowly the machine encodes them.
+    async fn collect_span(
+        receiver: &mut broadcast::Receiver<Packet>,
+        length: Duration,
+    ) -> Vec<Packet> {
+        let frames = length.as_millis() as u64 / 20;
+        let mut packets: Vec<Packet> = Vec::new();
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while packets.len() < 2
+            || packets[packets.len() - 1].timestamp - packets[0].timestamp
+                < (frames - 1) * u64::from(RTP_TICKS_PER_FRAME)
+        {
+            let packet = tokio::time::timeout_at(deadline, receiver.recv())
+                .await
+                .expect("the tone never fully arrived")
+                .unwrap();
+            packets.push(packet);
+        }
+        packets
+    }
+
     #[tokio::test]
     async fn a_tone_comes_out_encoded_at_its_length_and_pitch() {
         let streams = DeviceStreams::default();
@@ -442,7 +465,7 @@ mod tests {
         // A 44.1 kHz source is converted to the stream's rate on the way in.
         let player = Player::connect_new(&streams.mixer(7).unwrap());
         player.append(tone(440.0, 0.5, 44_100));
-        let packets = collect(&mut receiver, Duration::from_millis(900)).await;
+        let packets = collect_span(&mut receiver, Duration::from_millis(500)).await;
 
         let samples = decode(&packets);
         let loud: Vec<f32> = samples
@@ -480,45 +503,36 @@ mod tests {
     async fn each_frame_is_encoded_once_however_many_connections() {
         let streams = DeviceStreams::default();
         let mut receivers: Vec<_> = (0..3).map(|_| streams.subscribe(1).unwrap()).collect();
+        let started = std::time::Instant::now();
         let player = Player::connect_new(&streams.mixer(1).unwrap());
         player.append(tone(300.0, 0.3, STREAM_SAMPLE_RATE));
-        tokio::time::sleep(Duration::from_millis(400)).await;
 
-        let encoded = streams.encoded_frames(1);
-        // ~20 frames in 400 ms (fewer on a slow machine), not three times that.
-        assert!((1..=26).contains(&encoded), "{encoded} frames encoded");
-        // Every connection gets the same frames. They're drained one after
-        // another while the encoder keeps going, so the earlier ones then
-        // catch up to the last frame any of them saw.
-        let mut heard = Vec::new();
-        for receiver in &mut receivers {
-            let packets = collect(receiver, Duration::from_millis(1)).await;
-            heard.push(
-                packets
-                    .iter()
-                    .map(|packet| packet.timestamp)
-                    .collect::<Vec<_>>(),
-            );
-        }
-        let last = heard
+        // Every connection gets the same frames.
+        let first: Vec<u64> = collect_span(&mut receivers[0], Duration::from_millis(300))
+            .await
             .iter()
-            .filter_map(|timestamps| timestamps.last())
-            .max()
-            .copied();
-        let last = last.unwrap();
-        for (receiver, timestamps) in receivers.iter_mut().zip(&mut heard) {
+            .map(|packet| packet.timestamp)
+            .collect();
+        let last = *first.last().unwrap();
+        for receiver in &mut receivers[1..] {
+            let mut timestamps = Vec::new();
             while timestamps.last() < Some(&last) {
-                let packet = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+                let packet = tokio::time::timeout(WAIT, receiver.recv())
                     .await
                     .unwrap()
                     .unwrap();
                 timestamps.push(packet.timestamp);
             }
+            assert_eq!(timestamps, first);
         }
-        assert!(heard[0].len() > 5, "{heard:?}");
+
+        // Encoded once: no more frames than 20 ms steps of real time have
+        // passed, where one encoding per connection would be three times that.
+        let encoded = streams.encoded_frames(1);
+        let elapsed = started.elapsed().as_millis() as u64 / 20 + 2;
         assert!(
-            heard.iter().all(|timestamps| *timestamps == heard[0]),
-            "{heard:?}"
+            encoded <= elapsed,
+            "{encoded} frames encoded in {elapsed} steps"
         );
     }
 
