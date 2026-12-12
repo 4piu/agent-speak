@@ -1609,7 +1609,7 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     // group switched off) stays listed and assignable, dimmed (user,
     // 2026-12-11).
     let chip = |page: &str, name: &str| {
-        let end = page.find(&format!(">{name}</button>")).unwrap();
+        let end = page.find(&format!(">{name}</span></button>")).unwrap();
         let start = page[..end].rfind("<button").unwrap();
         page[start..end].contains("pill dimmed")
     };
