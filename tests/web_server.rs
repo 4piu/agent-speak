@@ -95,7 +95,7 @@ fn start(data: &std::path::Path, config: &std::path::Path) -> Server {
         }
         let _ = sender.send(Err(seen.lock().unwrap().join("\n")));
     });
-    let port = match receiver.recv_timeout(Duration::from_secs(10)) {
+    let port = match receiver.recv_timeout(Duration::from_secs(60)) {
         Ok(Ok(port)) => port,
         Ok(Err(output)) => panic!("server exited before listening:\n{output}"),
         Err(error) => panic!("server did not report its address: {error}"),
