@@ -66,12 +66,13 @@ impl AuthState {
 
     /// Start a session without a password, if the server allows that now
     /// (one user, no password). Returns the cookie secret.
-    pub(crate) async fn automatic_session(&self) -> Option<String> {
+    pub(crate) async fn automatic_session(&self, headers: &HeaderMap) -> Option<String> {
         let store = self.store.clone();
+        let browser = browser_of(headers);
         tokio::task::spawn_blocking(move || {
             let user = store.automatic_sign_in().ok()??;
             store
-                .create_session(user.id, SESSION_IDLE)
+                .create_session_on(user.id, SESSION_IDLE, browser.as_deref())
                 .ok()
                 .map(|secret| secret.expose().to_owned())
         })
@@ -102,10 +103,48 @@ impl AuthState {
         if let Some(session) = self.session(headers).await {
             return Ok(session);
         }
-        Err(match self.automatic_session().await {
+        Err(match self.automatic_session(headers).await {
             Some(secret) => signed_in_redirect(path, &secret, https),
             None => Redirect::to("/login").into_response(),
         })
+    }
+
+    /// Check a signed-in user's password before a sensitive change
+    /// (Settings › Account), rate-limited like signing in. `Err` is how
+    /// long to wait.
+    pub(crate) async fn check_password(
+        &self,
+        name: &str,
+        password: String,
+        address: IpAddr,
+    ) -> Result<bool, Duration> {
+        let keys = throttle_keys(name, address);
+        if let Some(wait) = self.throttle.wait(&keys) {
+            return Err(wait);
+        }
+        let Ok(_permit) = self.checks.clone().acquire_owned().await else {
+            return Ok(false);
+        };
+        let store = self.store.clone();
+        let name = name.to_owned();
+        let matches = tokio::task::spawn_blocking(move || {
+            let stored = store
+                .user_with_password(&name)
+                .ok()
+                .flatten()
+                .and_then(|(_, hash)| hash);
+            stored.is_some_and(|stored| {
+                password.len() <= MAXIMUM_PASSWORD_BYTES && verify_password(&password, &stored)
+            })
+        })
+        .await
+        .unwrap_or(false);
+        if matches {
+            self.throttle.succeed(&keys);
+        } else {
+            self.throttle.fail(&keys);
+        }
+        Ok(matches)
     }
 
     /// The signed-in session behind the request's cookie, if any.
@@ -117,6 +156,19 @@ impl AuthState {
             .ok()?
             .ok()?
     }
+}
+
+/// "Firefox on Linux", from the request's User-Agent, for the signed-in list.
+pub(crate) fn browser_of(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(super::listen::browser_label)
+}
+
+/// The cookie's session secret, if any.
+pub(crate) fn session_secret(headers: &HeaderMap) -> Option<String> {
+    session_cookie(headers)
 }
 
 fn session_cookie(headers: &HeaderMap) -> Option<String> {
@@ -267,7 +319,7 @@ pub async fn login_page(
     if auth.session(&headers).await.is_some() {
         return Redirect::to("/").into_response();
     }
-    if let Some(secret) = auth.automatic_session().await {
+    if let Some(secret) = auth.automatic_session(&headers).await {
         return signed_in_redirect("/", &secret, client.https);
     }
     page(
@@ -291,8 +343,10 @@ pub struct LoginForm {
 pub async fn login(
     State(auth): State<AuthState>,
     axum::Extension(client): axum::Extension<Client>,
+    headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
+    let browser = browser_of(&headers);
     let keys = throttle_keys(&form.name, client.address);
     let from_listen = form.next == "/listen";
     if let Some(wait) = auth.throttle.wait(&keys) {
@@ -329,7 +383,7 @@ pub async fn login(
             password.len() <= MAXIMUM_PASSWORD_BYTES && verify_password(&password, &stored);
         match found {
             Some((user, Some(_))) if matches => store
-                .create_session(user.id, SESSION_IDLE)
+                .create_session_on(user.id, SESSION_IDLE, browser.as_deref())
                 .ok()
                 .map(|secret| secret.expose().to_owned()),
             _ => {

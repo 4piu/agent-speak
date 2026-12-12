@@ -872,3 +872,11 @@ main { overflow-wrap: anywhere; }
 .list-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 .list-actions + .connect-card { margin-top: 12px; }
 .cards + .list-actions { margin-top: 2px; }
+/* Settings › Account */
+.account .password-form:not([hidden]) { display: flex; flex-direction: column; gap: 12px; max-width: 420px; }
+.sign-ins h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+.sign-ins ul { list-style: none; margin: 0; padding: 0; }
+.sign-ins li { display: flex; align-items: center; gap: 16px; padding: 8px 0; }
+.sign-ins li + li { border-top: 1px solid var(--border); }
+.sign-ins li .two { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.sign-ins li form { margin: 0; }

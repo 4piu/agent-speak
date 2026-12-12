@@ -456,6 +456,11 @@ ALTER TABLE workspaces ADD COLUMN retention_seconds INTEGER NOT NULL DEFAULT 864
 ALTER TABLE workspaces ADD COLUMN voice_engine TEXT;
 ALTER TABLE workspaces ADD COLUMN voice_id TEXT;
 "#,
+    // 6: which browser a sign-in is ("Firefox on Linux"), for Settings ›
+    // Account's signed-in list (design.md §10.2).
+    r#"
+ALTER TABLE sessions ADD COLUMN browser TEXT;
+"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1122,15 +1127,25 @@ impl Store {
     /// Start a sign-in session that lasts `idle` seconds and renews itself
     /// while used. The secret goes in a cookie; only its hash is kept.
     pub fn create_session(&self, user: UserId, idle: i64) -> Result<Secret> {
+        self.create_session_on(user, idle, None)
+    }
+
+    /// As [`Self::create_session`], noting which browser it is.
+    pub fn create_session_on(
+        &self,
+        user: UserId,
+        idle: i64,
+        browser: Option<&str>,
+    ) -> Result<Secret> {
         let secret = new_secret(SESSION_PREFIX)?;
         let at = now();
         let connection = self.lock();
         // Expired sessions are cleared whenever a new one starts.
         connection.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![at])?;
         connection.execute(
-            "INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at)
-             VALUES (?1, ?2, ?3, ?3, ?4)",
-            params![hash(secret.expose()), user.0, at, at + idle],
+            "INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at, browser)
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+            params![hash(secret.expose()), user.0, at, at + idle, browser],
         )?;
         append_audit(&connection, Some(user), None, "user", "session.start", "")?;
         Ok(secret)
@@ -1267,6 +1282,54 @@ impl Store {
         Ok(())
     }
 
+    /// A user's live sign-ins, most recently used first; `current` marks
+    /// the one behind `secret`.
+    pub fn sessions_of(&self, user: UserId, secret: &str) -> Result<Vec<SignIn>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT rowid, browser, last_seen_at, id_hash = ?2 FROM sessions
+             WHERE user_id = ?1 AND expires_at > ?3
+             ORDER BY id_hash = ?2 DESC, last_seen_at DESC",
+        )?;
+        let rows = statement
+            .query_map(params![user.0, hash(secret), now()], |row| {
+                Ok(SignIn {
+                    id: row.get(0)?,
+                    browser: row.get(1)?,
+                    last_seen_at: row.get(2)?,
+                    current: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Sign one of the user's other browsers out (Settings › Account).
+    pub fn end_sign_in(&self, user: UserId, id: i64, actor: &str) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let browser: Option<Option<String>> = transaction
+            .query_row(
+                "DELETE FROM sessions WHERE rowid = ?1 AND user_id = ?2 RETURNING browser",
+                params![id, user.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(browser) = browser else {
+            return Err(StoreError::NotFound("sign-in".into()));
+        };
+        append_audit(
+            &transaction,
+            Some(user),
+            None,
+            actor,
+            "session.revoke",
+            browser.as_deref().unwrap_or("a browser"),
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Add an audit entry that isn't part of another change.
     pub fn record(
         &self,
@@ -1299,6 +1362,17 @@ impl Store {
 }
 
 /// A live sign-in session.
+/// A signed-in browser, as Settings › Account lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignIn {
+    /// Row ID: names it in a sign-out form without exposing the secret.
+    pub id: i64,
+    pub browser: Option<String>,
+    pub last_seen_at: i64,
+    /// The browser asking.
+    pub current: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     pub user: User,

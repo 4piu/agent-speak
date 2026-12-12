@@ -7,6 +7,34 @@
 <main class="page settings">
 <h1 class="visually-hidden">Settings</h1>
 
+
+<details class="fold-card" id="engines"{% if is_open("engines") %} open{% endif %}>
+{% call head("package", "Engines", engines.summary) %}{% endcall %}
+{% include "fragments/engines.html" %}
+</details>
+
+<details class="fold-card" id="account"{% if is_open("account") %} open{% endif %}>
+{% call head("user", "Account", account.summary()) %}{% endcall %}
+<div class="fold-body account">
+<div class="setting-line"><label>Password</label><button class="btn" type="button" data-expand="password-form" aria-controls="password-form" aria-expanded="{% if account.password_error.is_some() %}true{% else %}false{% endif %}">{% if account.has_password %}Change{% else %}Set{% endif %}</button></div>
+<form class="password-form" id="password-form" method="post" action="/settings/account/password"{% if account.password_error.is_none() %} hidden{% endif %}>
+{% if let Some(error) = account.password_error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<input type="text" name="username" value="{{ account.name }}" autocomplete="username" hidden>
+{% if account.has_password %}<label class="panel-field"><span class="label">Current password</span><input class="text-field" name="current" type="password" required autocomplete="current-password"></label>{% endif %}
+<label class="panel-field"><span class="label">New password <span class="info" title="At least 8 characters. Other browsers are signed out." aria-label="About the password" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field" name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+<div class="form-actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-expand="password-form">Cancel</button></div>
+</form>
+{% if account.has_password %}
+<section class="sign-ins" aria-labelledby="sign-ins-heading">
+<h3 id="sign-ins-heading">Signed in</h3>
+<ul>
+{% for sign_in in account.sign_ins %}<li><span class="two"><span>{{ sign_in.browser }}{% if sign_in.current %} <span class="badge-pill blue">This browser</span>{% endif %}</span><span class="note">{{ sign_in.last }}</span></span>{% if !sign_in.current %}<form method="post" action="/settings/account/sign-ins/{{ sign_in.id }}/end"><button class="btn" type="submit">Sign out</button></form>{% endif %}</li>
+{% endfor %}</ul>
+</section>
+{% endif %}
+</div>
+</details>
+
 <details class="fold-card" id="network"{% if is_open("network") %} open{% endif %}>
 {% call head("security", "Network", network_summary()) %}{% endcall %}
 <div class="fold-body">
@@ -16,11 +44,6 @@
 <dt class="word">Trusted proxy</dt><dd>{% if proxies.is_empty() %}None{% else %}{{ proxies.join(", ") }}{% endif %}</dd>
 </dl>
 </div>
-</details>
-
-<details class="fold-card" id="engines"{% if is_open("engines") %} open{% endif %}>
-{% call head("package", "Engines", engines.summary) %}{% endcall %}
-{% include "fragments/engines.html" %}
 </details>
 
 <details class="fold-card" id="log"{% if is_open("log") %} open{% endif %}>

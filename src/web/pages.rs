@@ -102,6 +102,8 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
             post(change_endpoint),
         )
         .route("/settings/engines/pocket-tts/setup", post(pocket_setup))
+        .route("/settings/account/password", post(change_password))
+        .route("/settings/account/sign-ins/{id}/end", post(end_sign_in))
         .route(
             "/settings/engines/pocket-tts/voices/{voice}/remove",
             post(pocket_remove_voice),
@@ -307,6 +309,7 @@ pub fn icon(name: &str, size: u32) -> String {
         "grid" => {
             r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"#
         }
+        "user" => r#"<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>"#,
         "lock" => {
             r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
         }
@@ -2821,6 +2824,7 @@ struct SettingsPage {
     live: usize,
     open: String,
     engines: EnginesFold,
+    account: AccountFold,
     addresses: Vec<Address>,
     audio: String,
     proxies: Vec<String>,
@@ -2929,6 +2933,7 @@ fn audit_text(entry: &AuditEntry) -> String {
         "engine.remove" => format!("Removed {detail}"),
         "engine.endpoint" => format!("Set the OpenAI-compatible endpoint to {detail}"),
         "engine.setup" => format!("Started downloading {detail}"),
+        "session.revoke" => format!("Signed out {detail}"),
         "engine.voice.remove" => format!("Removed the Pocket TTS voice {detail}"),
         "engine.setup.failed" => format!("Couldn't download {detail}"),
         other if detail.is_empty() => other.to_owned(),
@@ -3425,12 +3430,15 @@ async fn pocket_setup(
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/settings");
+    let who = Who::of(&session, &headers);
     let refuse = |message: &str| {
         let state = state.clone();
         let message = message.to_owned();
+        let who = who.clone();
         async move {
             settings_page(
                 &state,
+                &who,
                 "engines".into(),
                 Some(EngineEdit::Pocket(Some(message))),
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -3576,6 +3584,7 @@ async fn pocket_remove_voice(
     if !users.is_empty() {
         return settings_page(
             &state,
+            &Who::of(&session, &headers),
             "engines".into(),
             Some(EngineEdit::Pocket(Some(format!(
                 "{name} is used by {}.",
@@ -3597,6 +3606,7 @@ async fn pocket_remove_voice(
         tracing::warn!(%error, "couldn't remove a Pocket TTS voice");
         return settings_page(
             &state,
+            &Who::of(&session, &headers),
             "engines".into(),
             Some(EngineEdit::Pocket(Some(format!("Couldn't remove {name}.")))),
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3610,6 +3620,131 @@ async fn pocket_remove_voice(
         &name,
     );
     back("/settings?open=engines&edit=pocket-tts#engines")
+}
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    /// The password now; asked only when one is set.
+    #[serde(default)]
+    current: String,
+    password: String,
+}
+
+/// Settings › Account › Password: set or change it. Changing needs the
+/// current password (rate-limited like signing in). Every other browser
+/// is signed out; this one stays signed in.
+async fn change_password(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Form(form): Form<PasswordForm>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/settings");
+    let mut who = Who::of(&session, &headers);
+    let refuse = |who: &mut Who, message: String| {
+        who.password_error = Some(message);
+    };
+    let name = session.user.name.clone();
+    let has_password = blocking(&state.store, {
+        let name = name.clone();
+        move |store| {
+            Ok(store
+                .user_with_password(&name)?
+                .is_some_and(|(_, hash)| hash.is_some()))
+        }
+    })
+    .await
+    .unwrap_or(true);
+    if has_password {
+        match state
+            .auth
+            .check_password(&name, form.current, client.address)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => refuse(&mut who, "Wrong current password.".into()),
+            Err(wait) => refuse(
+                &mut who,
+                format!(
+                    "Too many attempts. Try again in {} s.",
+                    wait.as_secs().max(1)
+                ),
+            ),
+        }
+    }
+    if who.password_error.is_none()
+        && let Err(error) = crate::accounts::validate_password(&form.password)
+    {
+        let mut message = error.to_string();
+        if let Some(first) = message.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        refuse(&mut who, format!("{message}."));
+    }
+    if who.password_error.is_some() {
+        return settings_page(
+            &state,
+            &who,
+            "account".into(),
+            None,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let browser = super::auth::browser_of(&headers);
+    let (user, actor) = (session.user.id, session.user.name.clone());
+    let password = form.password;
+    let secret = tokio::task::spawn_blocking({
+        let store = state.store.clone();
+        move || -> Option<String> {
+            let hash = crate::accounts::hash_password(&password).ok()?;
+            store.set_password(user, Some(&hash), &actor).ok()?;
+            store
+                .create_session_on(user, super::auth::SESSION_IDLE, browser.as_deref())
+                .ok()
+                .map(|secret| secret.expose().to_owned())
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(secret) = secret else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "something went wrong\n").into_response();
+    };
+    let mut response = back("/settings?open=account#account");
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        super::auth::set_cookie(&secret, client.https),
+    );
+    response
+}
+
+/// Settings › Account › Sign out, for another signed-in browser.
+async fn end_sign_in(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/settings");
+    let (user, actor) = (session.user.id, session.user.name.clone());
+    let secret = super::auth::session_secret(&headers).unwrap_or_default();
+    let ended = blocking(&state.store, move |store| {
+        // This browser signs out from the header, not here.
+        if store
+            .sessions_of(user, &secret)?
+            .iter()
+            .any(|sign_in| sign_in.id == id && sign_in.current)
+        {
+            return Err(StoreError::NotFound("sign-in".into()));
+        }
+        store.end_sign_in(user, id, &actor)
+    })
+    .await;
+    match ended {
+        Ok(()) => back("/settings?open=account#account"),
+        Err(response) => response,
+    }
 }
 
 /// The OpenAI-compatible engine's Edit form as saved.
@@ -3665,6 +3800,7 @@ async fn change_endpoint(
             ));
             return settings_page(
                 &state,
+                &Who::of(&session, &headers),
                 "engines".into(),
                 Some(editing),
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -3700,27 +3836,93 @@ async fn settings(
     let here = uri
         .path_and_query()
         .map_or("/settings", |path| path.as_str());
-    let _ = signed_in!(state, client, headers, here);
+    let session = signed_in!(state, client, headers, here);
     let editing = match query.edit.as_str() {
         "openai-http" => Some(EngineEdit::Endpoint(endpoint_form(None, None))),
         "pocket-tts" => Some(EngineEdit::Pocket(None)),
         _ => crate::engines::release(&query.remove).map(|release| EngineEdit::Remove(release.slug)),
     };
-    settings_page(&state, query.open, editing, StatusCode::OK).await
+    settings_page(
+        &state,
+        &Who::of(&session, &headers),
+        query.open,
+        editing,
+        StatusCode::OK,
+    )
+    .await
+}
+
+/// The signed-in user and this browser's sign-in, for Settings › Account.
+#[derive(Clone)]
+struct Who {
+    user: UserId,
+    name: String,
+    secret: String,
+    /// A refused password change: why.
+    password_error: Option<String>,
+}
+
+impl Who {
+    fn of(session: &crate::store::Session, headers: &HeaderMap) -> Self {
+        Self {
+            user: session.user.id,
+            name: session.user.name.clone(),
+            secret: super::auth::session_secret(headers).unwrap_or_default(),
+            password_error: None,
+        }
+    }
+}
+
+/// Settings › Account (design.md §10.2): the password and the browsers
+/// signed in, as the mockup shows.
+pub struct AccountFold {
+    pub name: String,
+    pub has_password: bool,
+    pub sign_ins: Vec<SignInRow>,
+    pub password_error: Option<String>,
+}
+
+pub struct SignInRow {
+    pub id: i64,
+    pub browser: String,
+    pub last: String,
+    pub current: bool,
+}
+
+impl AccountFold {
+    pub fn summary(&self) -> String {
+        // Without a password every browser is signed in as it arrives, so
+        // the list (and signing one out) means nothing until one is set.
+        if !self.has_password {
+            return "No password".into();
+        }
+        let password = "Password set";
+        let count = self.sign_ins.len();
+        format!(
+            "{password} · {} signed in",
+            plural(count, "browser", "browsers")
+        )
+    }
 }
 
 async fn settings_page(
     state: &AppState,
+    who: &Who,
     open: String,
     editing: Option<EngineEdit>,
     status: StatusCode,
 ) -> Response {
+    let (user, name, secret) = (who.user, who.name.clone(), who.secret.clone());
     let loaded = blocking(&state.store, move |store| {
         let log: Vec<AuditEntry> = store.audit_entries(30)?;
-        Ok(log)
+        let has_password = store
+            .user_with_password(&name)?
+            .is_some_and(|(_, hash)| hash.is_some());
+        let sign_ins = store.sessions_of(user, &secret)?;
+        Ok((log, has_password, sign_ins))
     })
     .await;
-    let log = match loaded {
+    let (log, has_password, sign_ins) = match loaded {
         Ok(loaded) => loaded,
         Err(response) => return response,
     };
@@ -3748,6 +3950,24 @@ async fn settings_page(
                 .map(ToString::to_string)
                 .collect(),
             engines: state.engines_fold(editing).await,
+            account: AccountFold {
+                name: who.name.clone(),
+                has_password,
+                sign_ins: sign_ins
+                    .into_iter()
+                    .map(|sign_in| SignInRow {
+                        id: sign_in.id,
+                        browser: sign_in.browser.unwrap_or_else(|| "Unknown browser".into()),
+                        last: if sign_in.current || now() - sign_in.last_seen_at < 120 {
+                            "Active now".into()
+                        } else {
+                            ago(sign_in.last_seen_at)
+                        },
+                        current: sign_in.current,
+                    })
+                    .collect(),
+                password_error: who.password_error.clone(),
+            },
             log: log
                 .iter()
                 .map(|entry| AuditRow {

@@ -435,6 +435,119 @@ fn signing_in_and_out_of_the_web_ui() {
     assert!(head.contains("retry-after:"));
 }
 
+/// Settings › Account (design.md §10.2): the browsers signed in, signing
+/// another one out, and changing the password with the current one, after
+/// which only the browser that changed it stays signed in.
+#[test]
+fn settings_account_lists_sign_ins_and_changes_the_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    assert!(
+        agent_speak(
+            &["user", "password", "--stdin"],
+            &data,
+            Some("a long enough passphrase\n")
+        )
+        .status
+        .success()
+    );
+    let server = start(&data, &config);
+    let port = server.port;
+    let origin = format!("http://127.0.0.1:{port}");
+    let sign_in = |agent: &str, password: &str| {
+        let (status, head) = request(
+            port,
+            "POST",
+            "/login",
+            &[
+                ("Origin", origin.as_str()),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+                ("User-Agent", agent),
+            ],
+            &format!("name=admin&password={}", password.replace(' ', "+")),
+        );
+        assert_eq!(status, 303, "{head}");
+        cookie_from(&head).unwrap()
+    };
+    let firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+    let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+    let here = sign_in(firefox, "a long enough passphrase");
+    let phone = sign_in(iphone, "a long enough passphrase");
+    let post = |path: &str, cookie: &str, body: &str| {
+        exchange(
+            port,
+            "POST",
+            path,
+            &[
+                ("Origin", origin.as_str()),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+                ("Cookie", cookie),
+                ("User-Agent", firefox),
+            ],
+            body,
+        )
+    };
+    let signed_in = |cookie: &str| request(port, "GET", "/", &[("Cookie", cookie)], "").0 == 200;
+
+    let page = exchange(
+        port,
+        "GET",
+        "/settings?open=account",
+        &[("Cookie", &here)],
+        "",
+    )
+    .2;
+    assert!(
+        page.contains("Password set · 2 browsers signed in"),
+        "{page}"
+    );
+    assert!(
+        page.contains("Firefox on Linux <span class=\"badge-pill blue\">This browser</span>"),
+        "{page}"
+    );
+    // Another browser signs out from here; this one has no button.
+    let other = page
+        .split("/settings/account/sign-ins/")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .unwrap()
+        .to_owned();
+    assert_eq!(page.matches("/settings/account/sign-ins/").count(), 1);
+    assert_eq!(
+        post(
+            &format!("/settings/account/sign-ins/{other}/end"),
+            &here,
+            ""
+        )
+        .0,
+        303
+    );
+    assert!(!signed_in(&phone), "the other browser is signed out");
+    assert!(signed_in(&here));
+
+    // Changing the password needs the current one.
+    let (status, _, page) = post(
+        "/settings/account/password",
+        &here,
+        "current=wrong-password-1&password=another+long+passphrase",
+    );
+    assert_eq!(status, 422);
+    assert!(page.contains("Wrong current password."), "{page}");
+    let phone = sign_in(iphone, "a long enough passphrase");
+    let (status, head, _) = post(
+        "/settings/account/password",
+        &here,
+        "current=a+long+enough+passphrase&password=another+long+passphrase",
+    );
+    assert_eq!(status, 303, "{head}");
+    let renewed = cookie_from(&head).expect("this browser stays signed in");
+    assert!(signed_in(&renewed));
+    assert!(!signed_in(&phone), "other browsers sign in again");
+    sign_in(iphone, "another long passphrase");
+}
+
 #[test]
 fn first_run_needs_no_setup_for_browsers_or_agents() {
     let directory = tempfile::tempdir().unwrap();
