@@ -5,3 +5,8 @@ Web Awesome 3.15.0 (https://registry.npmjs.org/@awesome.me/webawesome/-/webaweso
 MIT (webawesome/LICENSE.md); its built-in icons are Font Awesome Free (CC BY 4.0,
 credited in each SVG). Only the components the web UI uses and the modules they
 import, byte for byte: scripts/vendor-webawesome.py.
+
+Their licences, and those of the code Web Awesome bundles (Lit, Floating UI,
+composed-offset-position, @shoelace-style/localize) and the Lucide icons, are
+written into about.hbs, so THIRD_PARTY_LICENSES.html lists them: update it when
+any of these change.
