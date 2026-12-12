@@ -531,15 +531,21 @@ fn settings_account_lists_sign_ins_and_changes_the_password() {
     let (status, _, page) = post(
         "/settings/account/password",
         &here,
-        "current=wrong-password-1&password=another+long+passphrase",
+        "current=wrong-password-1&password=another+long+passphrase&confirm=another+long+passphrase",
     );
     assert_eq!(status, 422);
     assert!(page.contains("Wrong current password."), "{page}");
     let phone = sign_in(iphone, "a long enough passphrase");
+    let (status, _, _) = post(
+        "/settings/account/password",
+        &here,
+        "current=a+long+enough+passphrase&password=another+long+passphrase&confirm=another+long+passphras",
+    );
+    assert_eq!(status, 422, "a mistyped confirmation is refused");
     let (status, head, _) = post(
         "/settings/account/password",
         &here,
-        "current=a+long+enough+passphrase&password=another+long+passphrase",
+        "current=a+long+enough+passphrase&password=another+long+passphrase&confirm=another+long+passphrase",
     );
     assert_eq!(status, 303, "{head}");
     let renewed = cookie_from(&head).expect("this browser stays signed in");

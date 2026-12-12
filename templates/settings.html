@@ -22,6 +22,7 @@
 <input type="text" name="username" value="{{ account.name }}" autocomplete="username" hidden>
 {% if account.has_password %}<label class="panel-field"><span class="label">Current password</span><input class="text-field" name="current" type="password" required autocomplete="current-password"></label>{% endif %}
 <label class="panel-field"><span class="label">New password <span class="info" title="At least 8 characters. Other browsers are signed out." aria-label="About the password" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field" name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+<label class="panel-field"><span class="label">Confirm new password</span><input class="text-field" name="confirm" type="password" required minlength="8" autocomplete="new-password"></label>
 <div class="form-actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-expand="password-form">Cancel</button></div>
 </form>
 {% if account.has_password %}

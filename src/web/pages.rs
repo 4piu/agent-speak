@@ -3628,6 +3628,8 @@ struct PasswordForm {
     #[serde(default)]
     current: String,
     password: String,
+    /// The new password again, to catch a typo.
+    confirm: String,
 }
 
 /// Settings › Account › Password: set or change it. Changing needs the
@@ -3671,6 +3673,9 @@ async fn change_password(
                 ),
             ),
         }
+    }
+    if who.password_error.is_none() && form.password != form.confirm {
+        refuse(&mut who, "The new passwords don't match.".into());
     }
     if who.password_error.is_none()
         && let Err(error) = crate::accounts::validate_password(&form.password)
