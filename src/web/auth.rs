@@ -1,4 +1,4 @@
-//! Signing in to the web UI (security-model.md §6, §6.1).
+//! Signing in to the web UI.
 //!
 //! - First run creates a passwordless owner. While that's the only user and
 //!   it has no password, every browser is signed in without a prompt.

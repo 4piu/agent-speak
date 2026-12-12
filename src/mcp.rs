@@ -167,12 +167,12 @@ pub struct OsDefault {
 }
 
 /// How long an installed engine may sit unused before it stops; the next
-/// speech starts it again (design.md §9).
+/// speech starts it again.
 const ENGINE_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Everything that speaks: the profile file's engine, and the installed
 /// engines workspaces chose, one process per distinct start configuration,
-/// started when first needed (design.md §9).
+/// started when first needed.
 struct Speech {
     profile: Option<ConfiguredTts>,
     /// The installed-engine slug the profile speaks with, if any.
@@ -218,7 +218,7 @@ impl Speech {
                     utterance_options: voice.utterance_options.clone(),
                     agent_utterance_options: Vec::new(),
                 }),
-                // Each workspace checks its own longest text (§9).
+                // Each workspace checks its own longest text.
                 maximum_characters: self.maximum_characters.max(WORKSPACE_TEXT_CEILING as usize),
             };
             // Settings › Server › Longest sound, as when this engine starts.
@@ -393,7 +393,7 @@ struct Caller {
     workspace: Option<(UserId, WorkspaceId)>,
     /// Who to credit in activity and history.
     agent: AgentRef,
-    /// A web caller whose workspace each call resolves (design.md §11.1);
+    /// A web caller whose workspace each call resolves;
     /// `None` for local callers.
     web: Option<McpCaller>,
 }
@@ -456,16 +456,15 @@ pub struct AgentSpeakServer {
     directory: DeviceDirectory,
     streams: DeviceStreams,
     /// The profile's engine (OS default) is running; false once it was
-    /// stopped for removal (design.md §9).
+    /// stopped for removal.
     os_default_running: Arc<std::sync::atomic::AtomicBool>,
     /// Local callers' tools: the profile's.
     tool_router: ToolRouter<Self>,
-    /// Web callers' tools, each workspace seeing those its settings allow
-    /// (design.md §9).
+    /// Web callers' tools, each workspace seeing those its settings allow.
     web_router: ToolRouter<Self>,
-    /// Connected MCP sessions, told when their tool list changes (MT-27).
+    /// Connected MCP sessions, told when their tool list changes.
     peers: Arc<std::sync::Mutex<Vec<rmcp::service::Peer<RoleServer>>>>,
-    /// Uploaded sounds (design.md §9); set in web mode.
+    /// Uploaded sounds; set in web mode.
     audio_dir: Arc<std::sync::OnceLock<std::path::PathBuf>>,
 }
 
@@ -488,7 +487,7 @@ impl AgentSpeakServer {
                 .audio_cues
                 .iter()
                 .any(|cue| cue.kind == AudioCueKind::Speech);
-        // Workspaces may speak with installed engines (web mode, §9).
+        // Workspaces may speak with installed engines (web mode).
         let engines_allowed =
             profile.permissions.arbitrary_text && crate::engines::installed().is_some();
         let maximum_characters = profile.tts.maximum_characters;
@@ -554,7 +553,7 @@ impl AgentSpeakServer {
                         match started {
                             Ok((tts, schema)) => (Some(tts), schema),
                             // In web mode an engine removed in Settings leaves
-                            // OS default unavailable, not the server down (§9).
+                            // OS default unavailable, not the server down.
                             Err(error) if engines_allowed => {
                                 tracing::warn!(%error, "OS default speech can't start");
                                 (None, None)
@@ -722,7 +721,7 @@ impl AgentSpeakServer {
     }
 
     /// Tell every connected agent its tool list may have changed: a
-    /// workspace's settings or soundboards changed (MT-27). Agents list
+    /// workspace's settings or soundboards changed. Agents list
     /// again; one whose list didn't change loses nothing.
     pub async fn notify_tools_changed(&self) {
         let peers = self
@@ -746,7 +745,7 @@ impl AgentSpeakServer {
     }
 
     /// The tools this caller sees: the profile's for a local caller; for a
-    /// web caller, those its workspace allows (design.md §9).
+    /// web caller, those its workspace allows.
     async fn tools_for(&self, caller: Caller) -> Vec<rmcp::model::Tool> {
         if caller.web.is_none() {
             return self.tool_router.list_all();
@@ -890,7 +889,7 @@ impl AgentSpeakServer {
     }
 
     /// Workspaces' "OS default" choice: what the profile (or the built-in
-    /// default) speaks with, and whether it can now (design.md §9).
+    /// default) speaks with, and whether it can now.
     pub fn os_default(&self) -> OsDefault {
         let running = self
             .os_default_running
@@ -1025,8 +1024,8 @@ impl AgentSpeakServer {
         ))
     }
 
-    /// The devices a call goes to, by the agent's `device` or `tag`
-    /// (design.md §5): each one's name, for history, and its route.
+    /// The devices a call goes to, by the agent's `device` or `tag`:
+    /// each one's name, for history, and its route.
     ///
     /// Also returns the tag asked for, if any, for the activity view. A
     /// call that finds nothing listening is shown there as not played.
@@ -1106,7 +1105,7 @@ impl AgentSpeakServer {
         live_text: Option<String>,
         tag: Option<String>,
     ) -> Result<AcceptanceOutput, ToolFailure> {
-        // Each device's master volume scales what plays there (§9).
+        // Each device's master volume scales what plays there.
         let jobs: Vec<(String, PlaybackJob)> = jobs
             .into_iter()
             .map(|(lane, mut job)| {
@@ -1238,7 +1237,7 @@ impl AgentSpeakServer {
         Parameters(input): Parameters<WorkspaceInput>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        // A web agent: its workspace's soundboards (design.md §9).
+        // A web agent: its workspace's soundboards.
         if Caller::of(&context).web.is_some() {
             let caller = match self.settle(Caller::of(&context), input.workspace).await {
                 Ok(caller) => caller,
@@ -1318,7 +1317,7 @@ impl AgentSpeakServer {
 }
 
 impl AgentSpeakServer {
-    /// Resolve a web caller's workspace for this call (design.md §11.1).
+    /// Resolve a web caller's workspace for this call.
     /// Local callers have none, and ignore the argument.
     async fn settle(
         &self,
@@ -1351,7 +1350,7 @@ impl AgentSpeakServer {
     }
 
     /// The engine voice the caller's workspace chose; `None`: the profile
-    /// file's engine (design.md §9).
+    /// file's engine.
     async fn workspace_voice(
         &self,
         caller: &Caller,
@@ -1441,7 +1440,7 @@ impl AgentSpeakServer {
             }
             Err(failure) => return failure.into_result(),
         };
-        // A workspace's own tools and limits (design.md §9).
+        // A workspace's own tools and limits.
         if let Ok(Some((policy, _))) = self.workspace_rules(&caller).await {
             capabilities.tools = self
                 .tools_for(caller.clone())
@@ -1545,7 +1544,7 @@ impl AgentSpeakServer {
             Ok(caller) => caller,
             Err(failure) => return failure.into_result(),
         };
-        // A web agent plays from its workspace's soundboards (§9).
+        // A web agent plays from its workspace's soundboards.
         if caller.web.is_some() {
             let items = match self.workspace_rules(&caller).await {
                 Ok(rules) => rules.map(|(_, items)| items).unwrap_or_default(),
@@ -1711,7 +1710,7 @@ impl AgentSpeakServer {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        // The options agents may pass are the profile engine's (§9).
+        // The options agents may pass are the profile engine's.
         if voice.is_some() && !utterance_options.is_empty() {
             return ToolFailure::new(
                 "invalid_utterance_options",
@@ -2203,7 +2202,7 @@ pub fn preflight_config_media(profile: &ProfileConfig) -> Result<(), ServerStart
 }
 
 /// A workspace's default volume, else the profile's, kept inside the
-/// workspace's allowed range (design.md §9).
+/// workspace's allowed range.
 fn workspace_default_gain(
     policy: Option<&crate::store::WorkspacePolicy>,
     playback: &crate::config::PlaybackConfig,
@@ -2221,7 +2220,7 @@ fn workspace_default_gain(
     }
 }
 
-/// Settings › Server › Longest sound, else the profile's (design.md §9).
+/// Settings › Server › Longest sound, else the profile's.
 fn duration_limit(profile: &ProfileConfig) -> Option<Duration> {
     let seconds = crate::web::settings::server()
         .longest_sound_seconds

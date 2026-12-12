@@ -1,4 +1,4 @@
-//! Browser devices (design.md §7, security-model.md §6.3).
+//! Browser devices.
 //!
 //! A browser becomes a device in one of two ways: "Listen on this device"
 //! while signed in, or a single-use setup code from a signed-in screen
@@ -697,8 +697,8 @@ struct PageReportBody {
     events: Vec<String>,
 }
 
-/// `POST /listen/report`: the page's state (design.md §7: Ready, Needs a
-/// tap, or paused from the lock screen), its audio output (§5.2), and
+/// `POST /listen/report`: the page's state (Ready, Needs a
+/// tap, or paused from the lock screen), its audio output, and
 /// diagnostic events, which go to the server log.
 async fn report(State(state): State<ListenState>, headers: HeaderMap, body: String) -> Response {
     let Some((device, name)) = state.device(&headers).await else {
@@ -739,7 +739,7 @@ async fn report(State(state): State<ListenState>, headers: HeaderMap, body: Stri
 }
 
 /// `POST /listen/offer`: the device's SDP offer, answered with the server's
-/// (design.md §6.1a). The SDP itself is never logged.
+/// SDP answer. The SDP itself is never logged.
 async fn offer(
     State(state): State<ListenState>,
     Extension(client): Extension<Client>,

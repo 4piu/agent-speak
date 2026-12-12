@@ -1,4 +1,4 @@
-//! How agents address devices (design.md §5): by the ID, display name or
+//! How agents address devices: by the ID, display name or
 //! tag the user chose, never by a hardware identity or an address.
 //!
 //! - `device: "kitchen-tablet"` is one device, by its ID or, failing that,
@@ -7,7 +7,7 @@
 //!   of the two: there is no implicit target (a failover system may come
 //!   later).
 //! - Agents see only the devices that can play now.
-//! - A call reaches only the devices assigned to its workspace (§11.2). A
+//! - A call reaches only the devices assigned to its workspace. A
 //!   device outside it fails exactly like an unknown name, so an agent can't
 //!   probe for devices it isn't allowed to use.
 //! - Nothing listening is its own error, naming the selector. There's no
@@ -108,7 +108,7 @@ impl Device {
 
 /// The devices a workspace's agents may use: those assigned to it. A
 /// server output with no saved settings has no row to assign yet, and
-/// counts as in the default workspace (design.md §11.2).
+/// counts as in the default workspace.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Allowed {
     /// Without a store (stdio, desktop): everything.
@@ -232,7 +232,7 @@ pub fn resolve<'a>(
     }
 }
 
-/// Saved settings for one server output (design.md §5.1): from the
+/// Saved settings for one server output: from the
 /// profile without `--web`, from the store with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputOverride {
@@ -366,7 +366,7 @@ type Discover = dyn Fn() -> Vec<OutputDevice> + Send + Sync;
 /// The last look at the host's outputs, and when it was taken.
 type Discovered = Arc<Mutex<Option<(Instant, Arc<[OutputDevice]>)>>>;
 
-/// The two device groups' switches on Devices (design.md §8): off, a
+/// The two device groups' switches on Devices: off, a
 /// group's devices are out of agents' reach. Both start on.
 #[derive(Debug)]
 pub struct DeviceGroups {

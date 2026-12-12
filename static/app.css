@@ -1,5 +1,5 @@
 /* Agent Speak web UI. Colours are custom properties with a light and a dark
-   set; Auto (no data-theme) follows the system. Values from the mockup. */
+   set; Auto (no data-theme) follows the system. */
 
 :root {
   color-scheme: light;
@@ -278,7 +278,7 @@ main h1 { margin: 0; font-size: 28px; font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 
-/* ---- Signed-in pages: the mockup's Components board ---- */
+/* ---- Signed-in pages: shared components ---- */
 
 .mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
 .display { font-family: "Space Grotesk", Inter, sans-serif; }
@@ -288,7 +288,7 @@ main h1 { margin: 0; font-size: 28px; font-weight: 600; }
 .icon { flex: none; }
 form.inline-form { display: contents; }
 
-/* Header: logo, tabs, then the actions (design.md §8). */
+/* Header: logo, tabs, then the actions. */
 .shell { min-height: 100%; }
 .app-header { background: var(--surface); border-bottom: 1px solid var(--border); }
 .app-header-inner { display: flex; align-items: center; gap: 8px 20px; flex-wrap: wrap; padding: 12px 24px; min-height: 40px; }
@@ -705,7 +705,7 @@ a.wide-button:hover { color: var(--text); }
 .tag-pick input:checked + span svg:last-child { display: inline; }
 .tag-pick input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-/* Devices: group switches, badges, this browser (design.md §8). */
+/* Devices: group switches, badges, this browser. */
 .group-title { display: flex; align-items: center; gap: 12px; }
 .switch.small { width: 40px; height: 24px; border-radius: 12px; }
 .switch.small::after { top: 3px; left: 3px; width: 18px; height: 18px; }
@@ -748,7 +748,7 @@ a.wide-button:hover { color: var(--text); }
   .settings .fold-card > summary .tile { display: none; }
 }
 
-/* Workspaces (design.md §11.3) */
+/* Workspaces */
 .ws-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ws-title .icon-btn.small { width: 24px; height: 24px; flex: none; }
 .icon-btn.small { width: 28px; height: 28px; border: 0; background: none; color: var(--muted); }
@@ -771,7 +771,7 @@ a.wide-button:hover { color: var(--text); }
 .pill.locked { cursor: default; }
 .pills form { display: contents; }
 
-/* Connect agent: Limit access to (design.md §11.2) */
+/* Connect agent: Limit access to */
 .limit-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .check { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; font-weight: 500; cursor: pointer; position: relative; }
 .check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -799,7 +799,7 @@ button.check[aria-checked="true"] .box svg { visibility: visible; }
 button.check:focus-visible .box { box-shadow: 0 0 0 3px var(--accent-ring); }
 .select[data-disabled] { opacity: .5; pointer-events: none; }
 
-/* Settings › Engines (design.md §9) */
+/* Settings › Engines */
 .engines { display: flex; flex-direction: column; gap: 14px; }
 .engine-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .engine-row .two { flex: 1 1 200px; display: flex; flex-direction: column; gap: 2px; }
@@ -955,7 +955,7 @@ wa-number-input.number::part(input) { text-align: right; font-variant-numeric: t
 /* A dropdown entry that opens a page, set apart from the choices */
 wa-option.more { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; color: var(--accent); }
 
-/* UI review 2026-12-12: Web Awesome at the app's sizes and spacing */
+/* Web Awesome at the app's sizes and spacing */
 :root, .wa-dark, .wa-light { --wa-font-size-scale: 0.875; } /* 14px text, as the app */
 .setting-row > .text { flex: 1 1 auto; min-width: 6em; }
 .setting-row wa-select { flex: 0 1 240px; min-width: 0; }

@@ -71,7 +71,7 @@ pub struct WebSetup {
     pub webrtc: crate::web::webrtc::WebRtcOptions,
     /// Shown in Settings › Server; set when the server starts.
     pub data_dir: std::path::PathBuf,
-    /// Uploaded sounds (design.md §9).
+    /// Uploaded sounds.
     pub audio_dir: std::path::PathBuf,
 }
 
@@ -204,7 +204,7 @@ impl HttpMcpServer {
                     shutdown: cancellation.child_token(),
                 };
                 // Changes another process (the CLI) commits take effect
-                // here without a restart (design.md §9, MT-26).
+                // here without a restart.
                 tokio::spawn(crate::web::settings::follow_store(
                     setup.store.clone(),
                     setup.settings.clone(),
@@ -237,7 +237,7 @@ impl HttpMcpServer {
             write_private_json(path, &descriptor)?;
         }
         for address in &bound {
-            // Facts only: the protocol of each address, no judgement (design.md §13.1).
+            // Facts only: the protocol of each address, no judgement.
             eprintln!("listening on http://{address}{path} (HTTP)");
         }
         let mut servers = tokio::task::JoinSet::new();

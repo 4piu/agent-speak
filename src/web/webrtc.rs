@@ -1,4 +1,4 @@
-//! Receive-only WebRTC for browser devices (design.md §6.1a), with str0m.
+//! Receive-only WebRTC for browser devices, with str0m.
 //!
 //! Every session shares one UDP socket. The server is an ICE-lite peer, so
 //! the browser does the checks, and each datagram goes to the session whose
@@ -13,7 +13,7 @@
 //! two-byte length, then the datagram) and is routed like UDP. A connection
 //! no session claims within `UNCLAIMED_TCP` is closed.
 //!
-//! Liveness, from the prototype (poc-findings.md): ICE-lite marks a pair
+//! Liveness, from the prototype: ICE-lite marks a pair
 //! dead after 15 s without a browser check, but a backgrounded tab can
 //! resume, so a session only closes after nothing has arrived from the
 //! browser for `silence` and then a further `grace` period.

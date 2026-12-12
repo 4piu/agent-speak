@@ -31,7 +31,7 @@ pub struct SystemVoice {
 }
 
 /// An installed engine started with `provider_options`, speaking with
-/// `utterance_options`: what a workspace's voice comes to (design.md §9).
+/// `utterance_options`: what a workspace's voice comes to.
 /// Workspaces whose voices start an engine the same way share one process.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineVoice {

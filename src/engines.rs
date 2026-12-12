@@ -1,5 +1,4 @@
-//! Our UtterPipe engines, installed from Settings (design.md §9;
-//! security-model.md §9.1).
+//! Our UtterPipe engines, installed from Settings.
 //!
 //! The browser only names an engine. Which versions exist, where they're
 //! downloaded from and what they must hash to are built into Agent Speak
@@ -56,7 +55,7 @@ pub struct Asset {
 }
 
 /// The engines Agent Speak can install. Updating a version or a hash means
-/// a new Agent Speak release (security-model.md §9.1).
+/// a new Agent Speak release.
 pub const MANIFEST: &[EngineRelease] = &[
     EngineRelease {
         slug: "espeak-ng",
@@ -357,7 +356,7 @@ pub fn settings() -> EngineSettings {
 }
 
 /// What a workspace's voice comes to: the engine's start options and the
-/// options each utterance carries (design.md §9). eSpeak NG and
+/// options each utterance carries. eSpeak NG and
 /// OpenAI-compatible take the voice per utterance; Pocket TTS fixes it
 /// when it starts, so each Pocket voice is its own process.
 pub fn engine_voice(
@@ -942,7 +941,7 @@ mod tests {
         }
     }
 
-    /// design.md §9: eSpeak NG and OpenAI-compatible take the voice per
+    /// eSpeak NG and OpenAI-compatible take the voice per
     /// utterance, so every voice shares one process; Pocket TTS fixes it at
     /// start, so each of its voices is a process of its own.
     #[test]
@@ -1156,7 +1155,7 @@ if shutdown: write({{'kind':'response','id':shutdown['id'],'result':{{'accepted'
         )
     }
 
-    /// security-model.md §9.1: a download is used only if it matches the
+    /// A download is used only if it matches the
     /// hash built in, and only after the engine starts and speaks our
     /// protocol; until then the version in use stays in use.
     #[test]

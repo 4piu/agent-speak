@@ -2,7 +2,7 @@
 //!
 //! Holds identities and credentials: users, workspaces, agent tokens,
 //! devices and their tags, sign-in sessions, setup codes, and an append-only
-//! audit log (design.md §9, §11; security-model.md §6, §9, §11). Settings
+//! audit log. Settings
 //! edited in the web UI live in a separate TOML layer, not here.
 //!
 //! Secrets are never stored: only their SHA-256. All access to owned rows goes
@@ -25,13 +25,12 @@ pub use policy::{DevicePlayback, NewItem, SoundItem, SoundKind, Soundboard, Work
 
 const DATABASE_FILE: &str = "agent-speak.db";
 
-/// Prefixes make leaked secrets greppable and matchable by secret scanners
-/// (security-model.md §6).
+/// Prefixes make leaked secrets greppable and matchable by secret scanners.
 pub const AGENT_TOKEN_PREFIX: &str = "ask_agent_";
 pub const DEVICE_CREDENTIAL_PREFIX: &str = "ask_device_";
 pub const SESSION_PREFIX: &str = "ask_session_";
 
-/// The workspace every user has; phase 1 has only this one.
+/// The workspace every user has.
 pub const DEFAULT_WORKSPACE: &str = "default";
 
 /// The user first run creates.
@@ -91,11 +90,11 @@ pub fn clean_label(label: &str) -> Result<String> {
     }
 }
 
-/// Workspace IDs that stay free for URL paths (design.md §11.5).
+/// Workspace IDs that stay free for URL paths.
 const RESERVED_SLUGS: &[&str] = &["w", "api", "admin"];
 
 /// A workspace ID: `[a-z][a-z0-9-]{0,31}`, no trailing or double hyphen,
-/// not reserved (design.md §11.5).
+/// not reserved.
 pub fn valid_slug(slug: &str) -> bool {
     let bytes = slug.as_bytes();
     (1..=32).contains(&bytes.len())
@@ -290,8 +289,8 @@ CREATE TABLE workspaces (
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
-    -- Agents without a token act as this workspace's guest (security-model.md
-    -- §6.2). At most one workspace takes guests, so a tokenless request has
+    -- Agents without a token act as this workspace's guest. At most one
+    -- workspace takes guests, so a tokenless request has
     -- exactly one place to go.
     guest_agents INTEGER NOT NULL DEFAULT 0 CHECK (guest_agents IN (0, 1)),
     created_at INTEGER NOT NULL,
@@ -301,7 +300,7 @@ CREATE TABLE workspaces (
 CREATE UNIQUE INDEX workspaces_one_guest ON workspaces (guest_agents) WHERE guest_agents = 1;
 
 -- The device names and tags a workspace's agents may use. No rows means all
--- of the user's devices (design.md §11).
+-- of the user's devices.
 CREATE TABLE workspace_selectors (
     workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     kind         TEXT NOT NULL CHECK (kind IN ('device', 'tag')),
@@ -327,7 +326,7 @@ CREATE UNIQUE INDEX agent_tokens_live_name ON agent_tokens (workspace_id, name) 
 
 -- Browser devices belong to a user and hold a listen-only credential. Server
 -- outputs belong to the installation, are assigned to a user, and are known
--- by a stable hardware ID (design.md §5.1, §11).
+-- by a stable hardware ID.
 CREATE TABLE devices (
     id              INTEGER PRIMARY KEY,
     user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -387,7 +386,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 ALTER TABLE devices ADD COLUMN label TEXT
     CHECK (label IS NULL OR length(label) BETWEEN 1 AND 64);
 "#,
-    // Workspaces are boundaries (2026-12-11, design.md §11): `name` is the
+    // Workspaces are boundaries: `name` is the
     // fixed slug, unique on the server, `label` the display name. Agent
     // tokens and devices belong to the user and are assigned to workspaces;
     // any number of workspaces may take guests. The selector lists become
@@ -413,7 +412,7 @@ CREATE TABLE agent_tokens_v3 (
     last_used_from TEXT,
     revoked_at     INTEGER,
     -- Set by "Limit access to": the token's only workspace, and its connect
-    -- command names it (design.md §11.2).
+    -- command names it.
     limited_to     INTEGER REFERENCES workspaces(id) ON DELETE SET NULL
 );
 INSERT INTO agent_tokens_v3
@@ -447,24 +446,24 @@ INSERT INTO device_workspaces (device_id, workspace_id)
                   WHERE s.workspace_id = w.id AND s.kind = 'tag' AND t.device_id = d.id);
 DROP TABLE workspace_selectors;
 "#,
-    // 4: history per workspace (design.md §11.3): keep speech text, and
+    // 4: history per workspace: keep speech text, and
     // for how long; off keeps who, when and where for a day.
     r#"
 ALTER TABLE workspaces ADD COLUMN keep_text INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE workspaces ADD COLUMN retention_seconds INTEGER NOT NULL DEFAULT 86400;
 "#,
-    // 5: a voice per workspace (design.md §9): an installed engine and one
+    // 5: a voice per workspace: an installed engine and one
     // of its voices; none speaks with the profile file's engine.
     r#"
 ALTER TABLE workspaces ADD COLUMN voice_engine TEXT;
 ALTER TABLE workspaces ADD COLUMN voice_id TEXT;
 "#,
     // 6: which browser a sign-in is ("Firefox on Linux"), for Settings ›
-    // Account's signed-in list (design.md §10.2).
+    // Account's signed-in list.
     r#"
 ALTER TABLE sessions ADD COLUMN browser TEXT;
 "#,
-    // 7: one store (design.md §9): server settings, what a workspace's
+    // 7: one store: server settings, what a workspace's
     // agents may play and how loud, each device's playback, soundboards.
     r#"
 CREATE TABLE settings (
@@ -562,7 +561,7 @@ pub struct DeviceIdentity {
 }
 
 /// An agent token, once checked: who it belongs to. Which workspace a call
-/// acts in is resolved per call (design.md §11.1).
+/// acts in is resolved per call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AgentIdentity {
     pub user: UserId,
@@ -577,7 +576,7 @@ pub enum Principal {
     Guest,
 }
 
-/// Why a call has no workspace (design.md §11.1). An unknown workspace
+/// Why a call has no workspace. An unknown workspace
 /// and one the caller isn't assigned to are the same answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WorkspaceRefusal {
@@ -606,7 +605,7 @@ impl WorkspaceRefusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
     pub id: WorkspaceId,
-    /// The fixed ID agents use (design.md §11.5).
+    /// The fixed ID agents use.
     pub slug: String,
     /// The display name.
     pub name: String,
@@ -818,7 +817,7 @@ impl Store {
     }
 
     /// The owner every server has: created on first use, with no password,
-    /// a `default` workspace and guest agents on (security-model.md §6.1).
+    /// a `default` workspace and guest agents on.
     pub fn ensure_owner(&self) -> Result<User> {
         if let Some(user) = self.users()?.into_iter().next() {
             return Ok(user);
@@ -1007,7 +1006,7 @@ impl Store {
         })
     }
 
-    /// The workspace a call acts in (design.md §11.1): the address's, else
+    /// The workspace a call acts in: the address's, else
     /// the `workspace` argument's, else the default. A guest is the owner's;
     /// it reaches only workspaces with guest access on.
     pub fn resolve_workspace(
@@ -1106,7 +1105,7 @@ impl Store {
         Ok(users)
     }
 
-    /// The user, while there is exactly one (design.md §10.2): signing in
+    /// The user, while there is exactly one: signing in
     /// then asks only for the password.
     pub fn only_user(&self) -> Result<Option<User>> {
         let mut users = self.users()?;
@@ -1656,7 +1655,7 @@ impl<'a> UserScope<'a> {
         free_slug(&self.store.lock(), &slug_from(name))
     }
 
-    /// Create a workspace. The slug is fixed from now on (design.md §11.5).
+    /// Create a workspace. The slug is fixed from now on.
     pub fn create_workspace(&self, name: &str, slug: &str, actor: &str) -> Result<Workspace> {
         let name = clean_label(name)?;
         if !valid_slug(slug) {
@@ -1705,8 +1704,7 @@ impl<'a> UserScope<'a> {
     }
 
     /// Create an agent token; the secret is returned once and only its hash
-    /// kept. It joins the default workspace, or only `limited_to`
-    /// (design.md §11.2).
+    /// kept. It joins the default workspace, or only `limited_to`.
     pub fn create_token(
         &self,
         name: &str,
@@ -1805,7 +1803,7 @@ impl<'a> UserScope<'a> {
     /// Rename an agent. Its key, workspaces and history stay; the agent
     /// itself never sees the name.
     pub fn rename_token(&self, name: &str, new_name: &str, actor: &str) -> Result<()> {
-        // A display name only: the agent never sees it (design.md §11).
+        // A display name only: the agent never sees it.
         let new_name = clean_label(new_name)?;
         let new_name = new_name.as_str();
         let mut connection = self.store.lock();
@@ -1856,7 +1854,7 @@ impl<'a> UserScope<'a> {
     }
 
     /// A single-use code that makes another browser one of this user's
-    /// devices (design.md §7). Returned once, for display.
+    /// devices. Returned once, for display.
     pub fn create_setup_code(&self) -> Result<Secret> {
         let mut bytes = [0_u8; 10];
         getrandom::fill(&mut bytes).map_err(io::Error::other)?;
@@ -1956,7 +1954,7 @@ impl<'a> UserScope<'a> {
     }
 
     /// Record a server output, assigned to this user. New outputs start
-    /// switched off (design.md §5.1).
+    /// switched off.
     pub fn add_server_output(&self, name: &str, hardware_id: &str) -> Result<Device> {
         self.insert_device(DeviceKind::Server, name, None, Some(hardware_id), &[])
     }
@@ -2050,7 +2048,7 @@ impl<'a> UserScope<'a> {
         Ok(devices)
     }
 
-    /// Save one server output's settings, by hardware ID (design.md §5.1):
+    /// Save one server output's settings, by hardware ID:
     /// created the first time they're changed, kept while the hardware is
     /// unplugged. Hiding switches it off.
     pub fn save_server_output(&self, settings: &ServerOutputSettings) -> Result<()> {
@@ -2096,7 +2094,7 @@ impl<'a> UserScope<'a> {
             .map_err(|error| unique_violation(error, || format!("device `{}`", settings.name)))?;
         if existing.is_none() {
             // Until its first save an output counted as in the default
-            // workspace; saving keeps it there (design.md §11.2).
+            // workspace; saving keeps it there.
             assign_to_default(&transaction, self.user, id)?;
         }
         transaction.execute("DELETE FROM device_tags WHERE device_id = ?1", params![id])?;
@@ -2254,7 +2252,7 @@ impl WorkspaceScope<'_> {
         Ok(())
     }
 
-    /// Change the display name; the slug stays (design.md §11.5).
+    /// Change the display name; the slug stays.
     pub fn rename(&self, name: &str, actor: &str) -> Result<()> {
         let name = clean_label(name)?;
         self.change(
@@ -2336,7 +2334,7 @@ impl WorkspaceScope<'_> {
         )
     }
 
-    /// Keep speech text, and for how long (design.md §11.3).
+    /// Keep speech text, and for how long.
     pub fn set_history(&self, history: HistoryPolicy, actor: &str) -> Result<()> {
         let mut connection = self.store.lock();
         let transaction = connection.transaction()?;
@@ -2469,7 +2467,7 @@ impl WorkspaceScope<'_> {
     }
 
     /// Put an agent in this workspace, or take it out. An agent limited to
-    /// one workspace stays where it is (design.md §11.2).
+    /// one workspace stays where it is.
     pub fn set_agent(&self, name: &str, on: bool, actor: &str) -> Result<()> {
         let mut connection = self.store.lock();
         let transaction = connection.transaction()?;
@@ -2556,7 +2554,7 @@ mod tests {
         let (store, alice, bob) = store_with_two_users();
         assert!(store.user(alice.id).workspace(DEFAULT_WORKSPACE).is_ok());
         // Slugs are unique on the server, so a second user's default
-        // workspace gets the next free one (design.md §11.5).
+        // workspace gets the next free one.
         let bobs = store
             .user(bob.id)
             .default_workspace()
@@ -2972,7 +2970,7 @@ mod tests {
         assert!(connection.execute("DELETE FROM audit_log", []).is_err());
     }
 
-    /// design.md §11.1: the address pins, else the argument, else the
+    /// The address pins, else the argument, else the
     /// default; assignment is the boundary, and an unassigned workspace
     /// looks like one that doesn't exist.
     #[test]
@@ -3063,8 +3061,7 @@ mod tests {
         );
     }
 
-    /// design.md §11.2 and §11.5.
-    /// design.md §9: a workspace speaks with the profile file's engine
+    /// A workspace speaks with the profile file's engine
     /// until it picks an installed engine and voice, which it keeps.
     #[test]
     fn a_workspace_keeps_its_voice_and_starts_on_the_profile_engine() {
@@ -3095,7 +3092,7 @@ mod tests {
     }
 
     /// An engine (or a Pocket TTS voice) can't be removed while a
-    /// workspace speaks with it, chosen or through OS default (§9).
+    /// workspace speaks with it, chosen or through OS default.
     #[test]
     fn an_engine_is_used_by_workspaces_on_it_and_on_os_default_when_that_is_it() {
         let store = Store::open_in_memory().unwrap();

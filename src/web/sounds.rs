@@ -1,4 +1,4 @@
-//! The audio folder (design.md §9): uploaded sounds, checked by decoding
+//! The audio folder: uploaded sounds, checked by decoding
 //! and stored under names the server chooses, never the uploader's.
 
 use std::{
@@ -104,7 +104,7 @@ pub fn path(folder: &Path, file: &str) -> Option<PathBuf> {
 }
 
 /// The profile's audio cues, moved once into an ordinary soundboard named
-/// "Imported" that every workspace may play from (design.md §9). Sounds
+/// "Imported" that every workspace may play from. Sounds
 /// are copied into the audio folder. Returns how many items it holds.
 pub fn import_profile_cues(
     store: &Store,
@@ -207,7 +207,7 @@ mod tests {
     }
 
     /// The profile's audio cues become an ordinary board, "Imported", that
-    /// every workspace plays from, so agents keep what they had (§9).
+    /// every workspace plays from, so agents keep what they had.
     #[test]
     fn profile_cues_become_an_ordinary_board() {
         let directory = tempfile::tempdir().unwrap();
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
 
-    /// Uploads (design.md §9): decoded and checked against the server's
+    /// Uploads: decoded and checked against the server's
     /// limits, and kept under a name the server chose.
     #[test]
     fn an_upload_is_checked_and_named_by_the_server() {

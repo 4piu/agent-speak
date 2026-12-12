@@ -10,7 +10,7 @@
 <script src="/static/player.js" defer></script>
 {% endblock %}
 {% block body %}
-{# One app (design.md §8): links and forms swap only #app-main, so this
+{# One app: links and forms swap only #app-main, so this
    shell, its audio elements and its feed live across pages. #}
 <div class="shell" hx-ext="sse" sse-connect="/events" hx-boost="true" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">
 <header class="app-header">

@@ -957,7 +957,7 @@ retries = 2
         );
     }
 
-    /// Playing any local file an agent names was removed (design.md §9):
+    /// Playing any local file an agent names was removed:
     /// existing profiles saying `false` still load, `true` is refused
     /// rather than quietly ignored.
     #[test]
