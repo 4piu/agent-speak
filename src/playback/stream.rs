@@ -488,8 +488,8 @@ mod tests {
         // ~20 frames in 400 ms, not three times that.
         assert!((15..=26).contains(&encoded), "{encoded} frames encoded");
         // Every connection gets the same frames. They're drained one after
-        // another while the encoder keeps going, so a later one may hold a
-        // frame or two more: compare what they all have.
+        // another while the encoder keeps going, so the earlier ones then
+        // catch up to the last frame any of them saw.
         let mut heard = Vec::new();
         for receiver in &mut receivers {
             let packets = collect(receiver, Duration::from_millis(1)).await;
@@ -500,12 +500,26 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
         }
-        let shortest = heard.iter().map(Vec::len).min().unwrap();
-        assert!(shortest > 5, "{heard:?}");
-        for timestamps in &heard {
-            assert_eq!(timestamps[..shortest], heard[0][..shortest]);
-            assert!(timestamps.len() - shortest <= 2, "{heard:?}");
+        let last = heard
+            .iter()
+            .filter_map(|timestamps| timestamps.last())
+            .max()
+            .copied();
+        let last = last.unwrap();
+        for (receiver, timestamps) in receivers.iter_mut().zip(&mut heard) {
+            while timestamps.last() < Some(&last) {
+                let packet = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                timestamps.push(packet.timestamp);
+            }
         }
+        assert!(heard[0].len() > 5, "{heard:?}");
+        assert!(
+            heard.iter().all(|timestamps| *timestamps == heard[0]),
+            "{heard:?}"
+        );
     }
 
     #[tokio::test]
