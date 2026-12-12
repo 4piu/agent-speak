@@ -790,7 +790,10 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert!(head.contains("cache-control: no-store"));
     assert!(page.contains("<svg"), "a QR code");
     // Done goes back to where Add was pressed: Activity, or Devices.
-    assert!(page.contains(r#"<a class="button" href="/">Done</a>"#), "{page}");
+    assert!(
+        page.contains(r#"<a class="button" href="/">Done</a>"#),
+        "{page}"
+    );
     let (_, _, from_devices) = post("/devices/add", &form(&session), "from=devices");
     assert!(
         from_devices.contains(r#"<a class="button" href="/devices">Done</a>"#),

@@ -814,7 +814,11 @@ async fn add_device(
     headers: HeaderMap,
     axum::extract::Form(form): axum::extract::Form<AddDeviceForm>,
 ) -> Response {
-    let done = if form.from == "devices" { "/devices" } else { "/" };
+    let done = if form.from == "devices" {
+        "/devices"
+    } else {
+        "/"
+    };
     let session = match state
         .auth
         .require_session(&headers, client.https, "/")
