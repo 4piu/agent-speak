@@ -406,7 +406,11 @@ fn authorized(headers: &axum::http::HeaderMap, expected: &str) -> bool {
 }
 
 pub(crate) fn unauthorized_response() -> Response {
-    let mut response = (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    unauthorized_response_saying("Unauthorized")
+}
+
+pub(crate) fn unauthorized_response_saying(message: &'static str) -> Response {
+    let mut response = (StatusCode::UNAUTHORIZED, message).into_response();
     response.headers_mut().insert(
         header::WWW_AUTHENTICATE,
         axum::http::HeaderValue::from_static("Bearer"),

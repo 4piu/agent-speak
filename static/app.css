@@ -971,3 +971,5 @@ wa-number-input.number::part(input) { text-align: right; font-variant-numeric: t
 .setting-row wa-select, .history-line wa-select { min-width: 160px; }
 .check-list { gap: 12px; }
 .check-list > form { padding-block: 8px; }
+/* A dropdown entry that opens a page, set apart from the choices */
+wa-option.more { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; color: var(--accent); }

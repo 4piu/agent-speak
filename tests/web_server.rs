@@ -2171,3 +2171,41 @@ fn the_cli_edits_the_store_and_the_running_server_applies_it() {
     );
     drop(server);
 }
+
+/// An agent without a key is told it needs one (dogfooding, 2026-12-12):
+/// on `/mcp`, and on the OAuth addresses MCP clients try next, which
+/// earlier answered "cross-origin requests are not allowed".
+#[test]
+fn an_agent_without_a_key_is_told_it_needs_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let server = start(&data, &config);
+    let port = server.port;
+    // Agents without a token are refused on the default workspace.
+    assert_eq!(
+        agent_speak(&["guest", "disable"], &data, None)
+            .status
+            .code(),
+        Some(0)
+    );
+    let json = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/event-stream"),
+    ];
+    let (status, _, body) = exchange(port, "POST", "/mcp", &json, INITIALIZE);
+    assert_eq!(status, 401);
+    assert!(body.contains("needs an agent key"), "{body}");
+    for path in [
+        "/register",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-protected-resource/mcp",
+    ] {
+        let method = if path == "/register" { "POST" } else { "GET" };
+        let (status, _, body) = exchange(port, method, path, &json, "{}");
+        assert_eq!(status, 404, "{path}");
+        assert!(body.contains("needs an agent key"), "{path}: {body}");
+    }
+    drop(server);
+}

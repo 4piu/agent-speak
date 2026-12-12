@@ -176,6 +176,20 @@ struct GuardState {
 
 /// Steps 1–3 for every request; the resolved [`Client`] is attached for
 /// handlers.
+/// What an agent without a key is told, on `/mcp` and on the OAuth
+/// addresses MCP clients try next.
+pub const NEEDS_AGENT_KEY: &str = "Agent Speak needs an agent key, not a sign-in. \
+    Add this agent on the web UI's Agents page and use the command shown there; \
+    it sends the key.\n";
+
+/// Where MCP clients look for OAuth sign-in (MCP authorization spec, RFC
+/// 8414, RFC 9728, and the defaults clients fall back to).
+fn is_oauth_path(path: &str) -> bool {
+    matches!(path, "/register" | "/authorize" | "/token")
+        || path.starts_with("/.well-known/oauth-")
+        || path.starts_with("/.well-known/openid-configuration")
+}
+
 async fn guard(State(state): State<GuardState>, mut request: Request, next: Next) -> Response {
     let peer = request
         .extensions()
@@ -192,6 +206,16 @@ async fn guard(State(state): State<GuardState>, mut request: Request, next: Next
     if !WebPolicy::host_well_formed(&host) {
         tracing::info!(%host, path = request.uri().path(), "refused: malformed Host");
         return refuse(StatusCode::BAD_REQUEST, "malformed Host header\n");
+    }
+    // MCP clients without a key try OAuth sign-in next; say plainly that
+    // agents use keys instead. Answered before the origin check: these
+    // requests change nothing.
+    if is_oauth_path(request.uri().path()) {
+        tracing::info!(
+            path = request.uri().path(),
+            "refused: an agent tried OAuth sign-in"
+        );
+        return refuse(StatusCode::NOT_FOUND, NEEDS_AGENT_KEY);
     }
     let is_mcp = request.uri().path() == "/mcp" || request.uri().path().starts_with("/mcp/");
     let changes_state = !matches!(*request.method(), Method::GET | Method::HEAD);
@@ -335,7 +359,7 @@ async fn require_agent(State(auth): State<McpAuth>, mut request: Request, next: 
             });
             next.run(request).await
         }
-        None => crate::http::unauthorized_response(),
+        None => crate::http::unauthorized_response_saying(NEEDS_AGENT_KEY),
     }
 }
 

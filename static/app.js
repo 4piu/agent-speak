@@ -558,6 +558,13 @@ document.addEventListener("change", (event) => {
     const form = control.closest("form");
     const field = form?.querySelector(`input[type="hidden"][name="${control.dataset.bind}"]`);
     if (!field) return;
+    // An entry that opens a page (Voice › More voices…) keeps the choice.
+    const link = control.querySelector?.(`wa-option[value="${CSS.escape(control.value)}"][data-href]`);
+    if (link) {
+      control.value = field.value;
+      location.assign(link.dataset.href);
+      return;
+    }
     const toggle = control.localName === "wa-checkbox" || control.localName === "wa-switch";
     field.value = toggle ? (control.checked ? "1" : "0") : control.value;
     form.requestSubmit();

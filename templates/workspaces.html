@@ -64,9 +64,9 @@
 <form method="post" action="/workspaces/{{ workspace.slug }}/voice"><input type="hidden" name="voice" value="{% for choice in workspace.voice_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
 <wa-select data-bind="voice" aria-label="Voice" value="{% for choice in workspace.voice_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
 {% for choice in workspace.voice_choices %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
+{% if workspace.more_voices %}<wa-option class="more" value="more-voices" data-href="/settings?open=engines&amp;edit=pocket-tts#engines">More voices…</wa-option>{% endif %}
 </wa-select></form>
 </div>{% endif %}
-{% if workspace.more_voices %}<p class="note"><a href="/settings?open=engines&amp;edit=pocket-tts#engines">More voices…</a></p>{% endif %}
 {% if let Some(note) = workspace.voice_note %}<p class="note">{{ note }}</p>{% endif %}
 <form class="slider-row" method="post" action="/workspaces/{{ workspace.slug }}/policy">
 <label class="label" for="gain-{{ workspace.slug }}">Default volume<span class="info" title="When an agent sets no volume." aria-label="About default volume" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label>
