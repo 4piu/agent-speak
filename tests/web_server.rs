@@ -352,6 +352,20 @@ fn signing_in_and_out_of_the_web_ui() {
     let (status, head) = request(port, "GET", "/static/app.css", &[], "");
     assert_eq!(status, 200);
     assert!(head.contains("content-type: text/css"));
+    // The app's icon (the VS Code extension's) shows on the sign-in page
+    // too, and on an iPhone's home screen.
+    for (path, kind) in [
+        ("/static/icon.svg", "image/svg+xml"),
+        ("/favicon.ico", "image/svg+xml"),
+        ("/apple-touch-icon.png", "image/png"),
+    ] {
+        let (status, head) = request(port, "GET", path, &[], "");
+        assert_eq!(status, 200, "{path}");
+        assert!(
+            head.contains(&format!("content-type: {kind}")),
+            "{path}: {head}"
+        );
+    }
 
     // Wrong password, and a sign-in posted from another site.
     assert_eq!(

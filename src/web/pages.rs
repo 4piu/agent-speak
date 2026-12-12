@@ -305,7 +305,8 @@ fn anchor(prefix: &str, key: &str) -> String {
 pub fn icon(name: &str, size: u32) -> String {
     let body = match name {
         "logo" => {
-            r#"<path d="M4 9v6"/><path d="M8 6v12"/><path d="M12 3v18"/><path d="M16 7v10"/><path d="M20 10v4"/>"#
+            // static/icon.svg's bubble and bars, scaled from its 256 grid.
+            r#"<g transform="translate(-3.94 -4.81) scale(.125)" stroke-width="16"><path d="M100.5 57H154.5A56 56 0 0 1 210.5 113V134.5A56 56 0 0 1 154.5 190.5H106L67.5 212V186C67.5 172 44.5 162 44.5 134.5V113A56 56 0 0 1 100.5 57Z"/><path d="M98 114V139M157.5 114V139M128 93V158"/></g>"#
         }
         "stop" => r#"<rect x="6" y="6" width="12" height="12" rx="1.5"/>"#,
         // The listening page (Listen* boards).

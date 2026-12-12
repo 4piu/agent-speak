@@ -393,6 +393,22 @@ async fn app_css() -> Response {
     )
 }
 
+async fn icon_svg() -> Response {
+    static_file(include_str!("../../static/icon.svg"), "image/svg+xml")
+}
+
+/// iOS home-screen icon: square, as iOS rounds the corners itself.
+async fn apple_touch_icon() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_bytes!("../../static/apple-touch-icon.png").as_slice(),
+    )
+        .into_response()
+}
+
 async fn theme_js() -> Response {
     static_file(
         include_str!("../../static/theme.js"),
@@ -432,6 +448,11 @@ pub fn router(
         .merge(app)
         .route("/static/app.css", get(app_css))
         .route("/static/theme.js", get(theme_js))
+        // The app's icon, the same as the VS Code extension's; public, like
+        // the stylesheet, so the sign-in page has it too.
+        .route("/static/icon.svg", get(icon_svg))
+        .route("/favicon.ico", get(icon_svg))
+        .route("/apple-touch-icon.png", get(apple_touch_icon))
         .merge(pages)
         .merge(mcp)
         .fallback(not_found)
