@@ -5,3 +5,4 @@ import "./components/option/option.js";
 import "./components/select/select.js";
 import "./components/slider/slider.js";
 import "./components/switch/switch.js";
+import "./components/tooltip/tooltip.js";

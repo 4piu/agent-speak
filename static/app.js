@@ -522,3 +522,71 @@ fitNav();
 document.querySelector(".app-nav")?.addEventListener("scroll", fitNav, { passive: true });
 document.addEventListener("htmx:afterSettle", fitNav);
 window.addEventListener("resize", fitNav);
+
+// Info icons (.info with a title): a wa-tooltip, shown at once on mouse
+// hover and on keyboard focus, and toggled by a click or tap, which is
+// how phones open it. A tap elsewhere or Escape closes it. The title stays
+// in the markup as the text, and the fallback without this script.
+let infoCount = 0;
+function upgradeInfo(icon) {
+  const text = icon.getAttribute("title");
+  if (!text) return;
+  if (!icon.id) icon.id = `info-${++infoCount}`;
+  const tip = document.createElement("wa-tooltip");
+  tip.setAttribute("for", icon.id);
+  tip.setAttribute("trigger", "manual");
+  tip.textContent = text;
+  icon.removeAttribute("title");
+  icon.after(tip);
+}
+function upgradeInfos(root) {
+  if (root.matches?.(".info[title]")) upgradeInfo(root);
+  root.querySelectorAll?.(".info[title]").forEach(upgradeInfo);
+}
+upgradeInfos(document);
+new MutationObserver((changes) => {
+  for (const change of changes) change.addedNodes.forEach(upgradeInfos);
+}).observe(document.body, { childList: true, subtree: true });
+
+const tipOf = (icon) => icon?.nextElementSibling?.localName === "wa-tooltip" ? icon.nextElementSibling : null;
+const pinned = new WeakSet();
+function setTip(icon, open) {
+  const tip = tipOf(icon);
+  if (tip && tip.open !== open) tip.open = open;
+}
+function closePinned(except) {
+  document.querySelectorAll(".info").forEach((icon) => {
+    if (icon !== except && pinned.has(icon)) { pinned.delete(icon); setTip(icon, false); }
+  });
+}
+document.addEventListener("pointerover", (event) => {
+  const icon = event.target.closest?.(".info");
+  if (icon && event.pointerType === "mouse") setTip(icon, true);
+});
+document.addEventListener("pointerout", (event) => {
+  const icon = event.target.closest?.(".info");
+  if (icon && event.pointerType === "mouse" && !icon.contains(event.relatedTarget) && !pinned.has(icon)) setTip(icon, false);
+});
+document.addEventListener("click", (event) => {
+  const icon = event.target.closest?.(".info");
+  if (!icon) { closePinned(null); return; }
+  // Inside a label, a tap would otherwise focus the field (and on a
+  // phone open its keyboard).
+  event.preventDefault();
+  closePinned(icon);
+  if (pinned.has(icon)) { pinned.delete(icon); setTip(icon, false); }
+  else { pinned.add(icon); setTip(icon, true); }
+});
+document.addEventListener("keydown", (event) => {
+  const icon = event.target.closest?.(".info");
+  if (event.key === "Escape") { closePinned(null); if (icon) setTip(icon, false); return; }
+  if (icon && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); icon.click(); }
+});
+document.addEventListener("focusin", (event) => {
+  const icon = event.target.closest?.(".info");
+  if (icon?.matches(":focus-visible")) setTip(icon, true);
+});
+document.addEventListener("focusout", (event) => {
+  const icon = event.target.closest?.(".info");
+  if (icon && !pinned.has(icon)) setTip(icon, false);
+});

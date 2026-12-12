@@ -966,6 +966,8 @@ wa-option.more { border-top: 1px solid var(--border); margin-top: 4px; padding-t
 .check-list + .pills, .check-list + .note { margin-top: 2px; }
 .slider-row { min-height: 44px; }
 @media (max-width: 560px) {
+  .slider-row { flex-wrap: wrap; }
+  .slider-row .label { flex-basis: 100%; }
   .slider-row wa-slider.volume { flex: 1; width: auto; }
   .history-line { flex-wrap: wrap; }
   .history-line wa-select { flex: 1 1 160px; }
@@ -984,3 +986,6 @@ wa-switch { --width: 48px; --height: 28px; --thumb-size: 22px; }
 wa-switch::part(control) { background: var(--switch-off); border-color: var(--switch-off); }
 wa-switch::part(thumb) { background: #fff; box-shadow: none; }
 wa-switch:state(checked)::part(control) { background: var(--accent); border-color: var(--accent); }
+/* Info tooltips (wa-tooltip): the app's text size, a readable width */
+wa-tooltip { --max-width: 260px; font-size: 13px; }
+.info { cursor: pointer; }

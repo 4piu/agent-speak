@@ -30,6 +30,7 @@ COMPONENTS = [
     "select",
     "slider",
     "switch",
+    "tooltip",
 ]
 # The theme's design tokens; native.css (which restyles every native
 # element) and the utilities are left out.

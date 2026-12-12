@@ -36,7 +36,7 @@
 <span class="info" title="{{ upload_note }}" aria-label="About uploads" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
 <span class="test-result" id="play-result-{{ board.slug }}" role="status"></span>
 <span class="spacer"></span>
-<form method="post" action="/sounds/{{ board.slug }}/delete"><button class="btn danger" type="submit">Delete board</button></form>
+<form method="post" action="/sounds/{{ board.slug }}/delete"><button class="btn danger" type="submit">{{ crate::web::pages::icon("trash", 16)|safe }}Delete board</button></form>
 </div>
 </div>
 </details>
