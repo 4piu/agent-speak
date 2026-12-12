@@ -845,3 +845,4 @@ dialog.modal p { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
 [data-theme-cycle][data-current="light"] [data-show="light"],
 [data-theme-cycle][data-current="dark"] [data-show="dark"] { display: inline-flex; }
 .pills .pill .icon { margin-right: 6px; vertical-align: -3px; }
+.command-set { display: flex; flex-direction: column; gap: 12px; }

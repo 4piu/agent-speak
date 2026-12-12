@@ -133,18 +133,27 @@ document.addEventListener("click", (event) => {
   if (copy) {
     const set = copy.closest("[data-commands]") || document;
     const shown = set.querySelector("[data-command]:not([hidden])");
-    if (shown && navigator.clipboard) {
-      navigator.clipboard.writeText(shown.textContent).then(() => {
-        copy.querySelector("[data-copy-icon]").hidden = true;
-        copy.querySelector("[data-copied-icon]").hidden = false;
-        copy.setAttribute("aria-label", "Copied");
-        set.querySelector("[data-copy-status]").textContent = "Copied";
-      }).catch(() => {
-        const range = document.createRange();
-        range.selectNodeContents(shown);
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-      });
+    if (!shown) return;
+    const copied = () => {
+      copy.querySelector("[data-copy-icon]").hidden = true;
+      copy.querySelector("[data-copied-icon]").hidden = false;
+      copy.setAttribute("aria-label", "Copied");
+      set.querySelector("[data-copy-status]").textContent = "Copied";
+    };
+    // The Clipboard API exists only on https and localhost; a server
+    // reached over plain http on the LAN gets the older copy command.
+    const fallback = () => {
+      if (copyByCommand(shown.textContent)) return copied();
+      const range = document.createRange();
+      range.selectNodeContents(shown);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      set.querySelector("[data-copy-status]").textContent = "Press Ctrl+C to copy";
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(shown.textContent).then(copied, fallback);
+    } else {
+      fallback();
     }
     return;
   }
@@ -171,6 +180,20 @@ document.addEventListener("click", (event) => {
     if (!menu.contains(target)) menu.removeAttribute("open");
   }
 });
+
+function copyByCommand(text) {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  let done = false;
+  try { done = document.execCommand("copy"); } catch (_) { done = false; }
+  area.remove();
+  return done;
+}
 
 function resetCopy(set) {
   const copy = set.querySelector("[data-copy-command]");
