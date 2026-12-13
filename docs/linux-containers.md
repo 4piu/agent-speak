@@ -1,8 +1,7 @@
 # Linux container audio
 
-This is an edge-case deployment note for running Agent Speak inside an
-unprivileged Linux container. Agent Speak needs ALSA device nodes and udev's
-sound-card metadata. The following LXC setup has been tested:
+To play audio from Agent Speak inside an unprivileged LXC container, pass
+through the ALSA device nodes and udev's sound-card metadata:
 
 ```ini
 lxc.cgroup2.devices.allow = c 116:* rwm

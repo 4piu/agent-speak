@@ -10,14 +10,15 @@ agent-speak serve --http 127.0.0.1:8787 --web
 ```
 
 Open <http://127.0.0.1:8787>. The first time, you're signed in automatically,
-and there's one workspace, *Default*.
+there's one workspace, *Default*, and a setup guide walks you through adding
+a device and an agent.
 
 ![The Devices page](images/devices-light.png)
 
 ## The pages
 
-- **Activity**: what's playing now and what played recently, with Skip and
-  Stop. **See all** opens the full history.
+- **Activity**: what's playing now and what played recently, with **Skip**
+  and **Stop all**. **See all** opens the full history.
 - **Devices**: where speech plays. *This computer* lists its speakers;
   *Browsers* lists phones and other browsers, and **Add phone** adds one.
   Switch each device on or off, and give it tags so agents can address
@@ -30,15 +31,18 @@ and there's one workspace, *Default*.
   what was said.
 - **Sounds**: soundboards of uploaded sounds and fixed phrases that agents
   play by name.
-- **Settings**: speech engines (install, update, choose), your password and
-  signed-in browsers, network addresses, limits, and the activity log.
+- **Settings**: speech engines (install, set up, update, remove), your
+  password and signed-in browsers, network addresses, limits, and the
+  activity log.
 
 ![The Workspaces page](images/workspaces-light.png)
 
 ## Where settings are kept
 
-In this mode, settings live in the server's data folder, not in
-[profiles](on-your-computer.md#settings-profiles):
+In this mode, settings live in the server's data folder. A
+[profile](on-your-computer.md#settings-profiles), if one is found, still
+supplies its speech engine, shown as *On this computer* in **Settings ›
+Engines**; its `[[outputs.devices]]` are ignored.
 
 | System | Data folder |
 | --- | --- |

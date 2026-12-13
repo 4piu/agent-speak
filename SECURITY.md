@@ -21,7 +21,7 @@ reproduce it. Fixes go into the latest release only.
   sites are refused, and pages can't be embedded in other sites.
 - **Your data stays private on disk.** The data folder and its files are
   readable only by your user; Agent Speak refuses to start if they aren't.
-- **History is off for spoken text** unless you turn it on for a workspace.
+- **History is off for spoken text** unless you turn it on for a workspace or in your profile.
 
 ## What it doesn't protect against
 

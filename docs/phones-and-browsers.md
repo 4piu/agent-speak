@@ -8,8 +8,8 @@ speech to it by its name or by a tag, like any other device.
 
 Pick one of these:
 
-- **On the phone:** open the server's address, sign in if you set a password,
-  and choose **Listen on this device**.
+- **On the phone:** open the server's address followed by `/listen`, sign
+  in if you set a password, name the device and tap **Listen**.
 - **From a screen that's already signed in:** on **Devices**, choose **Add
   phone**, then scan the code with the phone's camera. No camera? Choose
   **Use a code** on the phone and type the code instead. A code works once,
@@ -70,8 +70,9 @@ on its own.
    server's firewall. If the phone reaches the server through an address the
    server doesn't have (port forwarding, NAT), start it with
    `--webrtc-address` and that address.
-4. Under **Details** on the phone, the connection line shows whether it uses
-   the TCP backup route, and the diagnostics show recent events.
+4. On **Devices**, the device's connection line says whether it uses the TCP
+   backup route. On the phone, **Settings › Diagnostics** shows recent
+   events.
 
 ## Privacy
 
@@ -79,4 +80,4 @@ on its own.
   **Show what's said** is on. It never appears on the lock screen.
 - History keeps what was said only in workspaces where you turned that on.
 - Over plain HTTP, the audio is encrypted but the page and its contents are
-  not; see [Reaching it from other machines](../README.md#reaching-it-from-other-machines).
+  not; see [Reaching it from other machines](server.md#reaching-it-from-other-machines).
