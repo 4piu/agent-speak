@@ -81,15 +81,15 @@ pub enum ConfigError {
     #[error("configuration is not valid TOML: {0}")]
     Parse(#[from] toml::de::Error),
     #[error(
-        "this profile was written for an older Agent Speak (schema_version {found}); \
+        "{profile} was written for an older Agent Speak (schema_version {found}); \
          write a new one with `agent-speak config create` and copy your settings over"
     )]
-    OlderSchema { found: i64 },
+    OlderSchema { profile: String, found: i64 },
     #[error(
-        "this profile was written for a newer Agent Speak (schema_version {found}); \
+        "{profile} was written for a newer Agent Speak (schema_version {found}); \
          update Agent Speak or write a profile for this version with `agent-speak config create`"
     )]
-    NewerSchema { found: i64 },
+    NewerSchema { profile: String, found: i64 },
     #[error("could not determine the working directory for configuration discovery: {0}")]
     CurrentDirectory(#[source] io::Error),
     #[error("could not read discovered configuration layer {path}: {source}")]
@@ -220,6 +220,7 @@ fn load_discovered_config_from(
                 path: canonical_path.clone(),
                 source,
             })?;
+        check_schema_version(&layer, &canonical_path.display().to_string())?;
         let directory = canonical_path
             .parent()
             .ok_or(ConfigError::MissingParent)?
@@ -266,6 +267,23 @@ fn load_discovered_config_from(
     finish_validation(profile, Path::new("."), ConfigOrigin::Layered(sources)).map(Some)
 }
 
+/// A profile from another version fails on fields it doesn't know long
+/// before its schema_version is checked; say which version it is for.
+fn check_schema_version(table: &toml::Table, profile: &str) -> Result<(), ConfigError> {
+    let Some(found) = table
+        .get("schema_version")
+        .and_then(toml::Value::as_integer)
+    else {
+        return Ok(());
+    };
+    let profile = profile.to_owned();
+    match found.cmp(&i64::from(SCHEMA_VERSION)) {
+        std::cmp::Ordering::Less => Err(ConfigError::OlderSchema { profile, found }),
+        std::cmp::Ordering::Greater => Err(ConfigError::NewerSchema { profile, found }),
+        std::cmp::Ordering::Equal => Ok(()),
+    }
+}
+
 fn merge_tables(base: &mut toml::Table, incoming: toml::Table) {
     for (key, value) in incoming {
         match (base.get_mut(&key), value) {
@@ -310,19 +328,8 @@ pub fn parse_config(
     configuration_directory: &Path,
     origin: ConfigOrigin,
 ) -> Result<ValidatedConfig, ConfigError> {
-    // A profile from another version fails on fields it doesn't know long
-    // before its schema_version is checked; say which version it is for.
-    if let Ok(table) = toml::from_str::<toml::Table>(source)
-        && let Some(found) = table
-            .get("schema_version")
-            .and_then(toml::Value::as_integer)
-        && found != i64::from(SCHEMA_VERSION)
-    {
-        return Err(if found < i64::from(SCHEMA_VERSION) {
-            ConfigError::OlderSchema { found }
-        } else {
-            ConfigError::NewerSchema { found }
-        });
+    if let Ok(table) = toml::from_str::<toml::Table>(source) {
+        check_schema_version(&table, "this profile")?;
     }
     let profile: ProfileConfig = toml::from_str(source)?;
     finish_validation(profile, configuration_directory, origin)
@@ -786,13 +793,22 @@ profile_name = "local"
 default_target = "system"
 "#;
         let error = parse_config(older, Path::new("."), ConfigOrigin::BuiltInDefaults).unwrap_err();
-        assert!(matches!(error, ConfigError::OlderSchema { found: 1 }));
+        assert!(matches!(error, ConfigError::OlderSchema { found: 1, .. }));
         assert!(error.to_string().contains("agent-speak config create"));
+
+        // Found by discovery too (how `serve` reads ~/.agent-speak.toml),
+        // naming the file.
+        let directory = tempfile::tempdir().unwrap();
+        let user = directory.path().join(".agent-speak.toml");
+        fs::write(&user, older).unwrap();
+        let error = load_discovered_config_from(std::slice::from_ref(&user)).unwrap_err();
+        assert!(matches!(error, ConfigError::OlderSchema { found: 1, .. }));
+        assert!(error.to_string().contains(".agent-speak.toml"), "{error}");
 
         let newer = VALID.replace("schema_version = 2", "schema_version = 3");
         assert!(matches!(
             parse_config(&newer, Path::new("."), ConfigOrigin::BuiltInDefaults),
-            Err(ConfigError::NewerSchema { found: 3 })
+            Err(ConfigError::NewerSchema { found: 3, .. })
         ));
     }
 
