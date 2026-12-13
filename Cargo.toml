@@ -6,7 +6,6 @@ rust-version = "1.89"
 description = "Policy-controlled MCP server for local text-to-speech (TTS) and audio playback"
 license = "Apache-2.0"
 repository = "https://github.com/4piu/agent-speak"
-homepage = "https://github.com/4piu/agent-speak"
 readme = "README.md"
 keywords = ["audio", "mcp", "notifications", "text-to-speech"]
 categories = ["multimedia::audio"]
