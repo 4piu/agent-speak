@@ -1692,6 +1692,17 @@ impl AgentSpeakServer {
             )
             .into_result();
         }
+        // A workspace on the OS default, which on Linux is an engine that
+        // may be missing: say what the user can do.
+        if voice.is_none() && self.directory.store().is_some() && !self.os_default().available {
+            return ToolFailure::new(
+                "voice_unavailable",
+                "no speech engine is set up yet; the user can install one on Agent Speak's \
+                 web page under Settings › Engines",
+                false,
+            )
+            .into_result();
+        }
         let (kind, text) = (ActivityKind::Speech, Some(input.text.as_str()));
         let (targets, tag) = match self
             .resolve_devices(&caller, input.device, input.tag, kind, text)

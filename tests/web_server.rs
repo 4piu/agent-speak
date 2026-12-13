@@ -2232,3 +2232,33 @@ fn an_agent_without_a_key_is_told_it_needs_one() {
     }
     drop(server);
 }
+
+/// When the speech engine the profile names isn't there, an agent asking
+/// to speak is told how the user can set one up, not that "the backend"
+/// failed.
+#[test]
+fn an_agent_is_told_when_no_speech_engine_is_set_up() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("missing-engine.toml");
+    let profile = INERT_PROFILE
+        .replace("arbitrary_text = false", "arbitrary_text = true")
+        .replace("[tts]\nenabled = false", "[tts]\nenabled = true")
+        .replace(
+            "provider = \"system\"",
+            "provider = \"utterpipe-missing-engine\"",
+        )
+        .replace("maximum_characters = 1", "maximum_characters = 100")
+        .replace("[tts.provider_options]\nvoice_id = \"\"\n", "");
+    std::fs::write(&config, profile).unwrap();
+    let server = start(&data, &config);
+    let agent = mcp_session(server.port, "/mcp", None);
+    let (_, body) = agent(
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"speak_text","arguments":{"text":"hello","device":"none"}}}"#,
+    );
+    assert!(
+        body.contains("no speech engine is set up yet") && body.contains("Settings › Engines"),
+        "{body}"
+    );
+    drop(server);
+}

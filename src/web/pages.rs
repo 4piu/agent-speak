@@ -2814,6 +2814,29 @@ struct WorkspaceChange {
     voice: Option<String>,
 }
 
+/// Give `engine`'s default voice to the user's workspaces that speak with
+/// the OS default.
+fn use_new_engine(store: &crate::store::Store, user: UserId, engine: &str, actor: &str) {
+    let Ok(voice) = chosen_voice(engine, None) else {
+        return;
+    };
+    let user = store.user(user);
+    let Ok(workspaces) = user.workspaces() else {
+        return;
+    };
+    for workspace in workspaces
+        .iter()
+        .filter(|workspace| workspace.voice.is_none())
+    {
+        if let Err(error) = user
+            .workspace(&workspace.slug)
+            .and_then(|handle| handle.set_voice(Some(&voice), actor))
+        {
+            tracing::warn!(workspace = workspace.slug, %error, "couldn't switch to the new engine");
+        }
+    }
+}
+
 /// An installed engine and one of its voices; without a voice, the
 /// engine's default one.
 fn chosen_voice(
@@ -3684,6 +3707,11 @@ async fn change_engine(
             }
             let jobs = state.engine_jobs.clone();
             let store = state.store.clone();
+            // A first engine that speaks without further setup becomes the
+            // voice of every workspace left on an OS default that can't.
+            let speaks_now = release.slug == "espeak-ng"
+                && engines.version(release.slug).is_none()
+                && !state.setup.server.os_default().available;
             tokio::task::spawn_blocking(move || {
                 let _ = store.record(
                     Some(user),
@@ -3706,6 +3734,9 @@ async fn change_engine(
                 match result {
                     Ok(()) => {
                         jobs.remove(release.slug);
+                        if speaks_now {
+                            use_new_engine(&store, user, release.slug, &actor);
+                        }
                     }
                     Err(error) => {
                         tracing::warn!(engine = release.slug, %error, "engine install failed");

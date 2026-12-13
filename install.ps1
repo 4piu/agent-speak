@@ -164,7 +164,7 @@ if ($profileReady) {
     if ($validationRun.Ok) {
         Write-Host "  Profile: using existing $profilePath"
     } else {
-        Write-Host "  Profile: $profilePath needs updating before Agent Speak can use it:"
+        Write-Host "  Profile: $profilePath has a problem:"
         foreach ($line in ($validation.TrimEnd() -split "`r?`n")) { Write-Host "    $line" }
     }
 } elseif (-not $NoSetup -and (Test-InteractiveConsole) -and

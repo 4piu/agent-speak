@@ -12,7 +12,8 @@ can't be replaced.
 At the end it offers to create a [profile](on-your-computer.md#settings-profiles)
 and to register Agent Speak with Codex or Claude Code if it finds them. It
 never replaces an existing profile or registration; it checks an existing
-profile and tells you if it needs updating for this version. Add `--no-setup` (macOS,
+profile and tells you if it has a problem, such as being written for an
+older version. Add `--no-setup` (macOS,
 Linux) or `-NoSetup` (Windows) to install only the program.
 
 ## Windows

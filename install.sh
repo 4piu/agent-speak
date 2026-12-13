@@ -450,7 +450,7 @@ if [ -f "$profile_path" ]; then
     if validation="$("$installed_executable" config validate --config "$profile_path" 2>&1)"; then
         echo "  Profile: using existing $profile_path"
     else
-        echo "  Profile: $profile_path needs updating before Agent Speak can use it:"
+        echo "  Profile: $profile_path has a problem:"
         printf '%s\n' "$validation" | sed 's/^/    /'
     fi
 elif [ "$run_setup" = true ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
