@@ -9,13 +9,14 @@ it for your user. Run the same command again to update; your settings are
 kept. Stop Agent Speak first, especially on Windows, where a running program
 can't be replaced.
 
-At the end it offers to create a [profile](on-your-computer.md#settings-profiles)
-and to register Agent Speak with Codex or Claude Code if it finds them. When it registers
-Agent Speak, it points it at that profile only (`serve --config
-~/.agent-speak.toml`). It never replaces an existing profile or registration; it checks an existing
-profile and tells you if it has a problem, such as being written for an
-older version. Add `--no-setup` (macOS,
-Linux) or `-NoSetup` (Windows) to install only the program.
+At the end it offers to create a
+[profile](on-your-computer.md#settings-profiles) and to register Agent Speak
+with Codex or Claude Code if it finds them. When it registers Agent Speak, it
+points it at that profile only (`serve --config ~/.agent-speak.toml`). It
+never replaces an existing profile or registration; it checks an existing
+profile and tells you if it has a problem, such as being written for an older
+version. Add `--no-setup` (macOS, Linux) or `-NoSetup` (Windows) to install
+only the program.
 
 ## Windows
 
