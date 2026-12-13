@@ -9,7 +9,7 @@
 | `token create`, `list`, `revoke` | Manage agent keys |
 | `user list`, `user password` | Manage the web page's password |
 | `guest enable`, `disable`, `status` | Allow or refuse agents without a key in the default workspace |
-| `device list`, `device remove` | List speakers and browsers, or remove a browser |
+| `device list`, `device remove` | List this computer's speakers, or remove a browser |
 | `voices` | List the Windows or macOS system voices |
 | `provider`, `prepare` | Inspect a [speech engine](speech-engines.md) and install its voices or models |
 

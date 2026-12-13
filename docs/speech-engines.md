@@ -9,8 +9,8 @@ setup. It can also use these engines, which are separate programs:
 | [`utterpipe-pocket-tts`](https://github.com/4piu/utterpipe-pocket-tts) | Pocket TTS: natural voices, offline, needs a model download |
 | [`utterpipe-openai-http`](https://github.com/4piu/utterpipe-openai-http) | Any OpenAI-compatible speech service, local or online |
 
-**As a server:** install, update and choose engines in **Settings**. Each
-workspace picks its voice.
+**As a server:** install, set up and update engines in **Settings ›
+Engines**; each workspace picks its engine and voice on **Workspaces**.
 
 **On your computer:** put the engine's program next to `agent-speak` or on
 your `PATH`, and name it in your profile:

@@ -7,7 +7,7 @@ Agents use these tools:
 | `get_audio_capabilities` | Lists the devices, tags and limits the agent may use |
 | `speak_text` | Speaks a text, if the workspace or profile allows it |
 | `list_audio_cues`, `play_audio_cue` | Lists and plays sounds and phrases by name, if there are any |
-| `get_playback_status` | Says whether an item is waiting, playing, done or failed |
+| `get_playback_status` | Says whether an item is waiting, playing, done, stopped or failed |
 | `cancel_playback` | Stops one item |
 
 Each call names a device or a tag. A tag plays on every listening device that
