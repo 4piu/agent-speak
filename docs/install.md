@@ -1,8 +1,8 @@
 # Install Agent Speak
 
 You need Windows with speech services, macOS 15 or later, or 64-bit Intel/AMD
-Linux with ALSA audio and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora
-36 or newer). On Linux, speech also needs a [speech engine](speech-engines.md).
+Linux with ALSA audio and glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora
+40 or newer). On Linux, speech also needs a [speech engine](speech-engines.md).
 
 The installer downloads the latest release, checks its checksum and installs
 it for your user. Run the same command again to update; your settings are

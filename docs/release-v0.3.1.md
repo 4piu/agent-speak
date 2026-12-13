@@ -1,8 +1,8 @@
 Fixes for installing and getting started.
 
 - **Linux:** the 0.3.0 build needed glibc 2.43 and didn't start on Ubuntu
-  24.04 or most other distributions. This build runs on glibc 2.35 and later
-  (Ubuntu 22.04, Debian 12, Fedora 36 or newer).
+  24.04 or most other distributions. This build runs on glibc 2.39 and later
+  (Ubuntu 24.04, Debian 13, Fedora 40 or newer), like the speech engines.
 - **Installer:**
   - On macOS and Linux it offers to put the install folder on your `PATH`.
   - It stops with the reason if the program can't start, instead of

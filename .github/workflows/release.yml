@@ -32,7 +32,7 @@ jobs:
     needs: [audit, licenses]
     # The oldest supported Ubuntu: the binary needs this glibc or later,
     # so the runner's version decides who can run it.
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       TARGET: x86_64-unknown-linux-gnu
@@ -104,8 +104,8 @@ jobs:
           needed="$(objdump -T "$extract_root/$ARCHIVE_NAME/agent-speak" |
             grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
           echo "needs $needed"
-          if [[ "$needed" != "GLIBC_2.35" && "$(printf '%s\n' "$needed" GLIBC_2.35 | sort -V | tail -1)" != GLIBC_2.35 ]]; then
-            echo "the binary needs $needed; Agent Speak supports glibc 2.35 and later" >&2
+          if [[ "$needed" != "GLIBC_2.39" && "$(printf '%s\n' "$needed" GLIBC_2.39 | sort -V | tail -1)" != GLIBC_2.39 ]]; then
+            echo "the binary needs $needed; Agent Speak supports glibc 2.39 and later" >&2
             exit 1
           fi
 
