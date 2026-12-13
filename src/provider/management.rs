@@ -698,12 +698,18 @@ pub fn render_json(value: &Value) -> String {
 /// Prepare the engine `tts` describes (download what its options select),
 /// with `values` in its environment. Refused unless every license the plan
 /// requires is in `accepted`, which the admin ticked having seen them.
+///
+/// Setting `stop` ends the download: the engine is asked to shut down,
+/// which cancels it and discards what was partly downloaded, and this
+/// returns [`ProviderError::Stopped`].
 pub fn prepare_engine(
     tts: &crate::config::TtsConfig,
     accepted: &[String],
     values: &[(&str, &str)],
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Result<Value, ProviderError> {
     let mut client = start_engine_with(tts, SessionKind::Management, values)?;
+    let apply_id = client.next_request_id();
     let result = (|| {
         let plan = client.call(
             "prepare.plan",
@@ -719,14 +725,23 @@ pub fn prepare_engine(
                 missing.join(", ")
             )));
         }
-        let result = client.call_with_events(
+        let result = client.call_with_events_until(
+            &apply_id,
             "prepare.apply",
             json!({"plan_id":plan_id, "accepted_licenses":accepted, "operation_id":format!("prepare-{}", std::process::id())}),
             Duration::from_secs(60 * 30),
+            Some(stop),
         )?;
         validate_status_list(&result, "installed")?;
         Ok(result)
     })();
+    if matches!(result, Err(ProviderError::Stopped)) {
+        // The apply is still running: shutting down ends it as cancelled.
+        if let Err(error) = client.shutdown_with_active(&HashSet::from([apply_id])) {
+            tracing::warn!(%error, "the engine didn't stop cleanly");
+        }
+        return result;
+    }
     let shutdown = client.shutdown();
     result.and_then(|value| shutdown.map(|_| value))
 }

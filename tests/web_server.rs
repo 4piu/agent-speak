@@ -2060,6 +2060,19 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
         page.contains("build-finished") && page.contains("Sound · 0:01"),
         "{page}"
     );
+    // Several files at once: the page names those not added, and why.
+    let page = exchange(
+        port,
+        "GET",
+        "/sounds?open=build-alerts&error=format&skipped=notes.txt,cover.jpg",
+        &[("Cookie", session.as_str())],
+        "",
+    )
+    .2;
+    assert!(
+        page.contains("Not added: notes.txt, cover.jpg. Only WAV, MP3, FLAC or Ogg"),
+        "{page}"
+    );
 
     // Not on the workspace yet: its agents have nothing to play.
     let agent = mcp_session(port, "/mcp", Some(&bearer));

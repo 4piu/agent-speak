@@ -6,7 +6,10 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -167,6 +170,9 @@ pub enum ProviderError {
     Remote { code: String, message: String },
     #[error("provider operation timed out")]
     Timeout,
+    /// The host stopped waiting, on request (a download's Stop).
+    #[error("stopped")]
+    Stopped,
     #[error("provider configuration is invalid: {0}")]
     Configuration(String),
 }
@@ -588,6 +594,20 @@ impl Client {
         timeout: Duration,
     ) -> Result<Value, ProviderError> {
         let id = self.next_request_id();
+        self.call_with_events_until(&id, method, params, timeout, None)
+    }
+
+    /// As [`Self::call_with_events`] under request `id`, giving up with
+    /// [`ProviderError::Stopped`] once `stop` is set. The request is still
+    /// running then: end the session with [`Self::shutdown_with_active`].
+    pub fn call_with_events_until(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Value, ProviderError> {
         let operation_id = params
             .get("operation_id")
             .and_then(Value::as_str)
@@ -597,8 +617,9 @@ impl Client {
                 )
             })?
             .to_owned();
-        write_request(self.writer()?, &id, method, params)?;
-        wait_response(&self.frames, &id, timeout, Some(&operation_id)).map(|result| result.0)
+        write_request(self.writer()?, id, method, params)?;
+        wait_response_until(&self.frames, id, timeout, Some(&operation_id), stop)
+            .map(|result| result.0)
     }
 
     pub fn next_request_id(&mut self) -> String {
@@ -621,10 +642,7 @@ impl Client {
     /// Shutdown with syntheses still active: the provider ends each of them
     /// (`ABORT`, then `cancelled`) before answering (SPEC-V2 §12). Those
     /// frames are expected here and dropped; `active` names the requests.
-    pub(crate) fn shutdown_with_active(
-        mut self,
-        active: &HashSet<String>,
-    ) -> Result<(), ProviderError> {
+    pub fn shutdown_with_active(mut self, active: &HashSet<String>) -> Result<(), ProviderError> {
         let id = self.next_request_id();
         let result = write_request(self.writer()?, &id, "session.shutdown", json!({}))
             .and_then(|()| {
@@ -1240,19 +1258,42 @@ pub(crate) fn wait_response(
     timeout: Duration,
     operation_id: Option<&str>,
 ) -> Result<(Value, Vec<Value>), ProviderError> {
+    wait_response_until(frames, id, timeout, operation_id, None)
+}
+
+/// As [`wait_response`], giving up with [`ProviderError::Stopped`] soon
+/// after `stop` is set.
+pub(crate) fn wait_response_until(
+    frames: &Receiver<Result<Frame, ProviderError>>,
+    id: &str,
+    timeout: Duration,
+    operation_id: Option<&str>,
+    stop: Option<&AtomicBool>,
+) -> Result<(Value, Vec<Value>), ProviderError> {
+    const STOP_CHECK: Duration = Duration::from_millis(100);
     let deadline = Instant::now() + timeout;
     let events = Vec::new();
     let mut progress_times = std::collections::VecDeque::new();
     loop {
+        if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Err(ProviderError::Stopped);
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let frame = frames
-            .recv_timeout(remaining)
-            .map_err(|error| match error {
-                RecvTimeoutError::Timeout => ProviderError::Timeout,
-                RecvTimeoutError::Disconnected => {
-                    ProviderError::Process("provider frame reader stopped".into())
-                }
-            })??;
+        let slice = if stop.is_some() {
+            remaining.min(STOP_CHECK)
+        } else {
+            remaining
+        };
+        let frame = match frames.recv_timeout(slice) {
+            Ok(frame) => frame?,
+            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+            Err(RecvTimeoutError::Timeout) => return Err(ProviderError::Timeout),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(ProviderError::Process(
+                    "provider frame reader stopped".into(),
+                ));
+            }
+        };
         match frame {
             Frame::Data { .. } => {
                 return Err(ProviderError::Protocol("unexpected data frame".into()));
@@ -2083,15 +2124,15 @@ sys.exit(7)
         assert!(matches!(client.shutdown(), Err(ProviderError::Process(_))));
     }
 
+    /// A fake management engine in Python; `methods` adds `elif` branches
+    /// (setting `result`, or `continue` after writing) before the default.
     #[cfg(unix)]
-    #[test]
-    fn fake_provider_completes_management_handshake_initialize_validate_and_shutdown() {
-        let _turn = crate::test_support::engine_turn();
-        let Some(interpreter) = crate::test_support::python() else {
-            return;
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("utterpipe-fake");
+    fn fake_management_provider(
+        interpreter: &str,
+        directory: &Path,
+        methods: &str,
+    ) -> std::path::PathBuf {
+        let executable = directory.join("utterpipe-fake");
         let source = format!(
             r#"#!{interpreter}
 import json, struct, sys
@@ -2121,6 +2162,7 @@ while True:
         continue
     elif method == 'session.initialize': result = {{'ready':True}}
     elif method == 'provider.validate': result = {{'status':'ready','issues':[]}}
+{methods}
     elif method == 'session.shutdown':
         write({{'kind':'response','id':request['id'],'result':{{'accepted':True}}}})
         assert read_frame() is None
@@ -2133,6 +2175,18 @@ while True:
         let mut permissions = fs::metadata(&executable).unwrap().permissions();
         permissions.set_mode(0o700);
         fs::set_permissions(&executable, permissions).unwrap();
+        executable
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_provider_completes_management_handshake_initialize_validate_and_shutdown() {
+        let _turn = crate::test_support::engine_turn();
+        let Some(interpreter) = crate::test_support::python() else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let executable = fake_management_provider(interpreter, directory.path(), "");
 
         let tts = TtsConfig {
             enabled: true,
@@ -2159,5 +2213,50 @@ while True:
             .unwrap();
         assert_eq!(validation["status"], "ready");
         client.shutdown().unwrap();
+    }
+
+    /// Stop ends a download still running: the wait gives up, and shutting
+    /// the engine down ends the download as cancelled, then the engine exits
+    /// cleanly.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_download_ends_with_a_clean_shutdown() {
+        let _turn = crate::test_support::engine_turn();
+        let Some(interpreter) = crate::test_support::python() else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        // The download never finishes on its own; shutdown cancels it.
+        let methods = "    elif method == 'prepare.apply':
+        applying = request['id']
+        continue
+    elif method == 'session.shutdown' and 'applying' in globals():
+        write({'kind':'response','id':applying,'error':{'code':'cancelled','message':'cancelled'}})
+        open(sys.argv[0] + '.cancelled', 'w').close()
+        write({'kind':'response','id':request['id'],'result':{'accepted':True}})
+        assert read_frame() is None
+        break";
+        let executable = fake_management_provider(interpreter, directory.path(), methods);
+        let mut client = Client::spawn(&executable, "fake", SessionKind::Management, &[]).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopper = {
+            let stop = stop.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(200));
+                stop.store(true, Ordering::Relaxed);
+            })
+        };
+        let id = client.next_request_id();
+        let result = client.call_with_events_until(
+            &id,
+            "prepare.apply",
+            json!({"plan_id":"p", "accepted_licenses":[], "operation_id":"prepare-1"}),
+            crate::test_support::WAIT,
+            Some(&stop),
+        );
+        stopper.join().unwrap();
+        assert!(matches!(result, Err(ProviderError::Stopped)));
+        client.shutdown_with_active(&HashSet::from([id])).unwrap();
+        assert!(directory.path().join("utterpipe-fake.cancelled").exists());
     }
 }

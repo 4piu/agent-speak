@@ -4,7 +4,7 @@
 <div class="engine-row">
 <span class="two"><strong>{{ row.name }}</strong><span>{{ row.detail }}{% if !row.users.is_empty() %} · In use{% endif %}</span></span>
 {% if let Some((text, percent)) = row.progress %}
-<span class="engine-progress"><progress max="100" value="{{ percent }}" aria-label="{{ text }}"></progress><span class="note">{{ text }}</span></span>
+<span class="engine-progress"><progress max="100" value="{{ percent }}" aria-label="{{ text }}"></progress><span class="note">{{ text }}</span>{% if row.can_stop %}<form method="post" action="/settings/engines/{{ row.slug }}/stop" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="icon-btn small" type="submit" aria-label="Stop downloading" title="Stop">{{ crate::web::pages::icon("x", 15)|safe }}</button></form>{% endif %}</span>
 {% else %}
 <span class="actions">
 {% if row.can_update %}<form method="post" action="/settings/engines/{{ row.slug }}/update" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn primary" type="submit">Update</button></form>{% endif %}

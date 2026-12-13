@@ -587,10 +587,13 @@ pub fn forget_pocket_status() {
 }
 
 /// Download Pocket TTS's model (if missing) and `voices`, one prepare each,
-/// accepting `licenses`; `step` is told each one done.
+/// accepting `licenses`; `step` is told each one done. Setting `stop` ends
+/// the download in progress, discarding it, and skips the rest; what
+/// finished before stays installed.
 pub fn pocket_setup(
     voices: &[String],
     licenses: &[String],
+    stop: &std::sync::atomic::AtomicBool,
     mut step: impl FnMut(usize),
 ) -> Result<(), String> {
     let token = settings().pocket.map(|pocket| pocket.hf_token);
@@ -604,7 +607,10 @@ pub fn pocket_setup(
         targets.push(None);
     }
     let result = targets.iter().enumerate().try_for_each(|(done, voice)| {
-        crate::provider::prepare_engine(&pocket_tts(*voice), licenses, &values)
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("stopped".to_owned());
+        }
+        crate::provider::prepare_engine(&pocket_tts(*voice), licenses, &values, stop)
             .map_err(|error| error.to_string())?;
         step(done + 1);
         Ok(())

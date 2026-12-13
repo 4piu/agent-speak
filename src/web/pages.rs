@@ -357,6 +357,9 @@ pub fn icon(name: &str, size: u32) -> String {
         "upload" => {
             r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>"#
         }
+        "folder-up" => {
+            r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="m9 13 3-3 3 3"/>"#
+        }
         "server" => {
             r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>"#
         }
@@ -3313,6 +3316,7 @@ fn audit_text(entry: &AuditEntry) -> String {
         "session.revoke" => format!("Signed out {detail}"),
         "engine.voice.remove" => format!("Removed the Pocket TTS voice {detail}"),
         "engine.setup.failed" => format!("Couldn't download {detail}"),
+        "engine.setup.stopped" => format!("Stopped downloading {detail}"),
         other if detail.is_empty() => other.to_owned(),
         other => format!("{other} {detail}"),
     }
@@ -3330,6 +3334,8 @@ pub struct EngineJob {
     pub done: u64,
     pub total: u64,
     pub error: Option<String>,
+    /// Set by Stop: the setup ends its download and keeps what finished.
+    pub stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub struct EngineRow {
@@ -3355,6 +3361,8 @@ pub struct EngineRow {
     pub edit_label: &'static str,
     /// Running: the progress line and percentage.
     pub progress: Option<(String, u64)>,
+    /// Pocket TTS's download is running and may be stopped.
+    pub can_stop: bool,
     pub error: Option<String>,
 }
 
@@ -3598,9 +3606,14 @@ impl AppState {
                         }
                         _ => None,
                     },
+                    can_stop: running.is_some_and(|job| {
+                        job.setup && !job.stop.load(std::sync::atomic::Ordering::Relaxed)
+                    }),
                     progress: running.map(|job| {
                         if job.setup {
-                            let text = if job.done == 0 {
+                            let text = if job.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                "Stopping…".to_owned()
+                            } else if job.done == 0 {
                                 "Downloading…".to_owned()
                             } else {
                                 format!("Downloading · {} of {}", job.done, job.total)
@@ -3702,6 +3715,7 @@ async fn change_engine(
                         done: 0,
                         total: release.asset().map_or(0, |asset| asset.size),
                         error: None,
+                        stop: Arc::default(),
                     },
                 );
             }
@@ -3788,6 +3802,19 @@ async fn change_engine(
                 Ok(Ok(())) => back_here(),
                 _ => (StatusCode::INTERNAL_SERVER_ERROR, "something went wrong\n").into_response(),
             }
+        }
+        // Pocket TTS's download: it ends, keeping what finished.
+        "stop" => {
+            if let Some(job) = state
+                .engine_jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(release.slug)
+                .filter(|job| job.setup && job.error.is_none())
+            {
+                job.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            back_here()
         }
         "dismiss" => {
             state
@@ -3900,6 +3927,7 @@ async fn pocket_setup(
         }
     }
     let steps = voices.len().max(1) as u64;
+    let stop: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     {
         let mut jobs = state
             .engine_jobs
@@ -3920,6 +3948,7 @@ async fn pocket_setup(
                 done: 0,
                 total: steps,
                 error: None,
+                stop: stop.clone(),
             },
         );
     }
@@ -3933,7 +3962,7 @@ async fn pocket_setup(
     let (user, actor) = (session.user.id, session.user.name.clone());
     tokio::task::spawn_blocking(move || {
         let _ = store.record(Some(user), &actor, "engine.setup", &detail);
-        let result = crate::engines::pocket_setup(&voices, &licenses, |done| {
+        let result = crate::engines::pocket_setup(&voices, &licenses, &stop, |done| {
             if let Some(job) = jobs
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3946,6 +3975,10 @@ async fn pocket_setup(
         match result {
             Ok(()) => {
                 jobs.remove("pocket-tts");
+            }
+            Err(_) if stop.load(std::sync::atomic::Ordering::Relaxed) => {
+                jobs.remove("pocket-tts");
+                let _ = store.record(Some(user), &actor, "engine.setup.stopped", &detail);
             }
             Err(error) => {
                 tracing::warn!(%error, "Pocket TTS setup failed");
@@ -4561,6 +4594,40 @@ struct SoundsQuery {
     open: String,
     #[serde(default)]
     error: String,
+    /// Several files uploaded at once: the names of those not added,
+    /// comma-separated; `error` is their shared reason, or `mixed`.
+    #[serde(default)]
+    skipped: String,
+}
+
+/// Files a multi-file upload didn't add, and why (one reason, or several).
+fn skipped_error(skipped: &str, code: &str) -> Option<String> {
+    let names: Vec<String> = skipped
+        .split(',')
+        .map(|name| {
+            name.chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect::<String>()
+        })
+        .filter(|name| !name.trim().is_empty())
+        .take(6)
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let server = crate::web::settings::server();
+    let megabytes = server.upload_bytes() / (1024 * 1024);
+    let seconds = server.upload_seconds();
+    let reason = match code {
+        "big" => format!("Each file is at most {megabytes} MB."),
+        "long" => format!("Each sound is at most {seconds} s."),
+        "format" => "Only WAV, MP3, FLAC or Ogg files this server can play are added.".to_owned(),
+        _ => format!(
+            "Each is a WAV, MP3, FLAC or Ogg file of at most {megabytes} MB and {seconds} s."
+        ),
+    };
+    Some(format!("Not added: {}. {reason}", names.join(", ")))
 }
 
 fn sound_detail(kind: &crate::store::SoundKind) -> String {
@@ -4661,7 +4728,8 @@ async fn sounds(
             live: state.live_count(),
             boards: cards,
             creating: query.open == "new",
-            error: sounds_error(&query.error),
+            error: skipped_error(&query.skipped, &query.error)
+                .or_else(|| sounds_error(&query.error)),
             upload_note: format!(
                 "WAV, MP3, FLAC or Ogg. Up to {} s and {} MB.",
                 server.upload_seconds(),

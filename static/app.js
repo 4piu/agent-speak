@@ -410,21 +410,60 @@ document.addEventListener("input", (event) => {
   slug.value = freeSlug(wanted, taken);
 });
 
-// Sounds › Upload: the chosen file is sent as the request body; the
-// server answers with the page to show, carrying any refusal.
+// Sounds › Upload: each chosen file (or each sound in a chosen folder)
+// is sent as its own request body, one after another. One file: the
+// server answers with the page to show, carrying any refusal. Several:
+// the page then names the files not added, with the reason.
+const AUDIO_FILE = /\.(wav|mp3|flac|ogg)$/i;
+async function sendSound(url, file) {
+  const response = await fetch(url, {
+    method: "POST",
+    body: file,
+    headers: { "X-File-Name": encodeURIComponent(file.name) },
+  });
+  return response;
+}
 document.addEventListener("change", async (event) => {
   const input = event.target;
   const upload = input.closest?.("[data-upload]");
   if (!upload || !input.files?.length) return;
-  const file = input.files[0];
+  const url = upload.dataset.upload;
+  const folder = input.hasAttribute("webkitdirectory");
+  const chosen = [...input.files];
+  input.value = "";
   upload.setAttribute("aria-busy", "true");
   try {
-    const response = await fetch(upload.dataset.upload, {
-      method: "POST",
-      body: file,
-      headers: { "X-File-Name": encodeURIComponent(file.name) },
-    });
-    location.assign(response.url || location.href);
+    if (!folder && chosen.length === 1) {
+      const response = await sendSound(url, chosen[0]);
+      location.assign(response.url || location.href);
+      return;
+    }
+    const files = chosen
+      .filter((file) => !folder || AUDIO_FILE.test(file.name))
+      .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name));
+    const status = upload.closest(".sound-actions")?.querySelector(".test-result");
+    const skipped = [];
+    let page = location.href;
+    for (const [index, file] of files.entries()) {
+      if (status) status.textContent = `Uploading ${index + 1} of ${files.length}…`;
+      const response = await sendSound(url, file);
+      page = response.url || page;
+      const code = new URL(page, location.href).searchParams.get("error");
+      if (code) skipped.push({ name: file.name.replaceAll(",", " "), code });
+    }
+    const board = url.split("/")[2];
+    const next = new URLSearchParams({ open: board });
+    if (folder && !files.length) {
+      const name = (chosen[0].webkitRelativePath || "").split("/")[0] || "That folder";
+      skipped.push({ name, code: "format" });
+    }
+    if (skipped.length) {
+      const codes = new Set(skipped.map((item) => item.code));
+      next.set("error", codes.size === 1 ? [...codes][0] : "mixed");
+      const names = skipped.map((item) => item.name);
+      next.set("skipped", (names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names).join(","));
+    }
+    location.assign(`/sounds?${next}#board-${board}`);
   } catch {
     location.reload();
   }

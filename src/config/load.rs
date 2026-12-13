@@ -345,8 +345,8 @@ pub fn built_in_config(overrides: BuiltInConfigOverrides) -> Result<ValidatedCon
         },
         playback: PlaybackConfig {
             minimum_gain: overrides.minimum_gain.unwrap_or(0.0),
-            maximum_gain: overrides.maximum_gain.unwrap_or(0.7),
-            default_gain: overrides.default_gain.unwrap_or(0.4),
+            maximum_gain: overrides.maximum_gain.unwrap_or(1.0),
+            default_gain: overrides.default_gain.unwrap_or(1.0),
             default_concurrency: ConcurrencyMode::Enqueue,
             allowed_concurrency: vec![ConcurrencyMode::Enqueue, ConcurrencyMode::Interrupt],
             maximum_queue_items: 16,
@@ -620,8 +620,8 @@ speed = 1.1"#,
         assert!(profile.permissions.arbitrary_text);
         assert!(!profile.permissions.arbitrary_local_audio);
         assert_eq!(profile.playback.minimum_gain, 0.0);
-        assert_eq!(profile.playback.maximum_gain, 0.7);
-        assert_eq!(profile.playback.default_gain, 0.4);
+        assert_eq!(profile.playback.maximum_gain, 1.0);
+        assert_eq!(profile.playback.default_gain, 1.0);
         assert_eq!(profile.playback.maximum_queue_items, 16);
         assert_eq!(profile.playback.maximum_mix_streams, 2);
         assert_eq!(profile.playback.maximum_audio_seconds, 0);
@@ -667,8 +667,8 @@ speed = 1.1"#,
                 "devices": [],
                 "playback": {
                     "minimum_gain": 0.0,
-                    "maximum_gain": 0.7,
-                    "default_gain": 0.4,
+                    "maximum_gain": 1.0,
+                    "default_gain": 1.0,
                     "default_concurrency": "enqueue",
                     "allowed_concurrency": ["enqueue", "interrupt"],
                     "maximum_queue_items": 16,
@@ -1076,7 +1076,7 @@ arbitrary_text = false
             .unwrap();
         let profile = config.profile();
         assert_eq!(profile.profile_name, "default");
-        assert_eq!(profile.playback.default_gain, 0.4);
+        assert_eq!(profile.playback.default_gain, 1.0);
         assert!(profile.outputs.devices.is_empty());
         assert!(!profile.permissions.arbitrary_text);
         let provider = profile.tts.utterpipe().unwrap();

@@ -32,7 +32,8 @@
 </form>
 <div class="actions sound-actions">
 <button class="btn" type="button" data-expand="add-{{ board.slug }}" aria-controls="add-{{ board.slug }}" aria-expanded="false">{{ crate::web::pages::icon("plus", 16)|safe }}Add phrase</button>
-<label class="btn" data-upload="/sounds/{{ board.slug }}/upload">{{ crate::web::pages::icon("upload", 16)|safe }}Upload<input class="visually-hidden" type="file" accept="audio/wav,audio/x-wav,audio/mpeg,audio/flac,audio/ogg,.wav,.mp3,.flac,.ogg"></label>
+<label class="btn" data-upload="/sounds/{{ board.slug }}/upload">{{ crate::web::pages::icon("upload", 16)|safe }}Upload<input class="visually-hidden" type="file" multiple accept="audio/wav,audio/x-wav,audio/mpeg,audio/flac,audio/ogg,.wav,.mp3,.flac,.ogg"></label>
+<label class="icon-btn tool" data-upload="/sounds/{{ board.slug }}/upload" title="Upload a folder" aria-label="Upload a folder">{{ crate::web::pages::icon("folder-up", 18)|safe }}<input class="visually-hidden" type="file" webkitdirectory></label>
 <span class="info" title="{{ upload_note }}" aria-label="About uploads" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
 <span class="test-result" id="play-result-{{ board.slug }}" role="status"></span>
 <span class="spacer"></span>
