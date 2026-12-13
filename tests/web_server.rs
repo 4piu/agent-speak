@@ -2241,7 +2241,9 @@ fn an_agent_is_told_when_no_speech_engine_is_set_up() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("server");
     let config = directory.path().join("missing-engine.toml");
+    // Git may check the fixture out with CRLF line endings (Windows).
     let profile = INERT_PROFILE
+        .replace("\r\n", "\n")
         .replace("arbitrary_text = false", "arbitrary_text = true")
         .replace("[tts]\nenabled = false", "[tts]\nenabled = true")
         .replace(
