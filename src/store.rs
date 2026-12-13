@@ -522,6 +522,11 @@ CREATE TABLE workspace_soundboards (
     r#"
 CREATE TABLE imports (name TEXT PRIMARY KEY, at INTEGER NOT NULL);
 "#,
+    // 9: when an agent without a key last called, so the setup guide
+    // knows one has connected.
+    r#"
+ALTER TABLE workspaces ADD COLUMN guest_last_used_at INTEGER;
+"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1004,6 +1009,31 @@ impl Store {
                 |row| row.get(0),
             )?,
         })
+    }
+
+    /// Like [`Self::accepts_guests`], and when the agent may go on, note
+    /// that one without a key has called (at most once a minute).
+    pub fn admit_guest(&self, pinned: Option<&str>) -> Result<bool> {
+        if !self.accepts_guests(pinned)? {
+            return Ok(false);
+        }
+        let at = now();
+        self.lock().execute(
+            "UPDATE workspaces SET guest_last_used_at = ?1
+             WHERE guest_agents = 1 AND (?2 IS NULL OR name = ?2)
+               AND (guest_last_used_at IS NULL OR guest_last_used_at <= ?1 - 60)",
+            params![at, pinned],
+        )?;
+        Ok(true)
+    }
+
+    /// Whether an agent without a key has ever called.
+    pub fn guest_has_called(&self) -> Result<bool> {
+        Ok(self.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM workspaces WHERE guest_last_used_at IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     /// The workspace a call acts in: the address's, else

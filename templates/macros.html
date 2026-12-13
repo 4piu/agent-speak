@@ -1,0 +1,14 @@
+{% macro command_set(commands, label) %}
+<div class="command-set" data-commands>
+<div class="pills" role="group" aria-label="{{ label }}">
+{% for command in commands %}<button class="pill" type="button" data-tool="{{ command.tool }}" aria-pressed="{% if loop.first %}true{% else %}false{% endif %}">{{ command.label }}</button>{% endfor %}
+</div>
+<div class="command">
+{% for command in commands %}<pre data-command="{{ command.tool }}"{% if !loop.first %} hidden{% endif %}>{{ command.text }}</pre>{% endfor %}
+<div class="copy">
+<button class="icon-btn" type="button" data-copy-command aria-label="Copy command" title="Copy command"><span data-copy-icon>{{ crate::web::pages::icon("copy", 20)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 20)|safe }}</span></button>
+<span role="status" data-copy-status></span>
+</div>
+</div>
+</div>
+{% endmacro %}

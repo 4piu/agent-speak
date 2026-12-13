@@ -116,13 +116,31 @@ try {
 }
 
 $installedExecutable = Join-Path $InstallDir "agent-speak.exe"
-$installedVersion = (& $installedExecutable --version 2>$null | Select-Object -First 1)
+
+# Run the installed program and capture all its output. Windows PowerShell
+# turns a native program's error output into errors, which "Stop" would make
+# fatal; here they are just text.
+function Invoke-Installed([string[]]$Arguments) {
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = (& $installedExecutable @Arguments 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        return @{ Ok = ($LASTEXITCODE -eq 0); Output = $output }
+    } catch {
+        return @{ Ok = $false; Output = $_.Exception.Message }
+    }
+}
+
+# A copy that can't start is no installation: say why, and stop.
+$versionRun = Invoke-Installed @("--version")
+$installedVersion = ($versionRun.Output -split "`n" | Select-Object -First 1)
+if (-not $versionRun.Ok) {
+    Write-Host ""
+    throw "Agent Speak was installed to $installedExecutable but can't start on this system: $installedVersion"
+}
 Write-Host ""
 Write-Host "Agent Speak installation complete."
 Write-Host "  Executable: $installedExecutable"
-if (-not [string]::IsNullOrWhiteSpace($installedVersion)) {
-    Write-Host "  Version: $installedVersion"
-}
+Write-Host "  Version: $installedVersion"
 Write-Host "  Checksum: verified"
 
 function Test-InteractiveConsole {
@@ -141,7 +159,14 @@ function Confirm-DefaultYes([string]$Question) {
 $profilePath = Join-Path $HOME ".agent-speak.toml"
 $profileReady = Test-Path -LiteralPath $profilePath -PathType Leaf
 if ($profileReady) {
-    Write-Host "  Profile: using existing $profilePath"
+    $validationRun = Invoke-Installed @("config", "validate", "--config", $profilePath)
+    $validation = $validationRun.Output
+    if ($validationRun.Ok) {
+        Write-Host "  Profile: using existing $profilePath"
+    } else {
+        Write-Host "  Profile: $profilePath needs updating before Agent Speak can use it:"
+        foreach ($line in ($validation.TrimEnd() -split "`r?`n")) { Write-Host "    $line" }
+    }
 } elseif (-not $NoSetup -and (Test-InteractiveConsole) -and
           (Confirm-DefaultYes "Create the optional user profile at $profilePath?")) {
     & $installedExecutable config create --output $profilePath
@@ -193,12 +218,8 @@ if (-not $NoSetup -and (Test-InteractiveConsole)) {
 }
 
 Write-Host ""
-Write-Host "Next steps:"
-if ($profileReady) {
-    Write-Host "  1. Validate: `"$installedExecutable`" validate --config `"$profilePath`""
-} else {
-    Write-Host "  1. Validate the built-in defaults: `"$installedExecutable`" validate --no-config"
-    Write-Host "     Create a profile later: `"$installedExecutable`" config create"
-}
-Write-Host "  2. Register Agent Speak with your MCP host, then restart the host."
-Write-Host '  3. Ask your agent: Say "Agent Speak is ready" out loud.'
+Write-Host "Next steps (in a new terminal):"
+Write-Host "  With the web page: agent-speak serve --http 127.0.0.1:8787 --web"
+Write-Host "    then open http://127.0.0.1:8787 and follow the setup guide."
+Write-Host "  On this computer only: register ``agent-speak serve`` with your agent's app;"
+Write-Host "    see https://github.com/$Repository/blob/master/docs/on-your-computer.md"

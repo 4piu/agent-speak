@@ -66,7 +66,7 @@ uninstalling and building from source.
 agent-speak serve --http 127.0.0.1:8787 --web
 ```
 
-Open <http://127.0.0.1:8787>, then on **Agents** choose **Connect an agent**
+Open <http://127.0.0.1:8787>, then on **Agents** choose **Connect agent**
 and run the command it shows. See [Run it as a server](docs/server.md).
 
 **On this computer only** (your agent's app starts it):

@@ -22,7 +22,7 @@ and there's one workspace, *Default*.
   *Browsers* lists phones and other browsers, and **Add phone** adds one.
   Switch each device on or off, and give it tags so agents can address
   several at once.
-- **Agents**: **Connect an agent** gives you the exact command for Claude Code,
+- **Agents**: **Connect agent** gives you the exact command for Claude Code,
   Codex and others, with the agent's key in it. The key is shown once.
 - **Workspaces**: one per project. Each has its own address for agents, and
   chooses its devices and agents, whether agents may speak any text, which

@@ -1146,23 +1146,31 @@ fn the_web_ui_pages_and_their_actions() {
             .to_owned()
     };
 
-    // The setup guide is a tutorial shown only while the saved setup lacks
-    // a device or a way for agents to connect. A fresh
-    // server has this computer's output and accepts agents without a key,
-    // so it opens on Activity.
-    assert!(!get("/").2.contains("Let's get your agents talking"));
-    assert_eq!(post("/agents/guests", "on=0").0, 303);
+    // The setup guide shows until there is somewhere to hear speech and an
+    // agent has connected. A fresh server has this computer's output and
+    // accepts agents without a key, but no agent has called yet, so the
+    // guide shows.
     let guide = get("/").2;
     assert!(
         guide.contains("Let's get your agents talking") && guide.contains("Without a key"),
         "{guide}"
     );
-    // "Without a key" from the guide turns guests on and returns to Activity.
+    // "Without a key" turns guests on and shows the command for an agent
+    // without one.
     let (status, head, _) = post("/agents/guests", "on=1&from=setup");
-    assert_eq!((status, location(&head)), (303, "/".into()), "{head}");
-    assert!(!get("/").2.contains("Let's get your agents talking"));
+    assert_eq!(
+        (status, location(&head)),
+        (303, "/?connect=keyless".into()),
+        "{head}"
+    );
+    let keyless = get("/?connect=keyless").2;
+    assert!(
+        keyless.contains(&format!(
+            "claude mcp add --scope user --transport http agent-speak http://127.0.0.1:{port}/mcp"
+        )) && !keyless.contains("Bearer"),
+        "{keyless}"
+    );
     // "Skip setup" is remembered by this browser only.
-    assert_eq!(post("/agents/guests", "on=0").0, 303);
     let (status, head, _) = post("/setup/skip", "");
     assert_eq!((status, location(&head)), (303, "/".into()), "{head}");
     assert!(
@@ -1182,7 +1190,9 @@ fn the_web_ui_pages_and_their_actions() {
         get("/").2.contains("Let's get your agents talking"),
         "other browsers still see it"
     );
-    assert_eq!(post("/agents/guests", "on=1").0, 303);
+    // Once an agent without a key has called, the guide is done.
+    let _agent = mcp_session(port, "/mcp", None);
+    assert!(!get("/").2.contains("Let's get your agents talking"));
 
     // Every page renders, with no inline script or style (the CSP forbids
     // them).

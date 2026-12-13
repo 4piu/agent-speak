@@ -1,5 +1,8 @@
 name: Release
 
+# A tag builds and publishes. Run by hand on a branch, it builds and
+# packages the same way but publishes nothing: the archives stay with the
+# run, for testing the installers before tagging.
 on:
   push:
     tags:
@@ -27,7 +30,9 @@ jobs:
   linux:
     name: Linux x64
     needs: [audit, licenses]
-    runs-on: ubuntu-latest
+    # The oldest supported Ubuntu: the binary needs this glibc or later,
+    # so the runner's version decides who can run it.
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
       TARGET: x86_64-unknown-linux-gnu
@@ -58,7 +63,7 @@ jobs:
           package_version="${package_id##*#}"
           package_version="${package_version##*@}"
           expected_tag="v$package_version"
-          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
             echo "release tag '$GITHUB_REF_NAME' must equal '$expected_tag'" >&2
             exit 1
           fi
@@ -93,6 +98,16 @@ jobs:
           tar -C "$extract_root" -xzf "$archive"
           "$extract_root/$ARCHIVE_NAME/agent-speak" --version
           "$extract_root/$ARCHIVE_NAME/agent-speak" serve --help >/dev/null
+
+          # The newest glibc the binary asks for must be the runner's own,
+          # never newer: install.md promises it.
+          needed="$(objdump -T "$extract_root/$ARCHIVE_NAME/agent-speak" |
+            grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          echo "needs $needed"
+          if [[ "$needed" != "GLIBC_2.35" && "$(printf '%s\n' "$needed" GLIBC_2.35 | sort -V | tail -1)" != GLIBC_2.35 ]]; then
+            echo "the binary needs $needed; Agent Speak supports glibc 2.35 and later" >&2
+            exit 1
+          fi
 
       - name: Preserve workflow artifacts
         uses: actions/upload-artifact@v7
@@ -137,7 +152,7 @@ jobs:
           }
 
           $expectedTag = "v$($package.version)"
-          if ($env:GITHUB_REF_NAME -cne $expectedTag) {
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -cne $expectedTag) {
             throw "release tag '$env:GITHUB_REF_NAME' must equal '$expectedTag'"
           }
 
@@ -219,7 +234,7 @@ jobs:
           package_version="${package_id##*#}"
           package_version="${package_version##*@}"
           expected_tag="v$package_version"
-          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
             echo "release tag '$GITHUB_REF_NAME' must equal '$expected_tag'" >&2
             exit 1
           fi
@@ -292,7 +307,9 @@ jobs:
           done < <(cargo metadata --locked --format-version 1 | jq -r \
             '.packages[] | select((.license // "") | contains("MPL-2.0")) | [.name,.version] | @tsv')
 
-          archive_name="agent-speak-$GITHUB_REF_NAME-source"
+          package_id="$(cargo pkgid --locked -p agent-speak)"
+          release_tag="v${package_id##*[#@]}"
+          archive_name="agent-speak-$release_tag-source"
           mkdir -p dist
           tar --exclude-vcs --exclude=target --exclude=dist \
             --transform "s,^,$archive_name/," \
@@ -301,7 +318,7 @@ jobs:
           printf '%s *%s\n' "$hash" "$archive_name.tar.gz" > "dist/$archive_name.tar.gz.sha256"
 
           cargo install cargo-cyclonedx --version 0.5.9 --locked
-          sbom="agent-speak-$GITHUB_REF_NAME.sbom.cdx"
+          sbom="agent-speak-$release_tag.sbom.cdx"
           cargo cyclonedx --format json --all --target all \
             --spec-version 1.5 --override-filename "$sbom"
           mv "$sbom.json" dist/
@@ -316,6 +333,7 @@ jobs:
   publish:
     name: Publish release
     needs: [linux, windows, macos, source]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - name: Check out release notes

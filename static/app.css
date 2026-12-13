@@ -423,12 +423,13 @@ form.inline-form { display: contents; }
 .step-number { flex: none; width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--control-border); color: var(--text-2); display: flex; align-items: center; justify-content: center; font-weight: 600; }
 .step.active .step-number { border: 0; background: var(--accent); color: #fff; }
 .step.done .step-number { border: 0; background: var(--dot-ready); color: #fff; }
-.step-body { flex: 1; display: flex; flex-direction: column; gap: 10px; }
+.step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .step-body h2 { font-size: 17px; }
 .step-body p { margin: 0; font-size: 14px; line-height: 21px; color: var(--text-2); }
 .welcome-test { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 22px; }
 .welcome-test form { display: contents; }
 .welcome-test .skip-setup > .btn { margin-left: auto; }
+.step-body .keyless { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .test-line { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .test-line form { display: contents; }
 .test-result { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }

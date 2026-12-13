@@ -1,7 +1,8 @@
 # Install Agent Speak
 
-You need Windows with speech services, macOS 15 or later, or Linux with ALSA
-audio. On Linux, speech also needs a [speech engine](speech-engines.md).
+You need Windows with speech services, macOS 15 or later, or 64-bit Intel/AMD
+Linux with ALSA audio and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora
+36 or newer). On Linux, speech also needs a [speech engine](speech-engines.md).
 
 The installer downloads the latest release, checks its checksum and installs
 it for your user. Run the same command again to update; your settings are
@@ -10,7 +11,8 @@ can't be replaced.
 
 At the end it offers to create a [profile](on-your-computer.md#settings-profiles)
 and to register Agent Speak with Codex or Claude Code if it finds them. It
-never replaces an existing profile or registration. Add `--no-setup` (macOS,
+never replaces an existing profile or registration; it checks an existing
+profile and tells you if it needs updating for this version. Add `--no-setup` (macOS,
 Linux) or `-NoSetup` (Windows) to install only the program.
 
 ## Windows
@@ -34,8 +36,10 @@ To uninstall (your settings are kept):
 curl -fsSL https://raw.githubusercontent.com/4piu/agent-speak/master/install.sh | sh
 ```
 
-It installs to `~/.local/bin/agent-speak` (or `$XDG_BIN_HOME`). Add that folder
-to your `PATH` if the installer asks you to.
+It installs to `~/.local/bin/agent-speak` (or `$XDG_BIN_HOME`). If that folder
+isn't on your `PATH`, it offers to add it in your shell's startup file
+(`~/.zshrc`, `~/.bashrc`, `~/.bash_profile` on macOS, or `~/.profile`); open a
+new terminal afterwards.
 
 To uninstall (your settings are kept):
 

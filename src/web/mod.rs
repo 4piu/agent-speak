@@ -343,7 +343,7 @@ async fn require_agent(State(auth): State<McpAuth>, mut request: Request, next: 
         // A guest goes on only if a workspace it could use takes guests.
         None => {
             let wanted = pinned.clone();
-            tokio::task::spawn_blocking(move || store.accepts_guests(wanted.as_deref()))
+            tokio::task::spawn_blocking(move || store.admit_guest(wanted.as_deref()))
                 .await
                 .ok()
                 .and_then(Result::ok)

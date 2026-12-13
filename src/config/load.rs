@@ -80,6 +80,16 @@ pub enum ConfigError {
     Read(#[source] io::Error),
     #[error("configuration is not valid TOML: {0}")]
     Parse(#[from] toml::de::Error),
+    #[error(
+        "this profile was written for an older Agent Speak (schema_version {found}); \
+         write a new one with `agent-speak config create` and copy your settings over"
+    )]
+    OlderSchema { found: i64 },
+    #[error(
+        "this profile was written for a newer Agent Speak (schema_version {found}); \
+         update Agent Speak or write a profile for this version with `agent-speak config create`"
+    )]
+    NewerSchema { found: i64 },
     #[error("could not determine the working directory for configuration discovery: {0}")]
     CurrentDirectory(#[source] io::Error),
     #[error("could not read discovered configuration layer {path}: {source}")]
@@ -300,6 +310,20 @@ pub fn parse_config(
     configuration_directory: &Path,
     origin: ConfigOrigin,
 ) -> Result<ValidatedConfig, ConfigError> {
+    // A profile from another version fails on fields it doesn't know long
+    // before its schema_version is checked; say which version it is for.
+    if let Ok(table) = toml::from_str::<toml::Table>(source)
+        && let Some(found) = table
+            .get("schema_version")
+            .and_then(toml::Value::as_integer)
+        && found != i64::from(SCHEMA_VERSION)
+    {
+        return Err(if found < i64::from(SCHEMA_VERSION) {
+            ConfigError::OlderSchema { found }
+        } else {
+            ConfigError::NewerSchema { found }
+        });
+    }
     let profile: ProfileConfig = toml::from_str(source)?;
     finish_validation(profile, configuration_directory, origin)
 }
@@ -749,6 +773,27 @@ tags = ["default"]
         assert_eq!(summaries[0].description, None);
         let summary_json = serde_json::to_string(&summaries).unwrap();
         assert!(!summary_json.contains("never expose this phrase"));
+    }
+
+    /// A profile written for another version says which, instead of
+    /// tripping over the first field this version doesn't know.
+    #[test]
+    fn profile_from_another_version_says_so() {
+        let older = r#"schema_version = 1
+profile_name = "local"
+
+[outputs]
+default_target = "system"
+"#;
+        let error = parse_config(older, Path::new("."), ConfigOrigin::BuiltInDefaults).unwrap_err();
+        assert!(matches!(error, ConfigError::OlderSchema { found: 1 }));
+        assert!(error.to_string().contains("agent-speak config create"));
+
+        let newer = VALID.replace("schema_version = 2", "schema_version = 3");
+        assert!(matches!(
+            parse_config(&newer, Path::new("."), ConfigOrigin::BuiltInDefaults),
+            Err(ConfigError::NewerSchema { found: 3 })
+        ));
     }
 
     #[test]

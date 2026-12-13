@@ -1,4 +1,5 @@
 {% extends "app.html" %}
+{% import "macros.html" as macros %}
 {% block title %}Activity · Agent Speak{% endblock %}
 {% block main %}
 <main class="page welcome">
@@ -21,6 +22,12 @@
 {% if !reachable_from_network %}<span class="info" title="Any agent on this computer can then make it speak." aria-label="About agents without a key" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>{% endif %}
 </div>
 {% if reachable_from_network %}<p class="note">Without a key, anyone on your network can make this server speak.</p>{% endif %}
+{% if !keyless.is_empty() %}
+<div class="keyless">
+<p>Run on the agent's machine:</p>
+{% call macros::command_set(keyless, "Agent tool") %}{% endcall %}
+</div>
+{% endif %}
 {% endif %}
 </div>
 </li>

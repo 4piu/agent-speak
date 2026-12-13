@@ -375,17 +375,22 @@ for program in $programs; do
     echo "installed $install_dir/$program"
 done
 
-case ":${PATH:-}:" in
-    *":$install_dir:"*) ;;
-    *) echo "add $install_dir to PATH before invoking the installed tools" >&2 ;;
-esac
-
 installed_executable="$install_dir/agent-speak"
-installed_version="$($installed_executable --version 2>/dev/null || true)"
+# A copy that can't start is no installation: say why, and stop.
+if ! installed_version="$("$installed_executable" --version 2>&1)"; then
+    echo >&2
+    echo "Agent Speak was installed to $installed_executable but can't start on this system:" >&2
+    printf '%s\n' "$installed_version" | sed 's/^/  /' >&2
+    case "$installed_version" in
+        *libasound*) echo "Install your distribution's ALSA library (libasound2t64 or libasound2, alsa-lib on Arch), then run the installer again." >&2 ;;
+        *GLIBC_*) echo "This system's C library is older than this release needs; see https://github.com/$repository/blob/master/docs/install.md" >&2 ;;
+    esac
+    exit 1
+fi
 echo
 echo "Agent Speak installation complete."
 echo "  Executable: $installed_executable"
-[ -z "$installed_version" ] || echo "  Version: $installed_version"
+echo "  Version: $installed_version"
 echo "  Checksum: verified"
 
 prompt_yes() {
@@ -399,11 +404,55 @@ prompt_yes() {
     esac
 }
 
+# The shell startup file that puts the install directory on PATH.
+shell_startup_file() {
+    case "${SHELL:-}" in
+        */zsh) printf '%s\n' "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        */bash)
+            if [ "$(uname -s)" = Darwin ]; then
+                printf '%s\n' "$HOME/.bash_profile"
+            else
+                printf '%s\n' "$HOME/.bashrc"
+            fi
+            ;;
+        *) printf '%s\n' "$HOME/.profile" ;;
+    esac
+}
+
+command_name="$installed_executable"
+case ":${PATH:-}:" in
+    *":$install_dir:"*) command_name="agent-speak" ;;
+    *)
+        startup_file="$(shell_startup_file)"
+        path_line="export PATH=\"$install_dir:\$PATH\""
+        if [ -f "$startup_file" ] && grep -qsF "$path_line" "$startup_file"; then
+            echo "  PATH: $startup_file adds $install_dir; open a new terminal to use agent-speak"
+            command_name="agent-speak"
+        elif [ "$run_setup" = true ] && [ -r /dev/tty ] && [ -w /dev/tty ] &&
+            prompt_yes "$install_dir is not on your PATH. Add it in $startup_file?"; then
+            if printf '\n# Added by the Agent Speak installer\n%s\n' "$path_line" >>"$startup_file"; then
+                echo "  PATH: added $install_dir in $startup_file; open a new terminal to use agent-speak"
+                command_name="agent-speak"
+            else
+                echo "could not write $startup_file; add this line to your shell startup file: $path_line" >&2
+            fi
+        else
+            echo "  PATH: $install_dir is not on your PATH; to add it, put this line in $startup_file:"
+            echo "        $path_line"
+        fi
+        ;;
+esac
+
 profile_path="$HOME/.agent-speak.toml"
 profile_ready=false
 if [ -f "$profile_path" ]; then
     profile_ready=true
-    echo "  Profile: using existing $profile_path"
+    if validation="$("$installed_executable" config validate --config "$profile_path" 2>&1)"; then
+        echo "  Profile: using existing $profile_path"
+    else
+        echo "  Profile: $profile_path needs updating before Agent Speak can use it:"
+        printf '%s\n' "$validation" | sed 's/^/    /'
+    fi
 elif [ "$run_setup" = true ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
     if prompt_yes "Create the optional user profile at $profile_path?"; then
         if "$installed_executable" config create --output "$profile_path"; then
@@ -459,17 +508,10 @@ fi
 
 echo
 echo "Next steps:"
-if [ "$profile_ready" = true ]; then
-    echo "  1. Validate: $installed_executable validate --config $profile_path"
-else
-    echo "  1. Validate the built-in defaults: $installed_executable validate --no-config"
-    echo "     Create a profile later: $installed_executable config create"
-fi
+echo "  With the web page: $command_name serve --http 127.0.0.1:8787 --web"
+echo "    then open http://127.0.0.1:8787 and follow the setup guide."
+echo "  On this computer only: register \`$command_name serve\` with your agent's app;"
+echo "    see https://github.com/$repository/blob/master/docs/on-your-computer.md"
 if [ "$(uname -s)" = Linux ] && ! command -v utterpipe-espeak-ng >/dev/null 2>&1 && [ ! -x "$install_dir/utterpipe-espeak-ng" ]; then
-    echo "  2. Install the Linux speech provider: https://github.com/4piu/utterpipe-espeak-ng#install"
-    echo "  3. Register Agent Speak with your MCP host, then restart the host."
-    echo '  4. Ask your agent: Say "Agent Speak is ready" out loud.'
-else
-    echo "  2. Register Agent Speak with your MCP host, then restart the host."
-    echo '  3. Ask your agent: Say "Agent Speak is ready" out loud.'
+    echo "    On Linux this needs eSpeak NG: https://github.com/4piu/utterpipe-espeak-ng#install"
 fi

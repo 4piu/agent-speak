@@ -1150,6 +1150,15 @@ struct WelcomePage {
     /// The server listens beyond this computer: "without a key" says what
     /// that means up front, not behind an info icon.
     reachable_from_network: bool,
+    /// After "Without a key": the commands that connect an agent without one.
+    keyless: Vec<Command>,
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    /// `keyless` after the guide's "Without a key".
+    #[serde(default)]
+    connect: String,
 }
 
 /// "Skip setup" is remembered in this browser only: a cookie the server
@@ -1196,6 +1205,7 @@ async fn activity(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
     headers: HeaderMap,
+    Query(query): Query<ActivityQuery>,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/");
     let user = session.user.id;
@@ -1211,13 +1221,14 @@ async fn activity(
                 groups.browsers()
             }
     });
-    // The guide is a tutorial with no memory of its own:
-    // it shows while the saved setup lacks a device or a way for agents to
-    // connect, unless this browser skipped it.
-    let guests = blocking(&state.store, |store| store.accepts_guests(None))
+    // The guide is a tutorial with no memory of its own: it shows while
+    // the saved setup lacks a device or an agent, unless this browser
+    // skipped it. Agents without a key are accepted on this computer from
+    // the start, so that alone is no agent: one has to have called.
+    let guest_called = blocking(&state.store, |store| store.guest_has_called())
         .await
         .unwrap_or(false);
-    let has_agent = !tokens.is_empty() || guests;
+    let has_agent = !tokens.is_empty() || guest_called;
     let set_up = has_device && has_agent;
     if !set_up && !setup_skipped(&headers) {
         let steps = vec![
@@ -1247,6 +1258,11 @@ async fn activity(
                     .http
                     .iter()
                     .any(|address| !address.ip().is_loopback()),
+                keyless: if query.connect == "keyless" {
+                    connect_commands(&mcp_url(&headers, &client), None)
+                } else {
+                    Vec::new()
+                },
             },
         );
     }
@@ -3103,7 +3119,8 @@ async fn remove_agent(
 #[derive(Deserialize)]
 struct SwitchForm {
     on: String,
-    /// The setup guide's "Without a key" comes back to Activity.
+    /// The setup guide's "Without a key" comes back to Activity, showing
+    /// the commands for an agent without a key.
     #[serde(default)]
     from: String,
 }
@@ -3126,7 +3143,7 @@ async fn set_guests(
     })
     .await
     {
-        Ok(()) if form.from == "setup" => back("/"),
+        Ok(()) if form.from == "setup" => back("/?connect=keyless"),
         Ok(()) => back("/agents#guests"),
         Err(response) => response,
     }
@@ -3425,6 +3442,14 @@ impl AppState {
         // Who speaks with each engine, and with each Pocket TTS voice.
         let os = self.setup.server.os_default();
         let os_engine = os.engine.clone().filter(|_| os.available);
+        // The profile's engine, when it speaks from this computer's PATH
+        // rather than from an install here (profiles name `utterpipe-<slug>`).
+        let os_slug: Option<String> = os_engine.as_deref().map(|engine| {
+            engine
+                .strip_prefix("utterpipe-")
+                .unwrap_or(engine)
+                .to_owned()
+        });
         let voice_ids: Vec<String> = pocket
             .as_ref()
             .map(|status| {
@@ -3436,10 +3461,11 @@ impl AppState {
                     .collect()
             })
             .unwrap_or_default();
+        let speaking = os_slug.clone();
         let (users, voice_users) = blocking(&self.store, move |store| {
             let mut users = HashMap::new();
             for release in crate::engines::MANIFEST {
-                let os_default = os_engine.as_deref() == Some(release.slug);
+                let os_default = speaking.as_deref() == Some(release.slug);
                 users.insert(
                     release.slug,
                     store.workspaces_using(release.slug, None, os_default)?,
@@ -3490,6 +3516,9 @@ impl AppState {
                             None => version.clone(),
                         },
                         (Some(version), _) => version.clone(),
+                        (None, _) if os_slug.as_deref() == Some(release.slug) => {
+                            "On this computer".into()
+                        }
                         (None, Some(asset)) => format!("Not installed · {}", megabytes(asset.size)),
                         (None, None) => "Not built for this computer".into(),
                     },
@@ -3576,7 +3605,10 @@ impl AppState {
                 }
             })
             .collect();
-        let count = rows.iter().filter(|row| row.installed).count();
+        let count = rows
+            .iter()
+            .filter(|row| row.installed || os_slug.as_deref() == Some(row.slug))
+            .count();
         let busy = rows.iter().filter(|row| row.progress.is_some()).count();
         let mut summary = match count {
             0 => "None installed".to_owned(),
