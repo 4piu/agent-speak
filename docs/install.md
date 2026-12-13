@@ -65,6 +65,9 @@ curl -fsSL https://raw.githubusercontent.com/4piu/agent-speak/master/install.sh 
 
 ## Other ways to install
 
+**Docker:** the image `ghcr.io/4piu/agent-speak` runs Agent Speak as a
+server you use through its web page. See [Run it in Docker](docker.md).
+
 Release archives and their `.sha256` checksums are on
 [GitHub Releases](https://github.com/4piu/agent-speak/releases); see
 [Release integrity](release-integrity.md) for what the checksums prove.
