@@ -61,9 +61,9 @@ irm https://raw.githubusercontent.com/4piu/agent-speak/master/install.ps1 | iex
 docker run -d --name agent-speak --network host -v agent-speak:/data ghcr.io/4piu/agent-speak
 ```
 
-Run it again to update. [More install options](docs/install.md), including
-uninstalling and building from source; [Run it in Docker](docs/docker.md) for
-ports, Compose and other platforms.
+Run the installer again to update. [More install options](docs/install.md),
+including uninstalling and building from source; [Run it in
+Docker](docs/docker.md) for ports, Compose and other platforms.
 
 ## Get started
 
