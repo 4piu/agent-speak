@@ -6,7 +6,7 @@ no sound card of its own: speech plays on phones and browsers you add on
 Engines** and kept with everything else in one volume.
 
 The image is `ghcr.io/4piu/agent-speak`, tagged with each release's version
-(for example `0.3.2`) and `latest`. It's for 64-bit Intel/AMD Linux.
+(for example `0.4.0`) and `latest`. It's for 64-bit Intel/AMD Linux.
 
 ## Start it
 
@@ -123,5 +123,5 @@ The image is built from the Linux release archive. Unpack one from
 checkout of this repository:
 
 ```sh
-docker build -f Dockerfile -t agent-speak agent-speak-v0.3.2-x86_64-unknown-linux-gnu
+docker build -f Dockerfile -t agent-speak agent-speak-v0.4.0-x86_64-unknown-linux-gnu
 ```
