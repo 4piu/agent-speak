@@ -555,7 +555,19 @@ impl AgentSpeakServer {
                             // In web mode an engine removed in Settings leaves
                             // OS default unavailable, not the server down.
                             Err(error) if engines_allowed => {
-                                tracing::warn!(%error, "OS default speech can't start");
+                                // Before any engine is installed, say what
+                                // to do on the web page, not about the PATH.
+                                let missing = profile_engine.as_deref().is_some_and(|slug| {
+                                    crate::provider::discover_provider(slug).is_err()
+                                });
+                                if missing {
+                                    // A startup fact, like the others `serve` prints.
+                                    eprintln!(
+                                        "speech engines: none installed yet; install one in Settings › Engines"
+                                    );
+                                } else {
+                                    tracing::warn!(%error, "the profile's speech engine can't start");
+                                }
                                 (None, None)
                             }
                             Err(error) => return Err(error),

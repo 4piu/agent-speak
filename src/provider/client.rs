@@ -153,7 +153,7 @@ pub struct ProviderInfo {
 
 #[derive(Debug, Error)]
 pub enum ProviderError {
-    #[error("provider discovery failed: {0}")]
+    #[error("{0}")]
     Discovery(String),
     #[error("provider process failed: {0}")]
     Process(String),

@@ -23,7 +23,7 @@ pub fn discover_provider(slug: &str) -> Result<PathBuf, ProviderError> {
         .and_then(fs::canonicalize)
         .map_err(|source| {
             ProviderError::Discovery(format!(
-                "running executable could not be resolved: {source}"
+                "Agent Speak couldn't find its own program file: {source}"
             ))
         })?;
 
@@ -47,7 +47,7 @@ pub fn discover_provider(slug: &str) -> Result<PathBuf, ProviderError> {
         }
     }
     Err(ProviderError::Discovery(format!(
-        "provider '{slug}' was not found beside Agent Speak or in an absolute PATH directory; install {filename} and run again"
+        "speech engine `{filename}` wasn't found next to agent-speak or on your PATH; install it and run again"
     )))
 }
 
