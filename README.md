@@ -86,6 +86,7 @@ other apps.
   app, profiles
 - [Run it as a server](docs/server.md): the web page, reaching it from other
   machines, reverse proxies
+- [Run it in Docker](docs/docker.md)
 - [Phones and browsers](docs/phones-and-browsers.md): adding a phone, statuses,
   keeping it playing
 - [Speech engines](docs/speech-engines.md) and

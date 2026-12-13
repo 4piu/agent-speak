@@ -1,8 +1,9 @@
 name: Release
 
-# A tag builds and publishes. Run by hand on a branch, it builds and
-# packages the same way but publishes nothing: the archives stay with the
-# run, for testing the installers before tagging.
+# A tag builds and publishes the archives, then the container image. Run by
+# hand on a branch, it builds and packages the same way but publishes
+# nothing: the archives and the image stay with the run, for testing before
+# tagging.
 on:
   push:
     tags:
@@ -330,6 +331,64 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  image:
+    name: Container image
+    needs: [linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out Dockerfile
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Download Linux archive
+        uses: actions/download-artifact@v8
+        with:
+          pattern: agent-speak-*-x86_64-unknown-linux-gnu
+          path: dist
+          merge-multiple: true
+
+      # The image is the Linux archive's own binary on Debian 13 slim.
+      - name: Build image from the archive
+        run: |
+          cd dist
+          sha256sum -c ./*.sha256
+          tar -xzf ./*.tar.gz
+          root="$(basename ./*.tar.gz .tar.gz)"
+          version="${root#agent-speak-v}"
+          version="${version%-x86_64-unknown-linux-gnu}"
+          docker build -f ../Dockerfile --build-arg "VERSION=$version" \
+            -t agent-speak:candidate "$root"
+          echo "IMAGE_VERSION=$version" >> "$GITHUB_ENV"
+
+      # Started the way docs/docker.md says, it serves the web page and
+      # keeps its data in the volume.
+      - name: Check the image
+        run: |
+          docker run --rm agent-speak:candidate --version
+          docker run -d --name check -p 8787:8787 -v check-data:/data agent-speak:candidate
+          for _ in $(seq 30); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/ || true)"
+            [[ "$code" == 303 || "$code" == 200 ]] && break
+            sleep 1
+          done
+          docker logs check
+          [[ "$code" == 303 || "$code" == 200 ]] || { echo "web page answered $code" >&2; exit 1; }
+          docker exec check test -f /data/server/agent-speak.db
+          docker exec check agent-speak token list
+          docker rm -f check
+
+      - name: Save image
+        run: docker save agent-speak:candidate | gzip > agent-speak-image.tar.gz
+
+      - name: Preserve image
+        uses: actions/upload-artifact@v7
+        with:
+          name: container-image
+          path: agent-speak-image.tar.gz
+          if-no-files-found: error
+
   publish:
     name: Publish release
     needs: [linux, windows, macos, source]
@@ -341,9 +400,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # The archives and the source, not the container image.
       - name: Download packaged artifacts
         uses: actions/download-artifact@v8
         with:
+          pattern: "{agent-speak-*,source}"
           path: dist
           merge-multiple: true
 
@@ -362,3 +423,30 @@ jobs:
             --generate-notes \
             "${notes[@]}" \
             --title "$GITHUB_REF_NAME"
+
+  publish-image:
+    name: Publish container image
+    needs: [publish, image]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download image
+        uses: actions/download-artifact@v8
+        with:
+          name: container-image
+
+      - name: Push to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="${GITHUB_REF_NAME#v}"
+          gunzip -c agent-speak-image.tar.gz | docker load
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in "$version" latest; do
+            docker tag agent-speak:candidate "$image:$tag"
+            docker push "$image:$tag"
+          done

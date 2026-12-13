@@ -50,6 +50,8 @@ Change it with `--data-dir`. You can also change settings from a terminal:
 see [Command line](command-line.md). If you used a profile before, its audio
 cues are copied once into a soundboard called *Imported*.
 
+To run it in a container, see [Run it in Docker](docker.md).
+
 ## Reaching it from other machines
 
 To let phones and agents on your network connect, listen on an address they

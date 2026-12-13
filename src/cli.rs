@@ -206,7 +206,7 @@ pub enum TokenCommand {
 #[derive(Debug, Args)]
 pub struct DataDirArgs {
     /// The server's data directory (default: the per-user data location).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", env = "AGENT_SPEAK_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
 }
 
@@ -545,28 +545,56 @@ pub struct ServeArgs {
     /// An extra origin pages may post from, such as
     /// `https://speak.example.net` behind a proxy that rewrites the Host
     /// header. Not needed to reach the server by name. Repeatable.
-    #[arg(long = "public-name", value_name = "NAME", requires = "web")]
+    #[arg(
+        long = "public-name",
+        value_name = "NAME",
+        requires = "web",
+        env = "AGENT_SPEAK_PUBLIC_NAME",
+        value_delimiter = ','
+    )]
     pub public_names: Vec<PublicName>,
 
     /// Trust forwarded headers from this proxy address or CIDR block, in
     /// addition to loopback. Repeatable.
-    #[arg(long = "trusted-proxy", value_name = "ADDR|CIDR", requires = "web")]
+    #[arg(
+        long = "trusted-proxy",
+        value_name = "ADDR|CIDR",
+        requires = "web",
+        env = "AGENT_SPEAK_TRUSTED_PROXY",
+        value_delimiter = ','
+    )]
     pub trusted_proxies: Vec<IpNet>,
 
     /// UDP port shared by every browser's WebRTC audio. Defaults to the web
     /// listener's port number.
-    #[arg(long = "webrtc-port", value_name = "PORT", requires = "web")]
+    #[arg(
+        long = "webrtc-port",
+        value_name = "PORT",
+        requires = "web",
+        env = "AGENT_SPEAK_WEBRTC_PORT"
+    )]
     pub webrtc_port: Option<u16>,
 
     /// TCP port for browsers whose network blocks UDP (ICE-TCP). Defaults to
     /// the WebRTC UDP port + 1.
-    #[arg(long = "webrtc-tcp-port", value_name = "PORT", requires = "web")]
+    #[arg(
+        long = "webrtc-tcp-port",
+        value_name = "PORT",
+        requires = "web",
+        env = "AGENT_SPEAK_WEBRTC_TCP_PORT"
+    )]
     pub webrtc_tcp_port: Option<u16>,
 
     /// The address browsers send WebRTC audio traffic to, when it isn't one
     /// of this machine's own (for example a public IP in front of NAT).
     /// Repeatable.
-    #[arg(long = "webrtc-address", value_name = "IP", requires = "web")]
+    #[arg(
+        long = "webrtc-address",
+        value_name = "IP",
+        requires = "web",
+        env = "AGENT_SPEAK_WEBRTC_ADDRESS",
+        value_delimiter = ','
+    )]
     pub webrtc_addresses: Vec<std::net::IpAddr>,
 
     /// Serve HTTPS with this certificate chain (PEM).
@@ -1579,6 +1607,54 @@ mod tests {
                 .unwrap_err()
                 .contains("isn't an IP address")
         );
+    }
+
+    /// `serve` and the commands that change its data must agree on the data
+    /// directory, also when a container sets it in the environment.
+    #[test]
+    fn every_data_dir_option_reads_the_same_environment_variable() {
+        fn walk(command: &clap::Command, found: &mut usize) {
+            for argument in command.get_arguments() {
+                if argument.get_id() == "data_dir" {
+                    *found += 1;
+                    assert_eq!(
+                        argument.get_env().and_then(|name| name.to_str()),
+                        Some("AGENT_SPEAK_DATA_DIR"),
+                        "`{}` --data-dir",
+                        command.get_name()
+                    );
+                }
+            }
+            for subcommand in command.get_subcommands() {
+                walk(subcommand, found);
+            }
+        }
+        let mut found = 0;
+        walk(&<Cli as clap::CommandFactory>::command(), &mut found);
+        assert!(found > 5, "found {found} --data-dir options");
+    }
+
+    /// A container sets these as one environment variable each, so a list
+    /// is written with commas.
+    #[test]
+    fn webrtc_addresses_and_proxies_take_comma_lists() {
+        let plan = plan(&[
+            "--web",
+            "--webrtc-address",
+            "192.168.1.20,203.0.113.7",
+            "--trusted-proxy",
+            "10.0.9.0/24,127.0.0.2",
+        ])
+        .unwrap();
+        let web = plan.web.unwrap();
+        assert_eq!(
+            web.webrtc.addresses,
+            [
+                "192.168.1.20".parse::<std::net::IpAddr>().unwrap(),
+                "203.0.113.7".parse().unwrap()
+            ]
+        );
+        assert_eq!(web.trusted_proxies.len(), 2);
     }
 
     #[test]
