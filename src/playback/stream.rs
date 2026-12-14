@@ -73,6 +73,7 @@ pub enum PageState {
 #[derive(Clone, Default)]
 pub struct DeviceStreams {
     streams: Arc<Mutex<HashMap<i64, Arc<DeviceStream>>>>,
+    captures: Arc<Mutex<HashMap<i64, Capture>>>,
 }
 
 impl DeviceStreams {
@@ -166,6 +167,64 @@ impl DeviceStreams {
             .map_or(0, |stream| stream.encoded.load(Ordering::Relaxed))
     }
 
+    /// Start recording what's played to capture `id`, for a page to play
+    /// itself (a Sounds preview).
+    pub fn start_capture(&self, id: i64) -> Result<(), PlaybackError> {
+        let capture = Capture::start(id)?;
+        self.captures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id, capture);
+        Ok(())
+    }
+
+    /// The capture is still recording.
+    pub fn has_capture(&self, id: i64) -> bool {
+        self.captures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(&id)
+    }
+
+    /// The capture's mixer, for players to play into.
+    pub fn capture_mixer(&self, id: i64) -> Result<Mixer, PlaybackError> {
+        self.captures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&id)
+            .map(|capture| capture.mixer.clone())
+            .ok_or_else(|| PlaybackError::OutputUnavailable("the preview has ended".into()))
+    }
+
+    /// Stop the capture and take what it recorded: mono samples at
+    /// [`CAPTURE_SAMPLE_RATE`], silence trimmed from both ends.
+    pub fn finish_capture(&self, id: i64) -> Vec<f32> {
+        let Some(capture) = self
+            .captures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id)
+        else {
+            return Vec::new();
+        };
+        capture.stop.store(true, Ordering::Relaxed);
+        let mut samples = std::mem::take(
+            &mut *capture
+                .samples
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        let audible = |sample: &f32| sample.abs() > 1.0 / 4096.0;
+        let end = samples
+            .iter()
+            .rposition(audible)
+            .map_or(0, |index| index + 1);
+        samples.truncate(end);
+        let start = samples.iter().position(audible).unwrap_or(0);
+        samples.drain(..start);
+        samples
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Arc<DeviceStream>>> {
         self.streams
             .lock()
@@ -250,6 +309,89 @@ impl DeviceStream {
 }
 
 impl Drop for DeviceStream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Mono samples as a 16-bit PCM WAV file.
+pub fn pcm_wav(samples: &[f32], rate: u32) -> Vec<u8> {
+    let data = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    for sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+        wav.extend_from_slice(&value.to_le_bytes());
+    }
+    wav
+}
+
+/// Previews are recorded at this rate, mono.
+pub const CAPTURE_SAMPLE_RATE: u32 = 24_000;
+/// The longest preview recorded.
+const CAPTURE_LIMIT: Duration = Duration::from_secs(120);
+
+/// Records what's played into it, in real time (streamed speech arrives
+/// as it's made, and plays silence while it waits).
+struct Capture {
+    mixer: Mixer,
+    samples: Arc<Mutex<Vec<f32>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Capture {
+    fn start(id: i64) -> Result<Self, PlaybackError> {
+        let rate = NonZero::new(CAPTURE_SAMPLE_RATE).expect("non-zero rate");
+        let (mixer, mut source) = rodio::mixer::mixer(NonZero::<u16>::MIN, rate);
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (kept, stopped) = (samples.clone(), stop.clone());
+        let per_frame = (CAPTURE_SAMPLE_RATE / 50) as usize;
+        let limit = CAPTURE_SAMPLE_RATE as usize * CAPTURE_LIMIT.as_secs() as usize;
+        thread::Builder::new()
+            .name(format!("agent-speak-preview-{id}"))
+            .spawn(move || {
+                let mut next = Instant::now();
+                let mut frame = Vec::with_capacity(per_frame);
+                while !stopped.load(Ordering::Relaxed) {
+                    frame.clear();
+                    frame.extend((0..per_frame).map(|_| source.next().unwrap_or(0.0)));
+                    let mut all = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if all.len() >= limit {
+                        break;
+                    }
+                    all.extend_from_slice(&frame);
+                    drop(all);
+                    next += FRAME;
+                    let now = Instant::now();
+                    if now > next + MAXIMUM_LAG {
+                        next = now;
+                    } else if next > now {
+                        thread::sleep(next - now);
+                    }
+                }
+            })
+            .map_err(|error| PlaybackError::Backend(error.to_string()))?;
+        Ok(Self {
+            mixer,
+            samples,
+            stop,
+        })
+    }
+}
+
+impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -455,6 +597,30 @@ mod tests {
             packets.push(packet);
         }
         packets
+    }
+
+    /// A preview records what's played into it, with the silence around
+    /// it trimmed, and it comes out as a WAV file a browser plays.
+    #[test]
+    fn a_preview_records_what_plays_into_it() {
+        let streams = DeviceStreams::default();
+        streams.start_capture(-5).unwrap();
+        assert!(streams.has_capture(-5));
+        let player = Player::connect_new(&streams.capture_mixer(-5).unwrap());
+        player.append(tone(440.0, 0.3, 44_100));
+        let deadline = Instant::now() + WAIT;
+        while !player.empty() {
+            assert!(Instant::now() < deadline, "the tone never played");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let samples = streams.finish_capture(-5);
+        assert!(!streams.has_capture(-5));
+        let heard = samples.len() as f32 / CAPTURE_SAMPLE_RATE as f32;
+        assert!((0.25..0.35).contains(&heard), "about 0.3 s, got {heard} s");
+        assert!(samples[0].abs() > 1.0 / 4096.0, "leading silence trimmed");
+        let wav = pcm_wav(&samples, CAPTURE_SAMPLE_RATE);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(wav.len(), 44 + samples.len() * 2);
     }
 
     #[tokio::test]

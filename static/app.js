@@ -411,6 +411,51 @@ document.addEventListener("input", (event) => {
   slug.value = freeSlug(wanted, taken);
 });
 
+// Sounds › Play: the item plays here, in this page, not on any device. A
+// phrase is spoken first, which takes a moment. Play again, or another
+// item, stops the one playing.
+let preview = null;
+function stopPreview() {
+  if (!preview) return;
+  preview.audio.pause();
+  URL.revokeObjectURL(preview.audio.src);
+  preview.button.classList.remove("on");
+  preview = null;
+}
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest?.("[data-preview]");
+  if (!button) return;
+  const again = preview?.button === button;
+  stopPreview();
+  if (again) return;
+  const status = document.getElementById(button.dataset.status);
+  const say = (text) => { if (status) status.textContent = text; };
+  // Play now, inside the click, so the browser allows sound; the audio
+  // follows once fetched.
+  const audio = new Audio();
+  audio.play().catch(() => {});
+  preview = { audio, button };
+  button.classList.add("on");
+  button.setAttribute("aria-busy", "true");
+  const slow = setTimeout(() => say("Speaking…"), 400);
+  try {
+    const response = await fetch(button.dataset.preview);
+    if (!response.ok) throw new Error(await response.text());
+    const blob = await response.blob();
+    if (preview?.audio !== audio) return;
+    say("");
+    audio.src = URL.createObjectURL(blob);
+    audio.addEventListener("ended", () => { if (preview?.audio === audio) stopPreview(); });
+    await audio.play();
+  } catch (error) {
+    if (preview?.audio === audio) stopPreview();
+    say(error.message || "That didn't play.");
+  } finally {
+    clearTimeout(slow);
+    button.removeAttribute("aria-busy");
+  }
+});
+
 // Sounds › Upload: each chosen file (or each sound in a chosen folder)
 // is sent as its own request body, one after another. One file: the
 // server answers with the page to show, carrying any refusal. Several:

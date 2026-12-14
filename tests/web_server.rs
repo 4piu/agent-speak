@@ -2061,6 +2061,27 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
         page.contains("build-finished") && page.contains("Sound · 0:01"),
         "{page}"
     );
+    // Play is for this page: a sound comes back as its own file, to play
+    // here; a phrase needs a voice, and this workspace has none.
+    let (status, head, body) = exchange(
+        port,
+        "GET",
+        "/sounds/build-alerts/items/chime/audio",
+        &[("Cookie", session.as_str())],
+        "",
+    );
+    assert_eq!(status, 200, "{head}");
+    assert!(head.contains("content-type: audio/wav"), "{head}");
+    assert!(body.starts_with("RIFF"), "the stored file");
+    let (status, _, body) = exchange(
+        port,
+        "GET",
+        "/sounds/build-alerts/items/build-finished/audio",
+        &[("Cookie", session.as_str())],
+        "",
+    );
+    assert_eq!(status, 422);
+    assert_eq!(body, "The default workspace has no voice.");
     // Delete board asks first; the pop-up says how many items go with it.
     let page = exchange(
         port,

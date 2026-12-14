@@ -703,39 +703,81 @@ impl AgentSpeakServer {
         self.audio_dir.get().map(std::path::PathBuf::as_path)
     }
 
-    /// Play a soundboard item from the web UI, on the workspace's devices
-    /// (Sounds › Play). Returns the devices it plays on.
-    pub async fn play_item_from_web(
+    /// Speak `text` in the workspace's voice for the page that asked (a
+    /// Sounds preview), not on any device: a 16-bit mono WAV. Nothing is
+    /// recorded in history.
+    pub async fn preview_phrase(
         &self,
-        item: crate::store::SoundItem,
+        text: String,
         workspace: (UserId, WorkspaceId),
-    ) -> Vec<String> {
+    ) -> Result<Vec<u8>, String> {
         let caller = Caller {
             agent: AgentRef::Client(Some(Arc::from("Web UI"))),
             namespace: Namespace::Workspace(workspace.1.get()),
             workspace: Some(workspace),
             ..Caller::LOCAL
         };
-        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
-        let names: Vec<String> = devices
-            .iter()
-            .filter(|device| device.listening && allowed.permits(device))
-            .map(|device| device.name.clone())
-            .collect();
-        for name in &names {
-            let input = PlayAudioCueInput {
-                cue_id: item.slug.clone(),
-                gain: None,
-                concurrency: None,
-                device: Some(name.clone()),
-                tag: None,
-                workspace: None,
-            };
-            let _ = self
-                .play_board_item(caller.clone(), item.clone(), input)
-                .await;
+        let voice = self
+            .workspace_voice(&caller)
+            .await
+            .map_err(|_| "This workspace's voice isn't available.".to_owned())?;
+        if voice.is_none() && !self.profile.tts.enabled {
+            return Err("The default workspace has no voice.".to_owned());
         }
-        names
+        let playback_id = Uuid::new_v4();
+        // Any number no device uses: device IDs are positive.
+        let capture = -i64::from(playback_id.as_fields().0 & 0x7fff_ffff) - 1;
+        self.streams
+            .start_capture(capture)
+            .map_err(|error| error.to_string())?;
+        let target = OutputTarget::Capture(capture);
+        let job = match voice {
+            Some(voice) => PlaybackJob::speech_with_voice_to(playback_id, text, voice, 1.0, target),
+            None => PlaybackJob::speech_to(playback_id, text, 1.0, target),
+        };
+        let submitted = self
+            .playback
+            .submit_to(
+                playback_id,
+                caller.namespace,
+                vec![crate::playback::Delivery {
+                    lane: format!("preview:{capture}"),
+                    job,
+                }],
+                ConcurrencyMode::Enqueue,
+            )
+            .await;
+        let mut events = self.playback.subscribe();
+        let outcome = match submitted {
+            Err(error) => Err(error.to_string()),
+            Ok(_) => {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(130);
+                loop {
+                    if let Ok(Some(status)) = self.playback.status(playback_id).await
+                        && status.state.is_terminal()
+                    {
+                        break match status.state {
+                            crate::playback::PlaybackState::Completed => Ok(()),
+                            _ => Err("The voice couldn't speak it.".to_owned()),
+                        };
+                    }
+                    let wait = tokio::time::timeout_at(
+                        deadline.min(tokio::time::Instant::now() + Duration::from_millis(200)),
+                        events.recv(),
+                    );
+                    if wait.await.is_err() && tokio::time::Instant::now() >= deadline {
+                        let _ = self.playback.cancel(playback_id).await;
+                        break Err("Speaking it took too long.".to_owned());
+                    }
+                }
+            }
+        };
+        let samples = self.streams.finish_capture(capture);
+        outcome?;
+        Ok(crate::playback::stream::pcm_wav(
+            &samples,
+            crate::playback::stream::CAPTURE_SAMPLE_RATE,
+        ))
     }
 
     /// Tell every connected agent its tool list may have changed: a

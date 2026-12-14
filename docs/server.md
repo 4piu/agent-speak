@@ -30,7 +30,9 @@ a device and an agent.
   soundboards they may play, its voice and volume, and whether history keeps
   what was said.
 - **Sounds**: soundboards of uploaded sounds and fixed phrases that agents
-  play by name. Upload several files at once, or a whole folder.
+  play by name. Upload several files at once, or a whole folder. **Play**
+  previews an item in your browser, not on your devices; a phrase uses the
+  default workspace's voice.
 - **Settings**: speech engines (install, set up, update, remove), your
   password and signed-in browsers, network addresses, limits, and the
   activity log.

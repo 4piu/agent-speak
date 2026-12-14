@@ -70,7 +70,7 @@ pub trait TtsAdapter: 'static {
     ) -> Result<(), PlaybackError> {
         match target {
             OutputTarget::SystemDefault => self.speak(text, gain, completion),
-            OutputTarget::DeviceId(_) | OutputTarget::Browser(_) => {
+            OutputTarget::DeviceId(_) | OutputTarget::Browser(_) | OutputTarget::Capture(_) => {
                 Err(PlaybackError::OutputUnavailable(
                     "system TTS does not support explicit output routing".into(),
                 ))

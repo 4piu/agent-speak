@@ -104,6 +104,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
             post(upload_sound).layer(axum::extract::DefaultBodyLimit::max(101 * 1024 * 1024)),
         )
         .route("/sounds/{board}/{action}", post(change_board))
+        .route("/sounds/{board}/items/{item}/audio", get(item_audio))
         .route("/sounds/{board}/items/{item}/{action}", post(change_item))
         .route("/workspaces/{slug}/test", post(workspace_test))
         .route("/workspaces/{slug}/policy", post(workspace_policy))
@@ -5027,7 +5028,81 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Sounds › an item: edit, remove, play.
+/// Sounds › an item's Play: its audio, for this page to play. A sound is
+/// its file; a phrase is spoken in the default workspace's voice. Nothing
+/// plays on any device, and nothing goes in history.
+async fn item_audio(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    Path((_board, item)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/sounds");
+    let user = session.user.id;
+    let found = blocking(&state.store, move |store| {
+        let item = store
+            .sound_item(user, &item)?
+            .ok_or_else(|| StoreError::NotFound("item".into()))?;
+        let default = store
+            .user(user)
+            .workspaces()?
+            .into_iter()
+            .find(|workspace| workspace.is_default)
+            .ok_or_else(|| StoreError::NotFound("workspace".into()))?;
+        Ok((item, default.id))
+    })
+    .await;
+    let (item, workspace) = match found {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let refuse = |message: String| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            [(header::CACHE_CONTROL, "no-store")],
+            message,
+        )
+            .into_response()
+    };
+    let (bytes, kind) = match item.kind {
+        crate::store::SoundKind::Sound { file, .. } => {
+            let Some(path) = crate::web::sounds::path(&state.setup.audio_dir, &file) else {
+                return refuse("That sound's file is missing.".into());
+            };
+            let kind = match path.extension().and_then(|extension| extension.to_str()) {
+                Some("mp3") => "audio/mpeg",
+                Some("flac") => "audio/flac",
+                Some("ogg") => "audio/ogg",
+                _ => "audio/wav",
+            };
+            match tokio::task::spawn_blocking(move || std::fs::read(path)).await {
+                Ok(Ok(bytes)) => (bytes, kind),
+                _ => return refuse("That sound's file is missing.".into()),
+            }
+        }
+        crate::store::SoundKind::Phrase(text) => {
+            match state
+                .setup
+                .server
+                .preview_phrase(text, (user, workspace))
+                .await
+            {
+                Ok(bytes) => (bytes, "audio/wav"),
+                Err(message) => return refuse(message),
+            }
+        }
+    };
+    (
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// Sounds › an item: edit, remove.
 async fn change_item(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
@@ -5037,45 +5112,6 @@ async fn change_item(
 ) -> Response {
     let session = signed_in!(state, client, headers, "/sounds");
     let (user, actor) = (session.user.id, session.user.name.clone());
-    if action == "play" {
-        let target = item.clone();
-        let found = blocking(&state.store, move |store| {
-            let item = store
-                .sound_item(user, &target)?
-                .ok_or_else(|| StoreError::NotFound("item".into()))?;
-            let default = store
-                .user(user)
-                .workspaces()?
-                .into_iter()
-                .find(|workspace| workspace.is_default)
-                .ok_or_else(|| StoreError::NotFound("workspace".into()))?;
-            Ok((item, default.id))
-        })
-        .await;
-        let (item, workspace) = match found {
-            Ok(found) => found,
-            Err(response) => return response,
-        };
-        let ids = state
-            .setup
-            .server
-            .play_item_from_web(item, (user, workspace))
-            .await;
-        if !headers.contains_key("hx-request") {
-            return sounds_back(&board, None);
-        }
-        let labels = state.device_labels(user).await;
-        let devices: Vec<String> = ids
-            .iter()
-            .map(|id| labels.get(id).cloned().unwrap_or_else(|| id.clone()))
-            .collect();
-        return page(
-            StatusCode::OK,
-            TestResult {
-                devices: devices.join(", "),
-            },
-        );
-    }
     let audio_dir = state.setup.audio_dir.clone();
     let back_page = form.page.clone();
     let done = tokio::task::spawn_blocking({

@@ -53,6 +53,8 @@ pub enum OutputTarget {
     DeviceId(String),
     /// A browser device's stream, by its store ID (see `stream`).
     Browser(i64),
+    /// A recording for the page that asked (a Sounds preview), by its ID.
+    Capture(i64),
 }
 
 /// Read-only metadata for an available CPAL output device.
@@ -306,9 +308,11 @@ pub trait AudioAdapter: 'static {
             OutputTarget::DeviceId(device_id) => Err(PlaybackError::OutputUnavailable(format!(
                 "audio adapter does not support output device `{device_id}`"
             ))),
-            OutputTarget::Browser(_) => Err(PlaybackError::OutputUnavailable(
-                "audio adapter does not support browser devices".into(),
-            )),
+            OutputTarget::Browser(_) | OutputTarget::Capture(_) => {
+                Err(PlaybackError::OutputUnavailable(
+                    "audio adapter does not support browser devices".into(),
+                ))
+            }
         }
     }
 
@@ -475,10 +479,27 @@ impl RodioEngine {
     }
 
     fn ensure_output(&mut self, target: &OutputTarget) -> Result<String, PlaybackError> {
-        if let OutputTarget::Browser(device) = target {
-            let output_id = format!("browser:{device}");
+        let stream = match target {
+            OutputTarget::Browser(device) => Some((format!("browser:{device}"), None)),
+            OutputTarget::Capture(id) => Some((format!("capture:{id}"), Some(*id))),
+            _ => None,
+        };
+        if let Some((output_id, capture)) = stream {
+            // Previews that have ended leave nothing behind.
+            if capture.is_some() {
+                let streams = &self.streams;
+                self.outputs.retain(|key, _| {
+                    key.strip_prefix("capture:")
+                        .and_then(|id| id.parse().ok())
+                        .is_none_or(|id| streams.has_capture(id))
+                });
+            }
             if !self.outputs.contains_key(&output_id) {
-                let mixer = self.streams.mixer(*device)?;
+                let mixer = match (capture, target) {
+                    (Some(id), _) => self.streams.capture_mixer(id)?,
+                    (None, OutputTarget::Browser(device)) => self.streams.mixer(*device)?,
+                    _ => unreachable!("only streams get here"),
+                };
                 self.outputs.insert(
                     output_id.clone(),
                     OpenedOutput {
@@ -945,7 +966,7 @@ fn resolve_output_device(target: &OutputTarget) -> Result<(cpal::Device, String)
                 })
                 .map(|device| (device, true))?
         }
-        OutputTarget::Browser(_) => {
+        OutputTarget::Browser(_) | OutputTarget::Capture(_) => {
             return Err(PlaybackError::OutputUnavailable(
                 "a browser device is not a sound card".into(),
             ));
