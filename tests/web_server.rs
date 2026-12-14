@@ -1351,7 +1351,7 @@ fn the_web_ui_pages_and_their_actions() {
     assert!(
         get("/settings")
             .2
-            .contains(r#"Desk <span class="badge-pill">Hidden</span>"#)
+            .contains(r#"Off<span class="sep">·</span>Hidden"#)
     );
     assert_eq!(post("/outputs/builtin", "action=on").0, 303);
     assert!(
@@ -1403,6 +1403,21 @@ fn the_web_ui_pages_and_their_actions() {
     );
     let (_, _, body) = play_test();
     assert!(body.contains("Playing on Desk"), "by display name: {body}");
+    // Activity and History are per workspace: the test played in the
+    // default, so another workspace has nothing.
+    assert_eq!(post("/workspaces", "name=Quiet&slug=").0, 303);
+    let waited = std::time::Instant::now() + WAIT;
+    while get("/history").2.contains("Nothing here.") && std::time::Instant::now() < waited {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let page = get("/history").2;
+    assert!(!page.contains("Nothing here."), "{page}");
+    assert!(get("/w/quiet/history").2.contains("Nothing here."));
+    assert!(
+        get("/w/quiet/fragments/activity")
+            .2
+            .contains("Nothing yet.")
+    );
 
     // Engines: our engines are listed, and the
     // browser can only name one of them.

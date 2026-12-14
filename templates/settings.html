@@ -123,7 +123,7 @@
 </wa-dialog>{% endif %}
 <ul class="library" aria-label="Devices">
 {% for row in devices %}<li class="library-row{% if row.hidden %} hidden-output{% endif %}" id="lib-{{ row.anchor }}" data-live-shape="lib-{{ row.anchor }}"{% if !row.server %} data-device-id="{{ row.name }}"{% endif %}>
-<button class="library-item" type="button" data-dialog="open dlg-{{ row.anchor }}" aria-haspopup="dialog"><span class="name">{{ row.label }}{% if row.hidden %} <span class="badge-pill">Hidden</span>{% endif %}</span><span class="sub" id="lib-{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}</span></button>
+<button class="library-item" type="button" data-dialog="open dlg-{{ row.anchor }}" aria-haspopup="dialog"><span class="tile large">{{ crate::web::pages::icon(row.icon, 18)|safe }}</span><span class="library-text"><span class="name">{{ row.label }}</span><span class="sub" id="lib-{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.hidden %}<span class="sep">·</span>Hidden{% endif %}</span></span></button>
 <span class="workspace-tags">{% for name in row.workspaces %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if row.workspaces.is_empty() %}<span class="no-workspace">No workspace</span>{% endif %}</span>
 </li>{% endfor %}
 </ul>
@@ -137,7 +137,7 @@
 {% if agents.is_empty() %}<p class="note">No agents yet.</p>{% endif %}
 <ul class="library" aria-label="Agents">
 {% for agent in agents %}<li class="library-row">
-<button class="library-item" type="button" data-dialog="open dlg-{{ agent.anchor }}" aria-haspopup="dialog"><span class="name">{{ agent.name }}{% if agent.locked %} {{ crate::web::pages::icon("lock", 13)|safe }}{% endif %}</span><span class="sub">{{ agent.last }}</span></button>
+<button class="library-item" type="button" data-dialog="open dlg-{{ agent.anchor }}" aria-haspopup="dialog"><span class="tile large">{{ crate::web::pages::icon("key", 18)|safe }}</span><span class="library-text"><span class="name">{{ agent.name }}{% if agent.locked %} {{ crate::web::pages::icon("lock", 13)|safe }}{% endif %}</span><span class="sub">{{ agent.last }}</span></span></button>
 <span class="workspace-tags">{% for name in agent.workspace_names %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if agent.no_workspace %}<span class="no-workspace">No workspace</span>{% endif %}</span>
 </li>{% endfor %}
 </ul>
@@ -151,7 +151,7 @@
 {% if boards.is_empty() %}<p class="note">No soundboards yet.</p>{% endif %}
 <ul class="library" aria-label="Soundboards">
 {% for board in boards %}<li class="library-row">
-<button class="library-item" type="button" data-dialog="open dlg-board-{{ board.slug }}" aria-haspopup="dialog"><span class="name">{{ board.name }}</span><span class="sub">{{ board.summary }}</span></button>
+<button class="library-item" type="button" data-dialog="open dlg-board-{{ board.slug }}" aria-haspopup="dialog"><span class="tile large">{{ crate::web::pages::icon("audio-lines", 18)|safe }}</span><span class="library-text"><span class="name">{{ board.name }}</span><span class="sub">{{ board.summary }}</span></span></button>
 <span class="workspace-tags">{% for name in board.used_by %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if board.used_by.is_empty() %}<span class="no-workspace">No workspace</span>{% endif %}</span>
 </li>{% endfor %}
 </ul>

@@ -67,7 +67,6 @@
 {% else %}
 <button class="btn danger" type="button" data-dialog-open="remove-{{ row.anchor }}">{{ crate::web::pages::icon("trash", 16)|safe }}Remove device</button>
 {% endif %}
-<button class="btn primary" type="button" data-dialog="close">Done</button>
 </div>
 </wa-dialog>
 {% if !row.server %}<wa-dialog light-dismiss id="remove-{{ row.anchor }}" class="item-dialog" label="Remove {{ row.label }}?">
@@ -81,7 +80,6 @@
 <wa-dialog light-dismiss id="connect-device" class="item-dialog" label="Connect device">
 <div id="pairing" class="pairing" aria-live="polite" hx-post="/devices/add" hx-vals='{"from": "dialog"}' hx-trigger="wa-show from:#connect-device" hx-target="this" hx-select="unset" hx-swap="innerHTML"></div>
 <div class="connect-choices"><button class="btn" type="button" data-this-browser-on data-join="{{ join }}">{{ crate::web::pages::icon("laptop", 16)|safe }}Listen in this browser</button></div>
-<div class="dialog-actions" slot="footer"><button class="btn primary" type="button" data-dialog="close">Done</button></div>
 </wa-dialog>
 {% endmacro %}
 
@@ -100,7 +98,6 @@
 </dl>
 <div class="dialog-actions spread" slot="footer">
 <button class="btn danger" type="button" data-dialog-open="remove-{{ agent.anchor }}">{{ crate::web::pages::icon("trash", 16)|safe }}Remove agent</button>
-<button class="btn primary" type="button" data-dialog="close">Done</button>
 </div>
 </wa-dialog>
 <wa-dialog light-dismiss id="remove-{{ agent.anchor }}" class="item-dialog" label="Remove {{ agent.name }}?">
@@ -153,7 +150,14 @@
 <label class="panel-field"><span class="label">Phrase</span><input class="text-field" name="text" required maxlength="1000" placeholder="e.g. Tests failed. Take a look."></label>
 <div class="inline-edit"><button class="btn quiet" type="button" data-expand="add-{{ board.slug }}">Cancel</button><button class="btn primary" type="submit">Add</button></div>
 </form>
-<div class="board-toolbar" data-upload="{{ base }}/sounds/{{ board.slug }}/upload" data-board="{{ board.slug }}" data-back="{{ here }}">
+{% if let Some(pager) = board.pager %}<div class="board-pages"><nav class="pager" aria-label="Pages of {{ board.name }}">
+<span class="note pager-range">{{ pager.first }}–{{ pager.last }} of {{ pager.total }}</span>
+{% if pager.page > 1 %}<a class="icon-btn small" href="{{ here }}?open={{ board.slug }}&amp;page={{ pager.page - 1 }}" aria-label="Previous page" title="Previous">{{ crate::web::pages::icon("chevron-left", 16)|safe }}</a>{% else %}<span class="icon-btn small" aria-hidden="true">{{ crate::web::pages::icon("chevron-left", 16)|safe }}</span>{% endif %}
+{% for number in pager.numbers %}{% if let Some(number) = number %}{% if *number == pager.page %}<span class="page-number current" aria-current="page">{{ number }}</span>{% else %}<a class="page-number" href="{{ here }}?open={{ board.slug }}&amp;page={{ number }}" aria-label="Page {{ number }}">{{ number }}</a>{% endif %}{% else %}<span class="page-gap" aria-hidden="true">…</span>{% endif %}{% endfor %}
+{% if pager.page < pager.pages %}<a class="icon-btn small" href="{{ here }}?open={{ board.slug }}&amp;page={{ pager.page + 1 }}" aria-label="Next page" title="Next">{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a>{% else %}<span class="icon-btn small" aria-hidden="true">{{ crate::web::pages::icon("chevron-right", 16)|safe }}</span>{% endif %}
+</nav></div>{% endif %}
+</div>
+<div class="dialog-actions board-actions" slot="footer" data-upload="{{ base }}/sounds/{{ board.slug }}/upload" data-board="{{ board.slug }}" data-back="{{ here }}">
 <button class="btn" type="button" data-expand="add-{{ board.slug }}" aria-controls="add-{{ board.slug }}" aria-expanded="false">{{ crate::web::pages::icon("plus", 16)|safe }}Add phrase</button>
 <input class="visually-hidden" id="files-{{ board.slug }}" type="file" multiple accept="audio/wav,audio/x-wav,audio/mpeg,audio/flac,audio/ogg,.wav,.mp3,.flac,.ogg" tabindex="-1" aria-hidden="true">
 <input class="visually-hidden" id="folder-{{ board.slug }}" type="file" webkitdirectory tabindex="-1" aria-hidden="true">
@@ -164,17 +168,8 @@
 </wa-dropdown>
 <span class="info" title="{{ upload_note }}" aria-label="About uploads" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
 <span class="test-result" id="play-result-{{ board.slug }}" role="status"></span>
-{% if let Some(pager) = board.pager %}<nav class="pager" aria-label="Pages of {{ board.name }}">
-<span class="note pager-range">{{ pager.first }}–{{ pager.last }} of {{ pager.total }}</span>
-{% if pager.page > 1 %}<a class="icon-btn small" href="{{ here }}?open={{ board.slug }}&amp;page={{ pager.page - 1 }}" aria-label="Previous page" title="Previous">{{ crate::web::pages::icon("chevron-left", 16)|safe }}</a>{% else %}<span class="icon-btn small" aria-hidden="true">{{ crate::web::pages::icon("chevron-left", 16)|safe }}</span>{% endif %}
-{% for number in pager.numbers %}{% if let Some(number) = number %}{% if *number == pager.page %}<span class="page-number current" aria-current="page">{{ number }}</span>{% else %}<a class="page-number" href="{{ here }}?open={{ board.slug }}&amp;page={{ number }}" aria-label="Page {{ number }}">{{ number }}</a>{% endif %}{% else %}<span class="page-gap" aria-hidden="true">…</span>{% endif %}{% endfor %}
-{% if pager.page < pager.pages %}<a class="icon-btn small" href="{{ here }}?open={{ board.slug }}&amp;page={{ pager.page + 1 }}" aria-label="Next page" title="Next">{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a>{% else %}<span class="icon-btn small" aria-hidden="true">{{ crate::web::pages::icon("chevron-right", 16)|safe }}</span>{% endif %}
-</nav>{% endif %}
-</div>
-</div>
-<div class="dialog-actions spread" slot="footer">
+<span class="spacer"></span>
 <button class="btn danger" type="button" data-dialog-open="delete-board-{{ board.slug }}">{{ crate::web::pages::icon("trash", 16)|safe }}Delete board</button>
-<button class="btn primary" type="button" data-dialog="close">Done</button>
 </div>
 </wa-dialog>
 <wa-dialog light-dismiss id="delete-board-{{ board.slug }}" class="item-dialog" label="Delete {{ board.name }}?"{% if board.confirm_delete %} open{% endif %}>

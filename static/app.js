@@ -566,7 +566,7 @@ document.addEventListener("drop", async (event) => {
   event.preventDefault();
   zone.classList.remove("dropping");
   const files = await droppedFiles(event.dataTransfer.items);
-  const upload = zone.querySelector("[data-upload]");
+  const upload = zone.closest("wa-dialog")?.querySelector("[data-upload]") ?? zone.querySelector("[data-upload]");
   if (upload) uploadSounds(upload, files, files.length ? null : "Those files");
 });
 

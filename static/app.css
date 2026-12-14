@@ -1109,7 +1109,8 @@ wa-dialog .alert { margin: 0; }
 .library-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 4px 0; border-top: 1px solid var(--divider); }
 .library-row:first-child { border-top: 0; }
 .library-row.hidden-output { opacity: .7; }
-.library-item { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 8px; margin-left: -8px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.library-item { flex: 1 1 220px; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px; margin-left: -8px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.library-text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .library-item:hover { background: var(--tile); }
 .library-item .name { font-weight: 600; overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 6px; }
 .library-item .sub { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
@@ -1141,16 +1142,12 @@ wa-dialog .alert { margin: 0; }
 .title-form { flex: 1; min-width: 0; margin: 0; }
 .title-form .text-field { min-height: 36px; font: 600 16px Inter, sans-serif; }
 
-/* Board editor: only the item list scrolls; its toolbar (add, upload,
-   pages) stays put above the footer. */
+/* Board editor: only the item list scrolls; its pages stay put below it,
+   and adding, uploading and deleting sit in the footer. */
 wa-dialog.board-dialog::part(body) { overflow: hidden; min-height: 0; }
 .board-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
 .board-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 .board-editor .sound-items { border-top: 0; padding-top: 0; }
-.board-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--divider); }
-.board-toolbar .test-result:empty { display: none; }
-.board-toolbar .pager { margin-left: auto; }
-.board-toolbar .pager-range { margin-right: 6px; }
 
 /* Settings › General: fields on the shared grid, its delete below. */
 .field-row .address { min-height: 44px; }
@@ -1172,3 +1169,7 @@ wa-dialog.board-dialog::part(body) { overflow: hidden; min-height: 0; }
 .title-edit { gap: 8px; }
 /* One label style for every row: fields, switches, numbers, sliders. */
 .setting-row > .text, .number-row > .label, .slider-row > .label, .field-row > .label { font-size: 14px; font-weight: 500; color: var(--text-2); }
+.board-pages { padding-top: 10px; border-top: 1px solid var(--divider); }
+.board-actions { justify-content: flex-start; }
+.board-actions .test-result:empty { display: none; }
+.board-actions .spacer { flex: 1; }

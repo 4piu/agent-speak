@@ -46,12 +46,12 @@
 <section class="section" aria-labelledby="attention-heading">
 <h2 id="attention-heading">Needs attention</h2>
 {% for row in view.attention %}
-<div class="attention-line"><span class="dot attention"></span><span class="what">{{ row.label }} is paused</span><a href="/devices?open={{ row.anchor }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">See device</a></div>
+<div class="attention-line"><span class="dot attention"></span><span class="what">{{ row.label }} is paused</span><a href="{{ view.base }}/devices?open={{ row.anchor }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">See device</a></div>
 {% endfor %}
 </section>
 {% endif %}
 <section class="section" aria-labelledby="recent-heading">
-<div class="section-head"><h2 id="recent-heading">Recent</h2><a class="link-more" href="/history" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">See all{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
+<div class="section-head"><h2 id="recent-heading">Recent</h2><a class="link-more" href="{{ view.base }}/history" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">See all{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
 {% if view.recent.is_empty() %}<p class="empty">Nothing yet.</p>{% else %}
 <ul class="timeline">
 {% for item in view.recent %}

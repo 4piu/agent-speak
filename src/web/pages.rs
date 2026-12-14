@@ -1145,7 +1145,15 @@ impl AppState {
 
     /// Activity's live part: what plays, what waits, what needs a tap, and
     /// the last few that ended.
-    async fn activity_view(&self, user: UserId, here: Option<String>) -> ActivityView {
+    /// What's playing and what played in one workspace.
+    async fn activity_view(
+        &self,
+        user: UserId,
+        here: Option<String>,
+        workspace: i64,
+        base: String,
+    ) -> ActivityView {
+        let namespace = Some(crate::playback::Namespace::Workspace(workspace));
         let tokens = self.token_names(user).await;
         let rows = self.device_rows(user).await;
         // This browser, when it is one of the user's browser devices and on.
@@ -1160,7 +1168,7 @@ impl AppState {
             .collect();
         let activity = self.setup.server.activity();
         let live: Vec<ItemRow> = activity
-            .live(None)
+            .live(namespace)
             .iter()
             .map(|item| item_row(item, &tokens, &labels))
             .collect();
@@ -1204,13 +1212,14 @@ impl AppState {
             })
             .collect();
         let recent = activity
-            .recent(None, 50)
+            .recent(namespace, 50)
             .iter()
             .filter(|item| item.state.is_terminal())
             .take(3)
             .map(|item| item_row(item, &tokens, &labels))
             .collect();
         ActivityView {
+            base,
             here,
             playing,
             waiting,
@@ -1238,6 +1247,8 @@ pub struct ActivityView {
     /// Devices that need a tap on the device itself.
     pub attention: Vec<DeviceRow>,
     pub recent: Vec<ItemRow>,
+    /// The workspace's address prefix, for links to its pages.
+    pub base: String,
 }
 
 impl ActivityView {
@@ -1372,10 +1383,11 @@ async fn activity(
 ) -> Response {
     let session = signed_in!(state, client, headers, "/");
     let user = session.user.id;
-    let (shell, _) = match state.shell(user, scope.as_deref()).await {
+    let (shell, current) = match state.shell(user, scope.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
+    let base = shell.base.clone();
     let tokens = state.token_names(user).await;
     let rows = state.device_rows(user).await;
     let groups = state.setup.server.devices().groups();
@@ -1441,7 +1453,9 @@ async fn activity(
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
             shell,
-            view: state.activity_view(user, here_hint(&headers)).await,
+            view: state
+                .activity_view(user, here_hint(&headers), current.id.get(), base)
+                .await,
         },
     )
 }
@@ -1449,14 +1463,21 @@ async fn activity(
 async fn activity_fragment(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
     headers: HeaderMap,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/");
+    let user = session.user.id;
+    let (shell, current) = match state.shell(user, scope.as_deref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let base = shell.base;
     page(
         StatusCode::OK,
         ActivityFragment {
             view: state
-                .activity_view(session.user.id, here_hint(&headers))
+                .activity_view(user, here_hint(&headers), current.id.get(), base)
                 .await,
         },
     )
@@ -1490,16 +1511,24 @@ async fn stop(
 }
 
 /// Home's "Play test": a sentence on every device that can play now.
+/// Play test on Activity and the setup guide: the workspace the address
+/// names, on its devices, recorded in its activity.
 async fn test_sentence(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
     headers: HeaderMap,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/");
+    let user = session.user.id;
+    let (_, current) = match state.shell(user, scope.as_deref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
     let ids = state
         .setup
         .server
-        .speak_from_web("Hello from Agent Speak.", None)
+        .speak_from_web("Hello from Agent Speak.", Some((user, current.id)))
         .await;
     if !headers.contains_key("hx-request") {
         return back("/");
@@ -1630,7 +1659,7 @@ async fn history(
         .path_and_query()
         .map_or("/history", |path| path.as_str());
     let session = signed_in!(state, client, headers, here);
-    let (shell, _) = match state.shell(session.user.id, scope.as_deref()).await {
+    let (shell, current) = match state.shell(session.user.id, scope.as_deref()).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -1639,7 +1668,10 @@ async fn history(
     let only_problems = query.show == "not-played";
     let activity = state.setup.server.activity();
     let items = activity
-        .recent(None, 1_000)
+        .recent(
+            Some(crate::playback::Namespace::Workspace(current.id.get())),
+            1_000,
+        )
         .iter()
         .filter(|item| !only_problems || item.state == PlaybackState::Failed)
         .map(|item| item_row(item, &tokens, &labels))
