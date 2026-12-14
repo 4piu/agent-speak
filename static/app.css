@@ -1015,3 +1015,16 @@ wa-tooltip { --max-width: 260px; font-size: 13px; }
    border sets them apart instead. */
 :root, .wa-light { --wa-tooltip-background-color: #16191d; --wa-tooltip-content-color: #fff; --wa-tooltip-border-color: #16191d; }
 .wa-dark { --wa-tooltip-background-color: #2f3640; --wa-tooltip-content-color: #e6e9ee; --wa-tooltip-border-color: #424a55; }
+/* Workspaces: the default order, a numbered list under Devices */
+.order { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.order .label-line { font-size: 14px; font-weight: 500; }
+.order-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.order-list li { display: flex; align-items: center; gap: 10px; min-height: 44px; border-top: 1px solid var(--border); font-size: 14px; }
+.order-list li:first-child { border-top: 0; }
+.order-number { width: 20px; flex: none; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.order-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.order-list li.missing .order-name, .order-list li.missing .tag { opacity: .55; }
+.order-list .note { font-size: 13px; }
+.order-tools { display: flex; gap: 2px; margin-left: auto; flex: none; }
+.order-tools span.icon-btn { visibility: hidden; }
+.order-add wa-select { max-width: 280px; }

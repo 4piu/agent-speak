@@ -25,6 +25,22 @@
 <div class="pills" role="group" aria-label="Devices in {{ workspace.name }}">
 {% for chip in workspace.devices %}<form method="post" action="/workspaces/{{ workspace.slug }}/device"><input type="hidden" name="item" value="{{ chip.value }}"><input type="hidden" name="on" value="{% if chip.on %}0{% else %}1{% endif %}"><button class="pill{% if chip.dimmed %} dimmed{% endif %}" type="submit" aria-pressed="{% if chip.on %}true{% else %}false{% endif %}" title="{{ chip.label }}{% if chip.dimmed %} · Off{% endif %}"{% if chip.dimmed %} aria-description="Off"{% endif %}>{% if chip.on %}{{ crate::web::pages::icon("check", 14)|safe }}{% endif %}<span class="pill-text">{{ chip.label }}</span></button></form>{% endfor %}
 </div>{% endif %}
+<div class="order">
+<span class="label-line"><span id="order-{{ workspace.slug }}">Default order</span><span class="info" title="Where agents play when they name no device or tag. The first that can play gets it." aria-label="About the default order" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+{% if workspace.order.is_empty() %}<p class="note">Not set: agents must name a device or tag.</p>{% else %}
+<ol class="order-list" aria-labelledby="order-{{ workspace.slug }}">
+{% for entry in workspace.order %}<li{% if entry.missing %} class="missing"{% endif %}><span class="order-number">{{ loop.index }}</span>{% if entry.tag %}<span class="tag">{{ entry.label }}</span>{% else %}<span class="order-name">{{ entry.label }}</span>{% endif %}{% if entry.missing %}<span class="note">Not in this workspace</span>{% endif %}
+<form class="order-tools" method="post" action="/workspaces/{{ workspace.slug }}/order"><input type="hidden" name="index" value="{{ loop.index0 }}">
+{% if !loop.first %}<button class="icon-btn small" type="submit" name="step" value="up" aria-label="Move {{ entry.label }} up" title="Move up">{{ crate::web::pages::icon("chevron-up", 16)|safe }}</button>{% else %}<span class="icon-btn small" aria-hidden="true"></span>{% endif %}
+{% if !loop.last %}<button class="icon-btn small" type="submit" name="step" value="down" aria-label="Move {{ entry.label }} down" title="Move down">{{ crate::web::pages::icon("chevron-down", 16)|safe }}</button>{% else %}<span class="icon-btn small" aria-hidden="true"></span>{% endif %}
+<button class="icon-btn small" type="submit" name="step" value="remove" aria-label="Remove {{ entry.label }}" title="Remove">{{ crate::web::pages::icon("x", 16)|safe }}</button>
+</form></li>{% endfor %}
+</ol>{% endif %}
+{% if !workspace.order_choices.is_empty() %}<form class="order-add" method="post" action="/workspaces/{{ workspace.slug }}/order"><input type="hidden" name="add" value="">
+<wa-select data-bind="add" placeholder="Add device or tag" aria-label="Add to the default order of {{ workspace.name }}">
+{% for choice in workspace.order_choices %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
+</wa-select></form>{% endif %}
+</div>
 </div>
 </section>
 

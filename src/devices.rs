@@ -3,15 +3,19 @@
 //!
 //! - `device: "kitchen-tablet"` is one device, by its ID or, failing that,
 //!   its display name (any case); `tag: "kitchen"` is every
-//!   device carrying that tag that is listening now. A call must give one
-//!   of the two: there is no implicit target (a failover system may come
-//!   later).
+//!   device carrying that tag that is listening now.
+//! - Either may be an ordered list, so one call can fall back: the first
+//!   entry that can play now gets the item. With `reach: "all"`, every
+//!   entry that can play gets it instead.
+//! - A call that names neither uses the default order the user set (the
+//!   workspace's, or the profile's). With none set, the call must say where
+//!   to play: nothing ever plays everywhere by accident.
 //! - Agents see only the devices that can play now.
 //! - A call reaches only the devices assigned to its workspace. A
 //!   device outside it fails exactly like an unknown name, so an agent can't
 //!   probe for devices it isn't allowed to use.
-//! - Nothing listening is its own error, naming the selector. There's no
-//!   holding or falling back: the agent knows its own urgency.
+//! - When no entry can play, the call fails, naming each entry's reason.
+//!   Nothing is held for later: the agent knows its own urgency.
 
 use std::{
     collections::HashSet,
@@ -32,26 +36,69 @@ use crate::{
 /// How long one look at the host's outputs is reused.
 const DISCOVERY_TTL: Duration = Duration::from_secs(3);
 
-/// What an agent asked for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The most entries one list of destinations may hold.
+pub const MAXIMUM_ENTRIES: usize = 16;
+
+/// One place to play: a device, or every listening device with a tag. In
+/// a profile or the store it is written `{ device = "…" }` or
+/// `{ tag = "…" }`.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Selector {
     Device(String),
     Tag(String),
 }
 
+/// Which entries of a list get the item.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// The first entry that can play now.
+    #[default]
+    First,
+    /// Every entry that can play now.
+    All,
+}
+
 impl Selector {
-    /// The two optional tool arguments: exactly one of them set.
+    /// The two optional tool arguments, each one name or a list: at most
+    /// one of them set. `None` means neither: use the default order.
     pub fn from_arguments(
-        device: Option<String>,
-        tag: Option<String>,
-    ) -> Result<Self, SelectorError> {
-        match (device, tag) {
-            (Some(_), Some(_)) => Err(SelectorError::Both),
-            (Some(device), None) => Ok(Self::Device(device)),
-            (None, Some(tag)) => Ok(Self::Tag(tag)),
-            (None, None) => Err(SelectorError::Neither),
-        }
+        device: Option<Vec<String>>,
+        tag: Option<Vec<String>>,
+    ) -> Result<Option<Vec<Self>>, SelectorError> {
+        let entries: Vec<Self> = match (device, tag) {
+            (Some(_), Some(_)) => return Err(SelectorError::Both),
+            (Some(devices), None) => devices.into_iter().map(Self::Device).collect(),
+            (None, Some(tags)) => tags.into_iter().map(Self::Tag).collect(),
+            (None, None) => return Ok(None),
+        };
+        check_entries(&entries)?;
+        Ok(Some(entries))
     }
+}
+
+/// A list of destinations holds 1 to [`MAXIMUM_ENTRIES`] entries.
+pub fn check_entries(entries: &[Selector]) -> Result<(), SelectorError> {
+    if entries.is_empty() {
+        return Err(SelectorError::Empty);
+    }
+    if entries.len() > MAXIMUM_ENTRIES {
+        return Err(SelectorError::TooMany);
+    }
+    Ok(())
 }
 
 impl fmt::Display for Selector {
@@ -75,8 +122,12 @@ impl fmt::Display for Selector {
 pub enum SelectorError {
     #[error("give `device` or `tag`, not both")]
     Both,
-    #[error("give `device` or `tag`: say where to play")]
+    #[error("give `device` or `tag`: no default order is set, so say where to play")]
     Neither,
+    #[error("the list of devices or tags is empty")]
+    Empty,
+    #[error("give at most 16 devices or tags")]
+    TooMany,
 }
 
 /// Where a device's audio goes.
@@ -172,16 +223,69 @@ pub enum ResolveError {
     NothingListening(Selector),
     #[error("{0} is the display name of more than one device; use its ID")]
     Ambiguous(Selector),
+    /// No entry of a list could play: each one's reason, in order.
+    #[error("{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+    Each(Vec<ResolveError>),
 }
 
 impl ResolveError {
+    /// For a list: `nothing_listening` when any entry might play later,
+    /// else the first entry's reason.
     pub fn code(&self) -> &'static str {
         match self {
             Self::Unknown(_) => "unknown_device",
             Self::NothingListening(_) => "nothing_listening",
             Self::Ambiguous(_) => "ambiguous_device",
+            Self::Each(errors) => {
+                if errors
+                    .iter()
+                    .any(|error| error.code() == "nothing_listening")
+                {
+                    "nothing_listening"
+                } else {
+                    errors.first().map_or("unknown_device", Self::code)
+                }
+            }
         }
     }
+}
+
+/// The listening devices a list of entries means: the first entry that
+/// can play, or with [`Reach::All`] every one, each device once. Also the
+/// entries used. Fails only when no entry can play.
+pub fn resolve_list<'a, 'e>(
+    devices: &'a [Device],
+    allowed: &Allowed,
+    entries: &'e [Selector],
+    reach: Reach,
+) -> Result<(Vec<&'a Device>, Vec<&'e Selector>), ResolveError> {
+    let mut found: Vec<&Device> = Vec::new();
+    let mut used = Vec::new();
+    let mut errors = Vec::new();
+    for entry in entries {
+        match resolve(devices, allowed, entry) {
+            Ok(listening) => {
+                for device in listening {
+                    if !found.iter().any(|seen| seen.name == device.name) {
+                        found.push(device);
+                    }
+                }
+                used.push(entry);
+                if reach == Reach::First {
+                    break;
+                }
+            }
+            Err(error) => errors.push(error),
+        }
+    }
+    if !found.is_empty() {
+        return Ok((found, used));
+    }
+    Err(if errors.len() == 1 {
+        errors.remove(0)
+    } else {
+        ResolveError::Each(errors)
+    })
 }
 
 /// The listening devices a selector means, in directory order.
@@ -688,18 +792,84 @@ mod tests {
     }
 
     #[test]
-    fn arguments_become_one_selector() {
+    fn arguments_become_a_list_of_entries() {
+        let one = |name: &str| Some(vec![name.to_owned()]);
         assert_eq!(
-            Selector::from_arguments(Some("phone".into()), None),
-            Ok(Selector::Device("phone".into()))
+            Selector::from_arguments(one("phone"), None),
+            Ok(Some(vec![Selector::Device("phone".into())]))
         );
         assert_eq!(
-            Selector::from_arguments(None, Some("kitchen".into())),
-            Ok(Selector::Tag("kitchen".into()))
+            Selector::from_arguments(None, Some(vec!["kitchen".into(), "office".into()])),
+            Ok(Some(vec![
+                Selector::Tag("kitchen".into()),
+                Selector::Tag("office".into())
+            ]))
         );
         assert_eq!(
-            Selector::from_arguments(Some("phone".into()), Some("kitchen".into())),
+            Selector::from_arguments(one("phone"), one("kitchen")),
             Err(SelectorError::Both)
+        );
+        assert_eq!(
+            Selector::from_arguments(Some(Vec::new()), None),
+            Err(SelectorError::Empty)
+        );
+        assert_eq!(
+            Selector::from_arguments(Some(vec!["a".into(); MAXIMUM_ENTRIES + 1]), None),
+            Err(SelectorError::TooMany)
+        );
+    }
+
+    /// The first entry that can play gets the item; `all` gives it to every
+    /// entry that can, each device once. Unknown names are passed over.
+    #[test]
+    fn a_list_falls_back_in_order_or_reaches_all() {
+        let devices = [
+            device("desk", &["office"], true),
+            device("phone", &["office"], true),
+            device("tablet", &["kitchen"], false),
+        ];
+        let all = Allowed::all();
+        let device_entry = |name: &str| Selector::Device(name.into());
+        let entries = [
+            device_entry("tablet"),
+            device_entry("garage"),
+            device_entry("phone"),
+            Selector::Tag("office".into()),
+        ];
+        let names = |found: (Vec<&Device>, Vec<&Selector>)| -> Vec<String> {
+            found.0.iter().map(|device| device.name.clone()).collect()
+        };
+        assert_eq!(
+            names(resolve_list(&devices, &all, &entries, Reach::First).unwrap()),
+            ["phone"]
+        );
+        assert_eq!(
+            names(resolve_list(&devices, &all, &entries, Reach::All).unwrap()),
+            ["phone", "desk"]
+        );
+    }
+
+    /// When no entry can play, the call fails with each entry's reason;
+    /// it may work later if any entry only has nothing listening.
+    #[test]
+    fn a_list_that_cannot_play_names_each_reason() {
+        let devices = [device("tablet", &["kitchen"], false)];
+        let all = Allowed::all();
+        let entries = [
+            Selector::Device("garage".into()),
+            Selector::Device("tablet".into()),
+        ];
+        let error = resolve_list(&devices, &all, &entries, Reach::First).unwrap_err();
+        assert_eq!(error.code(), "nothing_listening");
+        assert_eq!(
+            error.to_string(),
+            "there is no device `garage`; no device `tablet` is listening"
+        );
+        let unknown = [Selector::Device("garage".into())];
+        let error = resolve_list(&devices, &all, &unknown, Reach::All).unwrap_err();
+        assert_eq!(
+            error,
+            ResolveError::Unknown(Selector::Device("garage".into()))
         );
     }
 
@@ -741,13 +911,10 @@ mod tests {
     }
 
     #[test]
-    fn a_call_must_say_where_to_play() {
+    fn a_call_without_a_destination_uses_the_default_order() {
+        assert_eq!(Selector::from_arguments(None, None), Ok(None));
         assert_eq!(
-            Selector::from_arguments(None, None),
-            Err(SelectorError::Neither)
-        );
-        assert_eq!(
-            Selector::from_arguments(Some("a".into()), Some("b".into())),
+            Selector::from_arguments(Some(vec!["a".into()]), Some(vec!["b".into()])),
             Err(SelectorError::Both)
         );
         // `default` is an ordinary tag now.

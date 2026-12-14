@@ -135,6 +135,8 @@ fn percent(gain: f64) -> u32 {
 #[serde(deny_unknown_fields)]
 struct WorkspaceForm {
     name: String,
+    #[serde(default)]
+    default_order: Vec<crate::devices::Selector>,
     speech: SpeechForm,
     volume: VolumeForm,
 }
@@ -202,6 +204,21 @@ pub fn render(store: &Store, kind: Kind, id: &str) -> Result<String, String> {
             let policy = store.workspace_policy(info.id).map_err(text)?;
             let mut out = header(&format!("Workspace `{}`.", info.slug));
             let _ = writeln!(out, "name = {}", quoted(&info.name));
+            let order: Vec<String> = policy
+                .default_order
+                .iter()
+                .map(|entry| match entry {
+                    crate::devices::Selector::Device(name) => {
+                        format!("{{ device = {} }}", quoted(name))
+                    }
+                    crate::devices::Selector::Tag(tag) => format!("{{ tag = {} }}", quoted(tag)),
+                })
+                .collect();
+            let _ = writeln!(
+                out,
+                "# Where agents play when they name no device or tag: the first that can play."
+            );
+            let _ = writeln!(out, "default_order = [{}]", order.join(", "));
             let _ = writeln!(out, "\n[speech]");
             let _ = writeln!(out, "allow_any_text = {}", policy.allow_text);
             match policy.maximum_characters {
@@ -403,8 +420,10 @@ pub fn apply(
                 minimum_gain,
                 maximum_gain,
                 boards: form.speech.soundboards,
+                default_order: Vec::new(),
             };
             policy.check()?;
+            crate::store::check_default_order(&form.default_order)?;
             let known: Vec<String> = scope
                 .soundboards()
                 .map_err(text)?
@@ -418,6 +437,11 @@ pub fn apply(
                 workspace.rename(&form.name, ACTOR).map_err(text)?;
             }
             workspace.set_policy(&policy, ACTOR).map_err(text)?;
+            if form.default_order != store.workspace_policy(info.id).map_err(text)?.default_order {
+                workspace
+                    .set_default_order(&form.default_order, ACTOR)
+                    .map_err(text)?;
+            }
             Ok(format!("saved workspace `{}`\n", info.slug))
         }
         Kind::Soundboard => {
@@ -743,6 +767,23 @@ mod tests {
             apply(&store, Kind::Workspace, "default", &unknown, &audio).unwrap_err(),
             "no soundboard `nope`"
         );
+        assert_eq!(render(&store, Kind::Workspace, "default").unwrap(), shown);
+
+        // The default order, in order; a bad entry changes nothing.
+        let ordered = shown.replace(
+            "default_order = []",
+            "default_order = [{ device = \"phone\" }, { tag = \"office\" }]",
+        );
+        apply(&store, Kind::Workspace, "default", &ordered, &audio).unwrap();
+        let shown = render(&store, Kind::Workspace, "default").unwrap();
+        assert!(
+            shown.contains("default_order = [{ device = \"phone\" }, { tag = \"office\" }]"),
+            "{shown}"
+        );
+        let bad = shown
+            .replace("allow_any_text = false", "allow_any_text = true")
+            .replace("{ tag = \"office\" }", "{ tag = \"not a tag\" }");
+        assert!(apply(&store, Kind::Workspace, "default", &bad, &audio).is_err());
         assert_eq!(render(&store, Kind::Workspace, "default").unwrap(), shown);
     }
 

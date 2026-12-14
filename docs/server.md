@@ -26,7 +26,8 @@ a device and an agent.
 - **Agents**: **Connect agent** gives you the exact command for Claude Code,
   Codex and others, with the agent's key in it. The key is shown once.
 - **Workspaces**: one per project. Each has its own address for agents, and
-  chooses its devices and agents, whether agents may speak any text, which
+  chooses its devices and agents, where agents play when they name no device
+  (**Default order**), whether agents may speak any text, which
   soundboards they may play, its voice and volume, and whether history keeps
   what was said.
 - **Sounds**: soundboards of uploaded sounds and fixed phrases that agents

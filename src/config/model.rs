@@ -36,6 +36,10 @@ pub struct ProfileConfig {
 pub struct OutputsConfig {
     /// May be empty, for a server with no speakers of its own.
     pub devices: Vec<ServerOutputConfig>,
+    /// Where agents play when a call names no device or tag: the first
+    /// entry that can play now. Empty: a call must say where.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_order: Vec<crate::devices::Selector>,
 }
 
 /// With no outputs named, the OS's default output at startup is switched
@@ -44,6 +48,7 @@ impl Default for OutputsConfig {
     fn default() -> Self {
         Self {
             devices: Vec::new(),
+            default_order: Vec::new(),
         }
     }
 }
@@ -345,6 +350,10 @@ pub struct EffectiveCapabilities {
     pub playback: PlaybackCapabilities,
     pub tts: TtsCapabilities,
     pub history_enabled: bool,
+    /// Where a call that names no device or tag plays, in order. Empty:
+    /// a call must say where.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub default_order: Vec<crate::devices::Selector>,
     /// The workspace this call acts in, on a web server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceSummary>,
@@ -478,6 +487,7 @@ impl ProfileConfig {
                 maximum_characters: self.tts.maximum_characters,
             },
             history_enabled: self.logging.history_enabled,
+            default_order: self.outputs.default_order.clone(),
             workspace: None,
             workspaces: Vec::new(),
         }

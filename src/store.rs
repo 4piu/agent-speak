@@ -21,7 +21,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 mod policy;
-pub use policy::{DevicePlayback, NewItem, SoundItem, SoundKind, Soundboard, WorkspacePolicy};
+pub use policy::{
+    DevicePlayback, NewItem, SoundItem, SoundKind, Soundboard, WorkspacePolicy, check_default_order,
+};
 
 const DATABASE_FILE: &str = "agent-speak.db";
 
@@ -526,6 +528,11 @@ CREATE TABLE imports (name TEXT PRIMARY KEY, at INTEGER NOT NULL);
     // knows one has connected.
     r#"
 ALTER TABLE workspaces ADD COLUMN guest_last_used_at INTEGER;
+"#,
+    // 10: where a workspace's agents play when a call names no device or
+    // tag: a JSON list of `{"device": …}` and `{"tag": …}`, in order.
+    r#"
+ALTER TABLE workspaces ADD COLUMN default_order TEXT NOT NULL DEFAULT '[]';
 "#,
 ];
 

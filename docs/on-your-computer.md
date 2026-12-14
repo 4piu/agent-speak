@@ -87,6 +87,7 @@ profiles to start from.
 | `[permissions]` | Whether agents may speak any text |
 | `[playback]` | Volume (gain) range and default, queue length, sounds at once |
 | `[[outputs.devices]]` | Names and tags for this computer's speakers |
+| `[outputs]` `default_order` | Where agents play when they name no device or tag |
 | `[tts]` | The speech engine, its voice, and the longest text |
 | `[logging]` | Diagnostics and optional history |
 | `[[audio_cues]]` | Fixed phrases or sound files agents may play by name |

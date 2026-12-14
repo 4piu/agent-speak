@@ -16,8 +16,9 @@ maximum_queue_items = 16
 maximum_mix_streams = 2
 maximum_audio_seconds = 0
 
-# The audio outputs of this machine. Every playback call names a device or a
-# tag. With none listed, the OS's current default output is switched on; run
+# The audio outputs of this machine. A playback call names a device or a tag,
+# or plays by default_order: the first entry that can play. With no outputs
+# listed, the OS's current default output is switched on; run
 # `agent-speak device list --format toml` to name and tag outputs here, e.g.:
 #
 # [[outputs.devices]]
@@ -27,6 +28,7 @@ maximum_audio_seconds = 0
 # tags = ["office"]
 [outputs]
 devices = []
+# default_order = [{ device = "desk-speakers" }, { tag = "office" }]
 
 # Selects the speech provider and universal host-side synthesis policy.
 [tts]

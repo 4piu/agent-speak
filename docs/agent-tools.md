@@ -10,8 +10,14 @@ Agents use these tools:
 | `get_playback_status` | Says whether an item is waiting, playing, done, stopped or failed |
 | `cancel_playback` | Stops one item |
 
-Each call names a device or a tag. A tag plays on every listening device that
-carries it.
+A call says where to play: a device, or a tag, which plays on every listening
+device that carries it. It can give a list instead, in order: the first entry
+that can play now gets the item, so one call can fall back from a phone to the
+desk speakers. With `reach: "all"`, every entry that can play gets it.
+
+A call that names nothing plays by the **Default order** you set for the
+workspace (or `default_order` in a profile). Without one, a call must say where
+to play: nothing plays everywhere by accident.
 
 Each device has its own queue. A new item can wait its turn (`enqueue`), stop
 what's playing (`interrupt`), or play alongside it (`mix`), if allowed. A call
@@ -49,24 +55,28 @@ Takes only `workspace`. Returns:
 | `playback` | Volume range and default (`minimum_gain`, `maximum_gain`, `default_gain`), `default_concurrency`, `allowed_concurrency`, `maximum_queue_items`, `maximum_mix_streams`, `maximum_audio_seconds`, and `status_retention_items`, how many finished items `get_playback_status` still knows |
 | `tts` | Whether speech is on (`enabled`) and `maximum_characters` |
 | `history_enabled` | Whether History keeps a record |
+| `default_order` | Where a call that names no device or tag plays, in order: each entry `{"device": …}` or `{"tag": …}`. Left out when none is set |
 | `workspace` | On a server: the workspace this call acts in (`id`, `name`, `is_default`) |
 | `workspaces` | On the plain `/mcp` address: the workspaces this agent may name |
 
 Devices come and go, so agents should call it again rather than rely on an
-old answer.
+old answer. An agent can skip it when the default order will do: a call that
+names nothing fails with `invalid_selector` only when no default order is set.
 
 ### `speak_text`
 
 | Argument | |
 | --- | --- |
 | `text` | Required. Plain text, up to `maximum_characters`. SSML isn't read. |
-| `device` | A device's `id` or `name`. Give this or `tag`. |
-| `tag` | Plays on every listening device with this tag. Give this or `device`. |
+| `device` | A device's `id` or `name`, or a list of them in order. Give this or `tag`, not both, or neither for the default order. |
+| `tag` | A tag, which plays on every listening device that carries it, or a list of tags in order. Give this or `device`, not both, or neither for the default order. |
+| `reach` | `first` (the default): the first entry that can play now gets the item. `all`: every entry that can play gets it, each device once. |
 | `gain` | Volume, from `minimum_gain` to `maximum_gain` (1 is 100%). Leave it out for the default. |
 | `concurrency` | `enqueue`, `interrupt` or `mix`, if allowed. Leave it out for the default. |
 | `utterance_options` | Engine settings, only those the profile lets agents change; see [What agents may change](provider-configuration.md#what-agents-may-change). Not taken when the workspace has its own voice. |
 
-Returns `playback_id`, `status` (`accepted`) and `accepted_at`.
+Returns `playback_id`, `status` (`accepted`), `devices` (the IDs of the
+devices it plays on) and `accepted_at`.
 
 ### `list_audio_cues`
 
@@ -81,7 +91,7 @@ Takes only `workspace`. Returns `audio_cues`, each with:
 ### `play_audio_cue`
 
 Takes `cue_id` (required, an `id` from `list_audio_cues`), and `device`,
-`tag`, `gain` and `concurrency` as `speak_text` does. Returns the same as
+`tag`, `reach`, `gain` and `concurrency` as `speak_text` does. Returns the same as
 `speak_text`.
 
 ### `get_playback_status`
@@ -108,10 +118,14 @@ which says whether the same call may work later.
 | Code | Why |
 | --- | --- |
 | `permission_denied` | The workspace or profile doesn't allow this, or there's nothing to play |
-| `invalid_selector` | Neither or both of `device` and `tag` |
-| `unknown_device` | No device has that ID, name or tag |
+| `invalid_selector` | Both `device` and `tag`; neither, with no default order; or an empty list, or one over 16 entries |
+| `unknown_device` | No device has that ID or name |
 | `ambiguous_device` | More than one device has that name; use its ID |
 | `nothing_listening` | No device with that name or tag can play now (retryable) |
+
+When a list can't play at all, the message gives each entry's reason, and the
+code is `nothing_listening` if any entry might play later, otherwise the first
+entry's code. Entries that can't play are passed over when a later one can.
 | `text_empty`, `text_too_long` | The text is empty or over `maximum_characters` |
 | `invalid_utterance_options` | A setting agents may not change, or a value the engine refuses |
 | `voice_unavailable` | The workspace's engine isn't installed, or no engine is set up yet |

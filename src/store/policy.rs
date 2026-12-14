@@ -24,6 +24,9 @@ pub struct WorkspacePolicy {
     pub maximum_gain: Option<f64>,
     /// Slugs of the soundboards its agents may play from.
     pub boards: Vec<String>,
+    /// Where its agents play when a call names no device or tag, in order.
+    /// Saved with [`WorkspaceScope::set_default_order`], not `set_policy`.
+    pub default_order: Vec<crate::devices::Selector>,
 }
 
 impl Default for WorkspacePolicy {
@@ -36,6 +39,7 @@ impl Default for WorkspacePolicy {
             minimum_gain: None,
             maximum_gain: None,
             boards: Vec::new(),
+            default_order: Vec::new(),
         }
     }
 }
@@ -205,7 +209,7 @@ impl Store {
         let mut policy = connection
             .query_row(
                 "SELECT allow_text, allow_boards, maximum_characters, default_gain,
-                        minimum_gain, maximum_gain
+                        minimum_gain, maximum_gain, default_order
                  FROM workspaces WHERE id = ?1",
                 params![workspace.0],
                 |row| {
@@ -217,6 +221,9 @@ impl Store {
                         minimum_gain: row.get(4)?,
                         maximum_gain: row.get(5)?,
                         boards: Vec::new(),
+                        // Written only by this store; a bad value reads as none.
+                        default_order: serde_json::from_str(&row.get::<_, String>(6)?)
+                            .unwrap_or_default(),
                     })
                 },
             )
@@ -388,6 +395,62 @@ impl WorkspaceScope<'_> {
                     "off".into()
                 }
             ),
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+/// A default order holds at most 16 entries, each a valid device ID or tag.
+pub fn check_default_order(order: &[crate::devices::Selector]) -> std::result::Result<(), String> {
+    use crate::devices::Selector;
+    if order.len() > crate::devices::MAXIMUM_ENTRIES {
+        return Err("At most 16 devices or tags.".into());
+    }
+    for entry in order {
+        let (Selector::Device(value) | Selector::Tag(value)) = entry;
+        if !crate::config::valid_entry_id(value) {
+            return Err(format!("`{value}` isn't a device ID or tag."));
+        }
+    }
+    Ok(())
+}
+
+impl WorkspaceScope<'_> {
+    /// Save where this workspace's agents play when a call names no device
+    /// or tag. Empty: a call must say where.
+    pub fn set_default_order(&self, order: &[crate::devices::Selector], actor: &str) -> Result<()> {
+        use crate::devices::Selector;
+        check_default_order(order).map_err(StoreError::Refused)?;
+        let shown: Vec<String> = order
+            .iter()
+            .map(|entry| match entry {
+                Selector::Device(name) => name.clone(),
+                Selector::Tag(tag) => format!("tag {tag}"),
+            })
+            .collect();
+        let json = serde_json::to_string(order)
+            .map_err(|error| StoreError::Refused(format!("the order can't be saved: {error}")))?;
+        let mut connection = self.store.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE workspaces SET default_order = ?3 WHERE id = ?1 AND user_id = ?2",
+            params![self.workspace.0, self.user.0, json],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("workspace".into()));
+        }
+        append_audit(
+            &transaction,
+            Some(self.user),
+            Some(self.workspace),
+            actor,
+            "workspace.default_order",
+            &if shown.is_empty() {
+                "none".to_owned()
+            } else {
+                shown.join(", ")
+            },
         )?;
         transaction.commit()?;
         Ok(())

@@ -53,6 +53,23 @@ pub fn resolve_and_validate(
 }
 
 fn validate_outputs(profile: &ProfileConfig, issues: &mut Vec<ValidationIssue>) {
+    let order = &profile.outputs.default_order;
+    if order.len() > crate::devices::MAXIMUM_ENTRIES {
+        issues.push(ValidationIssue::new(
+            "outputs.default_order",
+            "must hold at most 16 devices or tags",
+        ));
+    }
+    for (index, entry) in order.iter().enumerate() {
+        let (crate::devices::Selector::Device(value) | crate::devices::Selector::Tag(value)) =
+            entry;
+        if !valid_entry_id(value) {
+            issues.push(ValidationIssue::new(
+                format!("outputs.default_order[{index}]"),
+                "must match [a-zA-Z0-9][a-zA-Z0-9._-]{0,63}",
+            ));
+        }
+    }
     let mut names = HashSet::new();
     for (index, output) in profile.outputs.devices.iter().enumerate() {
         let base = format!("outputs.devices[{index}]");

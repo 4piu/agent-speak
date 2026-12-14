@@ -330,6 +330,7 @@ pub fn icon(name: &str, size: u32) -> String {
         "chevron-down" => r#"<path d="m6 9 6 6 6-6"/>"#,
         "chevron-right" => r#"<path d="m9 18 6-6-6-6"/>"#,
         "chevron-left" => r#"<path d="m15 18-6-6 6-6"/>"#,
+        "chevron-up" => r#"<path d="m18 15-6-6-6 6"/>"#,
         "smartphone" => {
             r#"<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>"#
         }
@@ -2284,6 +2285,10 @@ pub struct WorkspaceCard {
     pub url: String,
     pub summary: String,
     pub devices: Vec<Chip>,
+    /// Where agents play when they name no device or tag, in order.
+    pub order: Vec<OrderRow>,
+    /// Devices and tags not in the order yet, to add.
+    pub order_choices: Vec<Choice>,
     pub agents: Vec<Chip>,
     pub guests: bool,
     pub keep_text: bool,
@@ -2308,6 +2313,26 @@ pub struct WorkspaceCard {
     pub default_volume: u32,
     pub minimum_volume: u32,
     pub maximum_volume: u32,
+}
+
+/// One entry of a workspace's default order.
+pub struct OrderRow {
+    /// A device's display name, or the tag.
+    pub label: String,
+    pub tag: bool,
+    /// Its device is gone or out of the workspace, or no device here has
+    /// the tag: passed over until that changes.
+    pub missing: bool,
+}
+
+/// A default-order entry as the page sends it: `device:<ID>` or `tag:<tag>`.
+fn order_entry(value: &str) -> Option<crate::devices::Selector> {
+    use crate::devices::Selector;
+    match value.split_once(':')? {
+        ("device", name) => Some(Selector::Device(name.to_owned())),
+        ("tag", tag) => Some(Selector::Tag(tag.to_owned())),
+        _ => None,
+    }
 }
 
 fn percent(gain: f64) -> u32 {
@@ -2546,6 +2571,63 @@ async fn workspaces_page(
                         || !if row.server { computer_on } else { browsers_on },
                 })
                 .collect();
+            let order: Vec<OrderRow> = policy
+                .default_order
+                .iter()
+                .map(|entry| match entry {
+                    crate::devices::Selector::Device(name) => {
+                        let row = rows.iter().find(|row| &row.name == name);
+                        OrderRow {
+                            label: row.map_or_else(|| name.clone(), |row| row.label.clone()),
+                            tag: false,
+                            missing: !row.is_some_and(device_in),
+                        }
+                    }
+                    crate::devices::Selector::Tag(tag) => OrderRow {
+                        label: tag.clone(),
+                        tag: true,
+                        missing: !rows
+                            .iter()
+                            .any(|row| device_in(row) && row.tags.contains(tag)),
+                    },
+                })
+                .collect();
+            let mut order_choices: Vec<Choice> = rows
+                .iter()
+                .filter(|row| {
+                    device_in(row)
+                        && !policy
+                            .default_order
+                            .contains(&crate::devices::Selector::Device(row.name.clone()))
+                })
+                .map(|row| Choice {
+                    value: format!("device:{}", row.name),
+                    label: row.label.clone(),
+                    current: false,
+                    disabled: false,
+                })
+                .collect();
+            let mut tags: Vec<&String> = rows
+                .iter()
+                .filter(|row| device_in(row))
+                .flat_map(|row| &row.tags)
+                .filter(|tag| {
+                    !policy
+                        .default_order
+                        .contains(&crate::devices::Selector::Tag((*tag).clone()))
+                })
+                .collect();
+            tags.sort();
+            tags.dedup();
+            order_choices.extend(tags.into_iter().map(|tag| Choice {
+                value: format!("tag:{tag}"),
+                label: format!("Tag: {tag}"),
+                current: false,
+                disabled: false,
+            }));
+            if policy.default_order.len() >= crate::devices::MAXIMUM_ENTRIES {
+                order_choices.clear();
+            }
             let agent_chips: Vec<Chip> = tokens
                 .iter()
                 .filter(|token| {
@@ -2586,6 +2668,8 @@ async fn workspaces_page(
                 name: workspace.name,
                 is_default: workspace.is_default,
                 devices: device_chips,
+                order,
+                order_choices,
                 agents: agent_chips,
                 guests: workspace.guest_agents,
                 keep_text: workspace.history.keep_text,
@@ -2816,6 +2900,14 @@ struct WorkspaceChange {
     engine: Option<String>,
     #[serde(default)]
     voice: Option<String>,
+    /// Default order: an entry to add (`device:<ID>` or `tag:<tag>`), or
+    /// an entry's position and `up`, `down` or `remove`.
+    #[serde(default)]
+    add: Option<String>,
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(default)]
+    step: Option<String>,
 }
 
 /// Give `engine`'s default voice to the user's workspaces that speak with
@@ -2992,6 +3084,28 @@ async fn change_workspace(
             "guests" => workspace.set_guest_agents(on, &actor),
             "device" => workspace.set_device(&form.item, on, &actor),
             "agent" => workspace.set_agent(&form.item, on, &actor),
+            "order" => {
+                let mut order = store.workspace_policy(workspace.id())?.default_order;
+                if let Some(added) = form.add.as_deref().filter(|value| !value.is_empty()) {
+                    let entry = order_entry(added)
+                        .ok_or_else(|| StoreError::NotFound("device or tag".into()))?;
+                    if !order.contains(&entry) {
+                        order.push(entry);
+                    }
+                } else if let (Some(index), Some(step)) = (form.index, form.step.as_deref())
+                    && index < order.len()
+                {
+                    match step {
+                        "up" if index > 0 => order.swap(index, index - 1),
+                        "down" if index + 1 < order.len() => order.swap(index, index + 1),
+                        "remove" => {
+                            order.remove(index);
+                        }
+                        _ => {}
+                    }
+                }
+                workspace.set_default_order(&order, &actor)
+            }
             _ => Err(StoreError::NotFound(format!("action `{action}`"))),
         }
     })
@@ -3309,6 +3423,10 @@ fn audit_text(entry: &AuditEntry) -> String {
             "Set a workspace to speak with the profile file's engine".into()
         }
         "workspace.voice" => format!("Changed a workspace's voice to {detail}"),
+        "workspace.default_order" if detail == "none" => {
+            "Cleared a workspace's default order".into()
+        }
+        "workspace.default_order" => format!("Set a workspace's default order: {detail}"),
         "engine.install" => format!("Started installing {detail}"),
         "engine.install.failed" => format!("Couldn't install {detail}"),
         "engine.remove" => format!("Removed {detail}"),

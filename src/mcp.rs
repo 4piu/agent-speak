@@ -47,7 +47,7 @@ use crate::{
         AudioCueConfig, AudioCueKind, ConcurrencyMode as PolicyConcurrency, EffectiveCapabilities,
         ProfileConfig, TtsProvider, ValidatedConfig, WorkspaceSummary,
     },
-    devices::{self, DeviceDirectory, Route, Selector},
+    devices::{self, DeviceDirectory, Reach, Route, Selector},
     history::{HistoryMetadata, HistoryRecorder},
     playback::{
         ConcurrencyMode, Delivery, EngineVoice, Namespace, OutputTarget, PlaybackError,
@@ -68,7 +68,7 @@ const TOOL_NAMES: [&str; 6] = [
     "speak_text",
 ];
 
-const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Before the first playback action in a session, call get_audio_capabilities. Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. Every playback call must say where to play: `device` or `tag`, exactly one, from the devices get_audio_capabilities lists (only devices that can play now are listed). `device` takes a device's `id` (stable) or its `name` (a display name the user may change; any case). If nothing is listening there, the call fails with nothing_listening and nothing is queued. Each device has its own queue: enqueue waits behind that device's active playback; interrupt stops what that device is playing, starts the replacement, and retains its queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in that device's FIFO. A tag plays one item on every listening device carrying it; it is playing once any device starts it, and terminal once every device is done. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; completed means the audio was played out on at least one device, not that anyone heard it; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
+const SERVER_INSTRUCTIONS: &str = "Agent Speak creates audible, non-idempotent side effects. Use it only when the user asks for audible output or a startup-approved audio cue description clearly applies. Call get_audio_capabilities before the first playback action in a session, unless the user's default order will do: a playback call that gives neither `device` nor `tag` plays there, and fails with invalid_selector only when no default order is set (then call get_audio_capabilities). Call list_audio_cues before selecting an audio cue unless its catalog was already retrieved in this session. Omit gain and concurrency to use the user's configured defaults. To say where to play, give `device` or `tag`, not both, from what get_audio_capabilities lists (only devices that can play now are listed): one, or an ordered list. The first entry that can play now gets the item; with `reach: \"all\"`, every entry that can play gets it. `device` takes a device's `id` (stable) or its `name` (a display name the user may change; any case). If no entry can play, the call fails with each entry's reason (nothing_listening when any might play later) and nothing is queued. An accepted call lists the devices it plays on. Each device has its own queue: enqueue waits behind that device's active playback; interrupt stops what that device is playing, starts the replacement, and retains its queued items; mix starts alongside active items up to the advertised stream limit and otherwise waits in that device's FIFO. A tag plays one item on every listening device carrying it; it is playing once any device starts it, and terminal once every device is done. A successful playback call means accepted into the queue, not completed or audible. Use get_playback_status with its playback ID when terminal confirmation matters; completed means the audio was played out on at least one device, not that anyone heard it; do not repeat playback merely because completion is unconfirmed. Use cancel_playback only when the user asks to stop an accepted item or when stale playback must be stopped.";
 
 #[derive(Debug, Error)]
 pub enum ServerStartupError {
@@ -830,6 +830,19 @@ impl AgentSpeakServer {
 
     /// A web caller's workspace settings and the soundboard items it may
     /// play; `None` for a local caller.
+    /// Where a call that names no device or tag plays: the workspace's
+    /// default order, or the profile's for a local caller.
+    async fn default_order(&self, caller: &Caller) -> Result<Vec<Selector>, ToolFailure> {
+        if caller.workspace.is_none() {
+            return Ok(self.profile.outputs.default_order.clone());
+        }
+        Ok(self
+            .workspace_rules(caller)
+            .await?
+            .map(|(policy, _)| policy.default_order)
+            .unwrap_or_default())
+    }
+
     async fn workspace_rules(
         &self,
         caller: &Caller,
@@ -1092,23 +1105,48 @@ impl AgentSpeakServer {
     async fn resolve_devices(
         &self,
         caller: &Caller,
-        device: Option<String>,
-        tag: Option<String>,
+        device: Option<Names>,
+        tag: Option<Names>,
+        reach: Option<Reach>,
         kind: ActivityKind,
         live_text: Option<&str>,
     ) -> Result<(Vec<(String, OutputTarget)>, Option<String>), ToolFailure> {
-        let selector = Selector::from_arguments(device, tag)
-            .map_err(|error| ToolFailure::new("invalid_selector", error.to_string(), false))?;
-        let tag = match &selector {
-            Selector::Tag(tag) => Some(tag.chars().filter(|c| !c.is_control()).take(64).collect()),
-            Selector::Device(_) => None,
+        let invalid = |error: devices::SelectorError| {
+            ToolFailure::new("invalid_selector", error.to_string(), false)
         };
+        let entries =
+            match Selector::from_arguments(device.map(Names::into_vec), tag.map(Names::into_vec))
+                .map_err(invalid)?
+            {
+                Some(entries) => entries,
+                None => self.default_order(caller).await?,
+            };
+        if entries.is_empty() {
+            return Err(invalid(devices::SelectorError::Neither));
+        }
         let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
-        let found = match devices::resolve(&devices, &allowed, &selector) {
-            Ok(found) => found,
+        let found = devices::resolve_list(&devices, &allowed, &entries, reach.unwrap_or_default());
+        // The tags it played by, for the activity view.
+        let tag = match &found {
+            Ok((_, used)) => {
+                let tags: Vec<String> = used
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        Selector::Tag(tag) => {
+                            Some(tag.chars().filter(|c| !c.is_control()).take(64).collect())
+                        }
+                        Selector::Device(_) => None,
+                    })
+                    .collect();
+                (!tags.is_empty()).then(|| tags.join(", "))
+            }
+            Err(_) => None,
+        };
+        let found = match found {
+            Ok((found, _)) => found,
             Err(error) => {
                 // Nothing listening may change any moment; an unknown name won't.
-                let retryable = matches!(error, devices::ResolveError::NothingListening(_));
+                let retryable = error.code() == "nothing_listening";
                 if retryable {
                     let now = OffsetDateTime::now_utc().unix_timestamp();
                     self.activity.record(ActivityItem {
@@ -1120,7 +1158,7 @@ impl AgentSpeakServer {
                             .filter(|_| kind != ActivityKind::Speech || self.activity.keep_text())
                             .map(str::to_owned),
                         devices: Vec::new(),
-                        tag: tag.clone(),
+                        tag: None,
                         state: PlaybackState::Failed,
                         error: Some("nothing listening".into()),
                         created_at: now,
@@ -1146,9 +1184,16 @@ impl AgentSpeakServer {
         device: Option<String>,
         tag: Option<String>,
     ) -> Result<Vec<(String, OutputTarget)>, ToolFailure> {
-        self.resolve_devices(&Caller::LOCAL, device, tag, ActivityKind::Speech, None)
-            .await
-            .map(|(targets, _)| targets)
+        self.resolve_devices(
+            &Caller::LOCAL,
+            device.map(Names::One),
+            tag.map(Names::One),
+            None,
+            ActivityKind::Speech,
+            None,
+        )
+        .await
+        .map(|(targets, _)| targets)
     }
 
     /// Queue one item: one job per device, seen by the agent as one item.
@@ -1195,6 +1240,7 @@ impl AgentSpeakServer {
         if let Some(history) = &self.history {
             history.track(playback_id, history_metadata);
         }
+        let lanes: Vec<String> = jobs.iter().map(|(lane, _)| lane.clone()).collect();
         let deliveries = jobs
             .into_iter()
             .map(|(lane, job)| Delivery { lane, job })
@@ -1208,6 +1254,7 @@ impl AgentSpeakServer {
             Ok(accepted) => Ok(AcceptanceOutput {
                 playback_id: accepted.playback_id.to_string(),
                 status: "accepted",
+                devices: lanes,
                 accepted_at: OffsetDateTime::now_utc()
                     .format(&Rfc3339)
                     .unwrap_or_else(|_| "unknown".to_owned()),
@@ -1522,6 +1569,7 @@ impl AgentSpeakServer {
             }
             capabilities.playback.default_gain =
                 workspace_default_gain(Some(&policy), &self.profile.playback);
+            capabilities.default_order = policy.default_order;
             capabilities.audio_cues_available = capabilities
                 .tools
                 .iter()
@@ -1642,7 +1690,7 @@ impl AgentSpeakServer {
             };
         let (kind, text) = (ActivityKind::Cue, Some(cue.id.as_str()));
         let (targets, tag) = match self
-            .resolve_devices(&caller, input.device, input.tag, kind, text)
+            .resolve_devices(&caller, input.device, input.tag, input.reach, kind, text)
             .await
         {
             Ok(found) => found,
@@ -1765,7 +1813,7 @@ impl AgentSpeakServer {
         }
         let (kind, text) = (ActivityKind::Speech, Some(input.text.as_str()));
         let (targets, tag) = match self
-            .resolve_devices(&caller, input.device, input.tag, kind, text)
+            .resolve_devices(&caller, input.device, input.tag, input.reach, kind, text)
             .await
         {
             Ok(found) => found,
@@ -1908,7 +1956,7 @@ impl AgentSpeakServer {
         };
         let (kind, text) = (ActivityKind::Cue, Some(item.slug.as_str()));
         let (targets, tag) = match self
-            .resolve_devices(&caller, input.device, input.tag, kind, text)
+            .resolve_devices(&caller, input.device, input.tag, input.reach, kind, text)
             .await
         {
             Ok(found) => found,
@@ -2082,6 +2130,30 @@ struct PlaybackIdInput {
     workspace: Option<String>,
 }
 
+/// One name, or an ordered list of them.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum Names {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[cfg(test)]
+impl From<&str> for Names {
+    fn from(name: &str) -> Self {
+        Self::One(name.to_owned())
+    }
+}
+
+impl Names {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(name) => vec![name],
+            Self::Many(names) => names,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PlayAudioCueInput {
@@ -2092,17 +2164,21 @@ struct PlayAudioCueInput {
     )]
     gain: Option<f64>,
     #[schemars(
-        description = "Omit for the configured default; enqueue waits behind active playback, interrupt stops all active items before starting this one, and mix overlaps up to the advertised stream limit"
+        description = "Omit for the configured default; on each device, enqueue waits behind what it is playing, interrupt stops what it is playing first, and mix plays alongside up to the advertised stream limit"
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "One device by its `id` or `name` as listed in get_audio_capabilities; prefer the `id`. Give this or `tag` (exactly one)"
+        description = "A device's `id` or `name` from get_audio_capabilities (prefer the `id`), or an ordered list of them. Give this or `tag`, not both; give neither to use the user's default order"
     )]
-    device: Option<String>,
+    device: Option<Names>,
     #[schemars(
-        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
+        description = "A tag, meaning every listening device carrying it, or an ordered list of tags. Give this or `device`, not both; give neither to use the user's default order"
     )]
-    tag: Option<String>,
+    tag: Option<Names>,
+    #[schemars(
+        description = "Omit for `first`: the first entry of the list (or default order) that can play now gets the item. `all`: every entry that can play now gets it"
+    )]
+    reach: Option<Reach>,
     #[schemars(
         description = "On the plain server address only: the `id` of one of the workspaces listed by get_audio_capabilities. Omit for the default workspace"
     )]
@@ -2125,17 +2201,21 @@ struct SpeakTextInput {
     )]
     gain: Option<f64>,
     #[schemars(
-        description = "Omit for the configured default; enqueue waits behind active playback, interrupt stops all active items before starting this one, and mix overlaps up to the advertised stream limit"
+        description = "Omit for the configured default; on each device, enqueue waits behind what it is playing, interrupt stops what it is playing first, and mix plays alongside up to the advertised stream limit"
     )]
     concurrency: Option<PolicyConcurrency>,
     #[schemars(
-        description = "One device by its `id` or `name` as listed in get_audio_capabilities; prefer the `id`. Give this or `tag` (exactly one)"
+        description = "A device's `id` or `name` from get_audio_capabilities (prefer the `id`), or an ordered list of them. Give this or `tag`, not both; give neither to use the user's default order"
     )]
-    device: Option<String>,
+    device: Option<Names>,
     #[schemars(
-        description = "Every listening device carrying this tag, as listed in get_audio_capabilities. Give this or `device` (exactly one)"
+        description = "A tag, meaning every listening device carrying it, or an ordered list of tags. Give this or `device`, not both; give neither to use the user's default order"
     )]
-    tag: Option<String>,
+    tag: Option<Names>,
+    #[schemars(
+        description = "Omit for `first`: the first entry of the list (or default order) that can play now gets the item. `all`: every entry that can play now gets it"
+    )]
+    reach: Option<Reach>,
     #[schemars(
         description = "On the plain server address only: the `id` of one of the workspaces listed by get_audio_capabilities. Omit for the default workspace"
     )]
@@ -2146,6 +2226,8 @@ struct SpeakTextInput {
 struct AcceptanceOutput {
     playback_id: String,
     status: &'static str,
+    /// The IDs of the devices it plays on.
+    devices: Vec<String>,
     accepted_at: String,
 }
 
@@ -2750,7 +2832,7 @@ tags = ["office"]
 
         let code =
             |result: Result<Vec<(String, OutputTarget)>, ToolFailure>| result.unwrap_err().code;
-        // There is no implicit target.
+        // With no default order, a call must say where to play.
         assert_eq!(
             code(server.resolve_targets(None, None).await),
             "invalid_selector"
@@ -2814,6 +2896,102 @@ tags = ["office"]
         );
     }
 
+    /// A call may list where to play, in order, and the first that can
+    /// play gets it; a call that names nothing uses the profile's default
+    /// order. The result says which devices it plays on.
+    #[tokio::test]
+    async fn a_call_falls_back_through_a_list_or_the_default_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let outputs = r#"[outputs]
+default_order = [{ device = "desk" }, { tag = "office" }]
+
+[[outputs.devices]]
+name = "speakers"
+kind = "device"
+device_id = "test:speakers"
+tags = ["office"]
+
+[[outputs.devices]]
+name = "desk"
+kind = "device"
+device_id = "wasapi:private-endpoint-id"
+"#;
+        let source = profile_source(true, false).replace(SYSTEM_OUTPUTS, outputs);
+        let server = profile_server(&source, directory.path());
+        let speak = |device: Option<Names>| {
+            let server = server.clone();
+            async move {
+                server
+                    .speak_text_as(
+                        Caller::LOCAL,
+                        Parameters(SpeakTextInput {
+                            workspace: None,
+                            text: "Build finished.".to_owned(),
+                            utterance_options: None,
+                            gain: None,
+                            concurrency: None,
+                            device,
+                            tag: None,
+                            reach: None,
+                        }),
+                    )
+                    .await
+                    .structured_content
+                    .unwrap()
+            }
+        };
+
+        // `desk` isn't on this host, so the list falls back to `speakers`.
+        let listed = speak(Some(Names::Many(vec!["desk".into(), "speakers".into()]))).await;
+        assert_eq!(listed["status"], "accepted");
+        assert_eq!(listed["devices"], json!(["speakers"]));
+        // Naming nothing: the default order, `desk` then the `office` tag.
+        let defaulted = speak(None).await;
+        assert_eq!(defaulted["devices"], json!(["speakers"]));
+        // When no entry can play, each reason is given.
+        let refused = speak(Some(Names::Many(vec!["garage".into(), "desk".into()]))).await;
+        assert_eq!(refused["error"]["code"], "nothing_listening");
+        assert_eq!(refused["error"]["retryable"], true);
+        assert_eq!(
+            refused["error"]["message"],
+            "there is no device `garage`; no device `desk` is listening"
+        );
+        // The capabilities show the default order.
+        let capabilities = server
+            .get_audio_capabilities_as(Caller::LOCAL, Parameters(WorkspaceInput::default()))
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(
+            capabilities["default_order"],
+            json!([{ "device": "desk" }, { "tag": "office" }])
+        );
+    }
+
+    /// Without a default order, a call must still say where to play.
+    #[tokio::test]
+    async fn without_a_default_order_a_call_must_say_where() {
+        let server = default_server();
+        let refused = server
+            .speak_text_as(
+                Caller::LOCAL,
+                Parameters(SpeakTextInput {
+                    workspace: None,
+                    text: "Build finished.".to_owned(),
+                    utterance_options: None,
+                    gain: None,
+                    concurrency: None,
+                    device: None,
+                    tag: None,
+                    reach: None,
+                }),
+            )
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(refused["error"]["code"], "invalid_selector");
+    }
+
     #[tokio::test]
     async fn playback_status_is_read_only_bounded_and_sanitized() {
         let server = default_server();
@@ -2828,6 +3006,7 @@ tags = ["office"]
                     concurrency: None,
                     device: Some("system".into()),
                     tag: None,
+                    reach: None,
                 }),
             )
             .await;
@@ -2912,6 +3091,7 @@ tags = ["office"]
                     concurrency: None,
                     device: Some("system".into()),
                     tag: None,
+                    reach: None,
                 }),
             )
             .await;
@@ -3003,6 +3183,7 @@ tags = ["office"]
                     concurrency: None,
                     device: Some("system".into()),
                     tag: None,
+                    reach: None,
                 }),
             )
             .await;
@@ -3059,6 +3240,7 @@ tags = ["office"]
                     concurrency: None,
                     device: Some("system".into()),
                     tag: None,
+                    reach: None,
                 }),
             )
             .await;
@@ -3118,6 +3300,7 @@ tags = ["office"]
                     concurrency: None,
                     device: Some("system".into()),
                     tag: None,
+                    reach: None,
                 }),
             )
             .await;
@@ -3138,6 +3321,7 @@ tags = ["office"]
                     concurrency: None,
                     device: Some("system".into()),
                     tag: None,
+                    reach: None,
                 }),
             )
             .await;
@@ -3172,6 +3356,7 @@ tags = ["office"]
                     concurrency: None,
                     device: Some("system".into()),
                     tag: None,
+                    reach: None,
                 }),
             )
             .await;
@@ -3380,8 +3565,9 @@ tags = ["office"]
             speak_schema.input_schema["properties"]["concurrency"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("mix overlaps up to the advertised stream limit")
+                .contains("mix plays alongside up to the advertised stream limit")
         );
+        assert!(speak_schema.input_schema["properties"]["reach"].is_object());
 
         let capabilities = client
             .call_tool(CallToolRequestParams::new("get_audio_capabilities"))
