@@ -134,9 +134,9 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 
-@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("/static/fonts/inter.woff2") format("woff2"); }
-@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 300 700; font-display: swap; src: url("/static/fonts/space-grotesk.woff2") format("woff2"); }
-@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap; src: url("/static/fonts/jetbrains-mono.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("fonts/inter.woff2") format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 300 700; font-display: swap; src: url("fonts/space-grotesk.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap; src: url("fonts/jetbrains-mono.woff2") format("woff2"); }
 
 body {
   margin: 0;
@@ -1173,3 +1173,48 @@ wa-dialog.board-dialog::part(body) { overflow: hidden; min-height: 0; }
 .board-actions { justify-content: flex-start; }
 .board-actions .test-result:empty { display: none; }
 .board-actions .spacer { flex: 1; }
+
+/* Motion: page changes cross-fade the content (the header stays put),
+   controls ease between states, pop-ups fade in. Nothing moves when the
+   system asks for reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+  #app-main { view-transition-name: page; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+  ::view-transition-group(page) { animation-duration: .2s; animation-timing-function: cubic-bezier(.2, 0, 0, 1); }
+  ::view-transition-old(page) { animation: .1s ease-in both page-out; }
+  ::view-transition-new(page) { animation: .2s cubic-bezier(.2, 0, 0, 1) both page-in; }
+  .btn, .icon-btn, .icon-button, .app-nav a, .library-item, .device-toggle, .play-btn, .ws-button, .pill, .option { transition: background-color .15s, color .15s, border-color .15s, box-shadow .15s; }
+  .device-card { transition: box-shadow .15s, border-color .15s; }
+  .fold-card > summary .chevron, .fold .chevron { transition: transform .2s cubic-bezier(.2, 0, 0, 1); }
+  .tag-field:focus-within .popup.has-options { animation: .12s ease-out pop-in; }
+}
+@keyframes page-out { to { opacity: 0; } }
+@keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* Phone: tighter everywhere, so more fits on the screen. */
+@media (max-width: 599px) {
+  .page { padding: 12px 12px 24px; gap: 12px; }
+  .page.activity, .page.welcome { gap: 16px; }
+  .fold-card, .settings .fold-card { padding: 12px 14px; }
+  .now-slot > .playing-card, .now-placeholder { min-height: 160px; }
+  .board-actions { gap: 6px; flex-wrap: nowrap; }
+  .board-actions .btn { padding-inline: 12px; white-space: nowrap; flex: none; }
+  .board-actions .btn.danger { width: 40px; padding: 0; justify-content: center; }
+  .board-actions .btn.danger .btn-label { display: none; }
+  .fold-body { margin-top: 12px; padding-top: 12px; gap: 12px; }
+  .group-heading-row { margin-bottom: -4px; }
+  .group-heading-row ~ .group-heading-row { margin-top: 8px; }
+  .device-cards { gap: 6px; }
+  .device-toggle { padding-block: 10px; }
+  .playing-card, .step { padding: 14px; gap: 10px; }
+  .waiting-line, .attention-line { padding: 10px 12px; }
+  .list-actions { margin-top: 8px; }
+  .library-item { padding: 6px 8px; }
+  .library-item .tile { display: none; }
+  .field-grid { gap: 10px; }
+  wa-dialog { --spacing: 16px; }
+  wa-dialog.item-dialog, wa-dialog.item-dialog.wide { --width: calc(100vw - 16px); }
+  wa-dialog.item-dialog::part(body) { gap: 12px; }
+}

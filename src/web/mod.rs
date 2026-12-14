@@ -417,6 +417,46 @@ async fn theme_js() -> Response {
     )
 }
 
+/// This build's fingerprint of the files under static/ (see build.rs).
+pub const ASSETS_VERSION: &str = env!("ASSETS_VERSION");
+
+/// The address a page loads a static file from: under this build's
+/// fingerprint, so an upgrade is never served from an old cache.
+pub fn asset(path: &str) -> String {
+    format!("/assets/{ASSETS_VERSION}/{path}")
+}
+
+/// `/assets/<version>/<path>`: the file at `/static/<path>`. This build's
+/// version may be kept for a year, since a change makes a new address;
+/// another version (a page from before an upgrade) gets today's file,
+/// not to be kept. Rewritten before routing, so the file's own route
+/// matches it as usual.
+async fn versioned(mut request: Request, next: Next) -> Response {
+    let Some(after) = request.uri().path().strip_prefix("/assets/") else {
+        return next.run(request).await;
+    };
+    let Some((version, rest)) = after.split_once('/') else {
+        return not_found().await;
+    };
+    let current = version == ASSETS_VERSION;
+    let Ok(uri) = format!("/static/{rest}").parse() else {
+        return not_found().await;
+    };
+    *request.uri_mut() = uri;
+    let mut response = next.run(request).await;
+    if response.status().is_success() {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(if current {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            }),
+        );
+    }
+    response
+}
+
 async fn not_found() -> Response {
     refuse(StatusCode::NOT_FOUND, "not found\n")
 }
@@ -444,7 +484,7 @@ pub fn router(
         None => Router::new(),
     };
     let mcp = mcp.layer(middleware::from_fn_with_state(auth, require_agent));
-    Router::new()
+    let app = Router::new()
         .merge(devices)
         .merge(app)
         .route("/static/app.css", get(app_css))
@@ -456,7 +496,10 @@ pub fn router(
         .route("/apple-touch-icon.png", get(apple_touch_icon))
         .merge(pages)
         .merge(mcp)
-        .fallback(not_found)
+        .fallback(not_found);
+    Router::new()
+        .fallback_service(app)
+        .layer(middleware::from_fn(versioned))
         .layer(DefaultBodyLimit::max(MAXIMUM_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             GuardState {

@@ -108,7 +108,17 @@ document.addEventListener("click", (event) => {
           if (otherPanel) otherPanel.hidden = true;
         }
       }
-      panel.hidden = !opening;
+      if (opening) {
+        panel.hidden = false;
+        growFrom(panel, 0);
+      } else if (motion()) {
+        const from = panel.getBoundingClientRect().height;
+        panel.style.overflow = "clip";
+        const run = panel.animate([{ height: `${from}px`, opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 160, easing: EASE });
+        run.onfinish = run.oncancel = () => { panel.hidden = true; panel.style.overflow = ""; };
+      } else {
+        panel.hidden = true;
+      }
       for (const control of document.querySelectorAll(`[aria-controls="${panel.id}"]`)) {
         control.setAttribute("aria-expanded", String(opening));
       }
@@ -637,6 +647,55 @@ document.addEventListener("htmx:afterSettle", (event) => placeOrder(event.target
 // Moves are followed on the window, not by capturing the pointer on the
 // grip: moving the card in the page ends a capture in Safari, which then
 // lost the drag after one step.
+// Motion: short, and none when the system asks for reduced motion.
+const motion = () => !matchMedia("(prefers-reduced-motion: reduce)").matches;
+const EASE = "cubic-bezier(.2, 0, 0, 1)";
+
+// Moves `card` before `before` in `list`; the cards it passes slide to
+// their new places instead of jumping.
+function slideMove(list, card, before) {
+  const others = [...list.children].filter((other) => other !== card);
+  const was = new Map(others.map((other) => [other, other.getBoundingClientRect().top]));
+  list.insertBefore(card, before);
+  if (!motion()) return;
+  for (const other of others) {
+    const shift = was.get(other) - other.getBoundingClientRect().top;
+    if (shift) other.animate([{ transform: `translateY(${shift}px)` }, { transform: "none" }], { duration: 180, easing: EASE });
+  }
+}
+
+// Height from `from` to the element's height now, clipping what overflows.
+function growFrom(element, from, after) {
+  const to = element.getBoundingClientRect().height;
+  if (!motion() || from === to) return after?.();
+  const overflow = element.style.overflow;
+  element.style.overflow = "clip";
+  const run = element.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 200, easing: EASE });
+  run.onfinish = run.oncancel = () => { element.style.overflow = overflow; after?.(); };
+}
+
+// Folding cards open and close smoothly.
+document.addEventListener("click", (event) => {
+  const summary = event.target.closest?.("summary");
+  const fold = summary?.parentElement;
+  if (!(fold instanceof HTMLDetailsElement) || fold.classList.contains("menu") || fold.classList.contains("select")) return;
+  if (event.defaultPrevented || !motion() || summary !== fold.querySelector(":scope > summary")) return;
+  event.preventDefault();
+  const from = fold.getBoundingClientRect().height;
+  if (fold.open) {
+    fold.open = false;
+    const to = fold.getBoundingClientRect().height;
+    fold.open = true;
+    const overflow = fold.style.overflow;
+    fold.style.overflow = "clip";
+    const run = fold.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 180, easing: EASE });
+    run.onfinish = run.oncancel = () => { fold.open = false; fold.style.overflow = overflow; };
+  } else {
+    fold.open = true;
+    growFrom(fold, from);
+  }
+});
+
 function renumber(list) {
   list.querySelectorAll(".order-number").forEach((number, index) => { number.textContent = index + 1; });
 }
@@ -658,7 +717,7 @@ document.addEventListener("pointerdown", (event) => {
       return moved.clientY < box.top + box.height / 2;
     }) || null;
     if (before !== card.nextElementSibling) {
-      list.insertBefore(card, before);
+      slideMove(list, card, before);
       renumber(list);
     }
   };
@@ -681,8 +740,8 @@ document.addEventListener("keydown", (event) => {
   event.preventDefault();
   const card = grip.closest("li");
   const list = card.parentElement;
-  if (event.key === "ArrowUp" && card.previousElementSibling) list.insertBefore(card, card.previousElementSibling);
-  else if (event.key === "ArrowDown" && card.nextElementSibling) list.insertBefore(card.nextElementSibling, card);
+  if (event.key === "ArrowUp" && card.previousElementSibling) slideMove(list, card, card.previousElementSibling);
+  else if (event.key === "ArrowDown" && card.nextElementSibling) slideMove(list, card, card.nextElementSibling.nextElementSibling);
   else return;
   grip.focus();
   refocusGrip = card.dataset.name;

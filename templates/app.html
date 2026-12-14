@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% block head %}
 <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"scrollIntoViewOnBoost":false,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
-<link rel="stylesheet" href="/static/vendor/webawesome/styles/layers.css">
-<link rel="stylesheet" href="/static/vendor/webawesome/styles/themes/default.css">
-<script type="module" src="/static/vendor/webawesome/webawesome.js"></script>
-<script src="/static/htmx.js" defer></script>
-<script src="/static/htmx-sse.js" defer></script>
-<script src="/static/app.js" defer></script>
-<script src="/static/player.js" defer></script>
+<link rel="stylesheet" href="{{ crate::web::asset("vendor/webawesome/styles/layers.css") }}">
+<link rel="stylesheet" href="{{ crate::web::asset("vendor/webawesome/styles/themes/default.css") }}">
+<script type="module" src="{{ crate::web::asset("vendor/webawesome/webawesome.js") }}"></script>
+<script src="{{ crate::web::asset("htmx.js") }}" defer></script>
+<script src="{{ crate::web::asset("htmx-sse.js") }}" defer></script>
+<script src="{{ crate::web::asset("app.js") }}" defer></script>
+<script src="{{ crate::web::asset("player.js") }}" defer></script>
 {% endblock %}
 {% block body %}
 {# One app: links and forms swap only #app-main, so this
@@ -24,7 +24,7 @@
 <wa-dropdown-item value="new" data-dialog-open="new-workspace">{{ crate::web::pages::icon("plus", 16)|safe }}New workspace…</wa-dropdown-item>
 <wa-dropdown-item value="{{ shell.href("settings") }}" data-href>{{ crate::web::pages::icon("sliders", 16)|safe }}Workspace settings</wa-dropdown-item>
 </wa-dropdown>
-<nav class="app-nav" aria-label="Main">
+<nav class="app-nav" aria-label="Main" hx-swap="outerHTML transition:true">
 <a href="{{ shell.href("") }}"{% if nav == "activity" %} aria-current="page"{% endif %}>Activity</a>
 <a href="{{ shell.href("devices") }}"{% if nav == "devices" %} aria-current="page"{% endif %}>Devices</a>
 <a href="{{ shell.href("agents") }}"{% if nav == "agents" %} aria-current="page"{% endif %}>Agents</a>
@@ -41,13 +41,13 @@
 </header>
 <div id="app-main" hx-history-elt>
 {% block main %}{% endblock %}
-<wa-dialog light-dismiss id="new-workspace" label="New workspace"{% if shell.creating %} open{% endif %}>
-<form class="dialog-form" method="post" action="/workspaces" hx-boost="false" data-slug-form data-taken="{{ shell.taken_slugs }}">
+<wa-dialog light-dismiss id="new-workspace" class="item-dialog" label="New workspace"{% if shell.creating %} open{% endif %}>
+<form class="field-grid" id="new-workspace-form" method="post" action="/workspaces" hx-boost="false" autocomplete="off" data-slug-form data-taken="{{ shell.taken_slugs }}">
 {% if let Some(message) = shell.new_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<label class="field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" placeholder="e.g. Client work" data-autofocus></label>
-<label class="field"><span class="label">ID <span class="info" title="Agents use it in the address. It can't change later." aria-label="About the ID" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field mono" name="slug" maxlength="32" placeholder="From the name" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></label>
-<div class="dialog-actions"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn primary" type="submit">Create</button></div>
+<div class="field-row"><label class="label" for="new-workspace-name">Name</label><input class="text-field" id="new-workspace-name" name="name" required maxlength="64" placeholder="e.g. Client work" data-autofocus></div>
+<div class="field-row"><span class="label"><label for="new-workspace-slug">ID</label><span class="info" title="Agents use it in the address. It can't change later." aria-label="About the ID" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field mono" id="new-workspace-slug" name="slug" maxlength="32" placeholder="From the name" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></div>
 </form>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn primary" type="submit" form="new-workspace-form">Create</button></div>
 </wa-dialog>
 </div>
 <audio id="speech" playsinline></audio>

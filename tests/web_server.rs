@@ -1221,7 +1221,28 @@ fn the_web_ui_pages_and_their_actions() {
         page.contains(r##"hx-select="#app-main""##) && page.contains(r#"id="app-main""#),
         "{page}"
     );
-    assert!(page.contains("/static/player.js") && page.contains(r#"<audio id="speech""#));
+    assert!(page.contains("/player.js") && page.contains(r#"<audio id="speech""#));
+    // Pages load their files from an address that names this build, so a
+    // browser keeps them until an upgrade and never runs old ones after it.
+    let at = page.find("/assets/").expect("versioned files");
+    let version = &page[at + "/assets/".len()..][..12];
+    for file in [
+        "player.js",
+        "app.css",
+        "vendor/webawesome/webawesome.js",
+        "fonts/inter.woff2",
+    ] {
+        let (status, head, _) = get(&format!("/assets/{version}/{file}"));
+        assert_eq!(status, 200, "{file}");
+        assert!(
+            head.contains("cache-control: public, max-age=31536000, immutable"),
+            "{file}: {head}"
+        );
+    }
+    // A page from an older build gets today's file, not to be kept.
+    let (status, head, _) = get("/assets/000000000000/app.css");
+    assert_eq!(status, 200);
+    assert!(head.contains("cache-control: no-cache"), "{head}");
     assert!(
         page.contains(r#"class="stop-all""#) && page.contains(" disabled"),
         "{page}"
