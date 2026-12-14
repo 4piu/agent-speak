@@ -468,6 +468,15 @@ pub struct AgentSpeakServer {
     audio_dir: Arc<std::sync::OnceLock<std::path::PathBuf>>,
 }
 
+/// Sound files play when the profile has sound cues, or with the web page
+/// (`web`), whose soundboards hold uploaded sounds.
+fn plays_sound_files(profile: &crate::config::ProfileConfig, web: bool) -> bool {
+    web || profile
+        .audio_cues
+        .iter()
+        .any(|cue| cue.kind == AudioCueKind::AudioFile)
+}
+
 /// The longest text a workspace may allow; its engines accept this much.
 pub const WORKSPACE_TEXT_CEILING: u32 = 5000;
 
@@ -478,10 +487,7 @@ impl AgentSpeakServer {
         preflight_config_media(config.profile())?;
 
         let profile = config.profile();
-        let audio_enabled = profile
-            .audio_cues
-            .iter()
-            .any(|cue| cue.kind == AudioCueKind::AudioFile);
+        let audio_enabled = plays_sound_files(profile, crate::engines::installed().is_some());
         let tts_enabled = (profile.permissions.arbitrary_text && profile.tts.enabled)
             || profile
                 .audio_cues
@@ -3505,5 +3511,17 @@ tags = ["office"]
         client.cancel().await.unwrap();
         server_task.await.unwrap();
         control.shutdown().await.unwrap();
+    }
+
+    /// Uploaded soundboard sounds play on the web page's server even when
+    /// the profile lists no sound cues; without the web page, only a
+    /// profile with sound cues plays sound files.
+    #[test]
+    fn the_web_page_plays_uploaded_sounds() {
+        let config =
+            crate::config::built_in_config(crate::config::BuiltInConfigOverrides::default())
+                .unwrap();
+        assert!(!super::plays_sound_files(config.profile(), false));
+        assert!(super::plays_sound_files(config.profile(), true));
     }
 }

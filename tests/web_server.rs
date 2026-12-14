@@ -2074,17 +2074,21 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
         page.contains("Delete Build alerts?") && page.contains("items are deleted too"),
         "{page}"
     );
-    // Several files at once: the page names those not added, and why.
+    // Several files at once: the page names those not added, grouped by
+    // why each wasn't.
     let page = exchange(
         port,
         "GET",
-        "/sounds?open=build-alerts&error=format&skipped=notes.txt,cover.jpg",
+        "/sounds?open=build-alerts&skipped=notes.txt:format,click.wav:length,cover.jpg:format",
         &[("Cookie", session.as_str())],
         "",
     )
     .2;
     assert!(
-        page.contains("Not added: notes.txt, cover.jpg. Only WAV, MP3, FLAC or Ogg"),
+        page.contains(
+            "Not added: notes.txt, cover.jpg (not WAV, MP3, FLAC or Ogg); \
+             click.wav (length can&#39;t be read: may be damaged)."
+        ),
         "{page}"
     );
 

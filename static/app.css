@@ -905,6 +905,11 @@ main { overflow-wrap: anywhere; }
 .sound-items { margin: 0; padding: 0; list-style: none; }
 .pager { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .pager span.icon-btn { opacity: .35; }
+.pager-range { margin-right: auto; }
+.page-number { min-width: 28px; height: 28px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; font-size: 13px; color: var(--text); text-decoration: none; box-sizing: border-box; }
+a.page-number:hover { background: var(--accent-soft); }
+.page-number.current { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+.page-gap { color: var(--muted); padding: 0 2px; }
 .sound-item { padding: 10px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
 .sound-item:first-child { border-top: 0; padding-top: 0; }
 .sound-line { display: flex; align-items: center; gap: 12px; font-size: 14px; }

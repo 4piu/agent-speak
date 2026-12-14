@@ -251,6 +251,11 @@ fn contain_decoder_preflight(
     catch_unwind(AssertUnwindSafe(preflight)).unwrap_or(Err(PlaybackError::UnsupportedAudio))
 }
 
+/// The bytes start like a WAV, MP3, FLAC or Ogg Vorbis file.
+pub fn looks_like_audio(bytes: &[u8]) -> bool {
+    sniff_format(&mut &bytes[..]).is_ok()
+}
+
 fn sniff_format(source: &mut impl Read) -> Result<AudioFormat, PlaybackError> {
     let mut header = vec![0_u8; 64 * 1024];
     let read = source

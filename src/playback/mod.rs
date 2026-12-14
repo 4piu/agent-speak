@@ -21,7 +21,7 @@ pub use actor::{
 };
 pub use audio::{
     AudioAdapter, AudioFormat, AudioInfo, OutputDevice, OutputTarget, PreparedAudio, RodioAudio,
-    list_output_devices,
+    list_output_devices, looks_like_audio,
 };
 pub use tts::{
     EngineVoice, NativeSystemBackend, SystemBackend, SystemTts, SystemVoice, TtsAdapter,

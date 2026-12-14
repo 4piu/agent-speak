@@ -43,43 +43,118 @@ pub fn is_ours(name: &str) -> bool {
         && ["wav", "mp3", "flac", "ogg"].contains(&extension)
 }
 
+/// Why a sound wasn't kept.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Larger than the limit, in MB.
+    TooBig(u64),
+    /// Longer than the limit, in seconds.
+    TooLong(u64),
+    /// Not WAV, MP3, FLAC or Ogg at all.
+    NotAudio,
+    /// One of those, but its audio can't be decoded: damaged, or an
+    /// encoding this server doesn't play.
+    Undecodable,
+    /// Decodes, but its length can't be read.
+    NoLength,
+    /// The audio folder couldn't be written.
+    Storage(String),
+}
+
+impl Refused {
+    /// The Sounds page's code for it.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::TooBig(_) => "big",
+            Self::TooLong(_) => "long",
+            Self::NotAudio => "format",
+            Self::Undecodable => "decode",
+            Self::NoLength => "length",
+            Self::Storage(_) => "error",
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooBig(megabytes) => write!(f, "Larger than {megabytes} MB."),
+            Self::TooLong(seconds) => write!(f, "Longer than {seconds} s."),
+            Self::NotAudio => f.write_str("Not a WAV, MP3, FLAC or Ogg file."),
+            Self::Undecodable => f.write_str(
+                "Its audio can't be decoded: the file is damaged or uses an unsupported encoding.",
+            ),
+            Self::NoLength => f.write_str("Its length can't be read; the file may be damaged."),
+            Self::Storage(error) => write!(f, "It couldn't be saved: {error}"),
+        }
+    }
+}
+
+/// The MP3 data inside a WAV file whose format is MP3 (tag 0x55), as
+/// some Windows sounds are; `None` for any other file.
+fn mp3_in_wav(bytes: &[u8]) -> Option<&[u8]> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut rest = &bytes[12..];
+    let mut is_mp3 = false;
+    while rest.len() >= 8 {
+        let size = u32::from_le_bytes(rest[4..8].try_into().ok()?) as usize;
+        let body = rest.get(8..)?;
+        let chunk = &body[..size.min(body.len())];
+        match &rest[..4] {
+            b"fmt " => is_mp3 = chunk.get(..2) == Some(&[0x55, 0x00][..]),
+            b"data" => return is_mp3.then_some(chunk),
+            _ => {}
+        }
+        // Chunks are padded to an even length.
+        rest = body.get(size + (size & 1)..)?;
+    }
+    None
+}
+
 /// Check and keep a sound: at most `maximum_bytes`, decodable as WAV, MP3,
-/// FLAC or Ogg Vorbis, and at most `maximum_length` long when given.
+/// FLAC or Ogg Vorbis, and at most `maximum_length` long when given. A WAV
+/// holding MP3 is kept as the MP3 it holds.
 pub fn store(
     folder: &Path,
     bytes: &[u8],
     maximum_bytes: u64,
     maximum_length: Option<Duration>,
-) -> Result<Stored, String> {
+) -> Result<Stored, Refused> {
     if bytes.len() as u64 > maximum_bytes {
-        return Err(format!(
-            "Larger than {} MB.",
-            maximum_bytes.div_ceil(1024 * 1024)
-        ));
+        return Err(Refused::TooBig(maximum_bytes.div_ceil(1024 * 1024)));
     }
+    let storage = |error: io::Error| Refused::Storage(error.to_string());
     // A new folder is private, like the data folder it usually sits in.
     if !folder.exists() {
-        crate::engines::private_dir(folder).map_err(|error| error.to_string())?;
+        crate::engines::private_dir(folder).map_err(|error| Refused::Storage(error.to_string()))?;
     }
+    let bytes = mp3_in_wav(bytes).unwrap_or(bytes);
     let id = uuid::Uuid::new_v4().simple().to_string();
     let partial = folder.join(format!(".{id}.partial"));
-    fs::write(&partial, bytes).map_err(|error| error.to_string())?;
-    let checked = PreparedAudio::open(&partial, maximum_length);
-    let info = match checked {
+    fs::write(&partial, bytes).map_err(storage)?;
+    let info = match PreparedAudio::open(&partial, maximum_length) {
         Ok(audio) => audio.info(),
         Err(error) => {
             let _ = fs::remove_file(&partial);
+            use crate::playback::PlaybackError;
             return Err(match error {
-                crate::playback::PlaybackError::AudioTooLong => format!(
-                    "Longer than {} s.",
-                    maximum_length.map_or(0, |limit| limit.as_secs())
-                ),
-                _ => "Not a WAV, MP3, FLAC or Ogg file this server can play.".to_owned(),
+                PlaybackError::AudioTooLong => {
+                    Refused::TooLong(maximum_length.map_or(0, |limit| limit.as_secs()))
+                }
+                PlaybackError::DurationUnknown => Refused::NoLength,
+                // A known kind of file that didn't decode.
+                PlaybackError::UnsupportedAudio if crate::playback::looks_like_audio(bytes) => {
+                    Refused::Undecodable
+                }
+                PlaybackError::UnsupportedAudio => Refused::NotAudio,
+                other => Refused::Storage(other.to_string()),
             });
         }
     };
     let file = format!("{id}.{}", extension(info.format));
-    fs::rename(&partial, folder.join(&file)).map_err(|error| error.to_string())?;
+    fs::rename(&partial, folder.join(&file)).map_err(storage)?;
     Ok(Stored {
         file,
         duration_ms: info.duration.as_millis() as u64,
@@ -179,7 +254,7 @@ pub fn import_profile_cues(
 
 /// An imported cue: no upload limits, it was approved in the profile.
 fn store_sound(folder: &Path, bytes: &[u8]) -> Result<Stored, String> {
-    store(folder, bytes, u64::MAX, None)
+    store(folder, bytes, u64::MAX, None).map_err(|refused| refused.to_string())
 }
 
 #[cfg(test)]
@@ -271,10 +346,21 @@ mod tests {
             1 << 20,
             Some(Duration::from_secs(2)),
         );
-        assert_eq!(too_long.unwrap_err(), "Longer than 2 s.");
+        assert_eq!(too_long.unwrap_err(), Refused::TooLong(2));
         let too_big = store(folder.path(), &wav(1), 1000, None);
-        assert_eq!(too_big.unwrap_err(), "Larger than 1 MB.");
-        assert!(store(folder.path(), b"#!/bin/sh\nrm -rf /\n", 1 << 20, None).is_err());
+        assert_eq!(too_big.unwrap_err(), Refused::TooBig(1));
+        // Each refusal says why: not a sound file at all, or one whose
+        // audio can't be decoded.
+        assert_eq!(
+            store(folder.path(), b"#!/bin/sh\nrm -rf /\n", 1 << 20, None).unwrap_err(),
+            Refused::NotAudio
+        );
+        let mut damaged = wav(1);
+        damaged[20] = 0x31; // an encoding no decoder here knows
+        assert_eq!(
+            store(folder.path(), &damaged, 1 << 20, None).unwrap_err(),
+            Refused::Undecodable
+        );
         // Refused uploads leave nothing behind.
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
 
@@ -301,5 +387,22 @@ mod tests {
         .unwrap();
         assert!(stored.file.ends_with(".wav"));
         assert!((450..=550).contains(&stored.duration_ms), "{stored:?}");
+    }
+
+    /// Many Windows sounds are MP3 inside a WAV file; the MP3 is kept.
+    #[test]
+    fn mp3_inside_a_wav_is_kept_as_mp3() {
+        let folder = tempfile::tempdir().unwrap();
+        let stored = store(
+            folder.path(),
+            include_bytes!("../../tests/fixtures/tone-mp3-in.wav"),
+            1 << 20,
+            None,
+        )
+        .unwrap();
+        assert!(stored.file.ends_with(".mp3"), "{stored:?}");
+        assert!((400..=650).contains(&stored.duration_ms), "{stored:?}");
+        // A plain WAV is left as it is.
+        assert!(mp3_in_wav(&wav(1)).is_none());
     }
 }

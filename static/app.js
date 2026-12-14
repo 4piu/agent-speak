@@ -414,7 +414,7 @@ document.addEventListener("input", (event) => {
 // Sounds › Upload: each chosen file (or each sound in a chosen folder)
 // is sent as its own request body, one after another. One file: the
 // server answers with the page to show, carrying any refusal. Several:
-// the page then names the files not added, with the reason.
+// the page then names the files not added, grouped by reason.
 const AUDIO_FILE = /\.(wav|mp3|flac|ogg)$/i;
 async function sendSound(url, file) {
   const response = await fetch(url, {
@@ -450,7 +450,9 @@ document.addEventListener("change", async (event) => {
       const response = await sendSound(url, file);
       page = response.url || page;
       const code = new URL(page, location.href).searchParams.get("error");
-      if (code) skipped.push({ name: file.name.replaceAll(",", " "), code });
+      // In a folder, the path inside it tells same-named files apart.
+      const shown = folder ? file.webkitRelativePath.split("/").slice(1).join("/") || file.name : file.name;
+      if (code) skipped.push({ name: shown.replaceAll(",", " "), code });
     }
     const board = url.split("/")[2];
     const next = new URLSearchParams({ open: board, page: "last" });
@@ -459,10 +461,14 @@ document.addEventListener("change", async (event) => {
       skipped.push({ name, code: "format" });
     }
     if (skipped.length) {
-      const codes = new Set(skipped.map((item) => item.code));
-      next.set("error", codes.size === 1 ? [...codes][0] : "mixed");
-      const names = skipped.map((item) => item.name);
-      next.set("skipped", (names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names).join(","));
+      // Up to 5 names for each reason, then how many more.
+      const shown = [];
+      for (const code of new Set(skipped.map((item) => item.code))) {
+        const names = skipped.filter((item) => item.code === code).map((item) => item.name);
+        const listed = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names;
+        shown.push(...listed.map((name) => `${name}:${code}`));
+      }
+      next.set("skipped", shown.join(","));
     }
     location.assign(`/sounds?${next}#board-${board}`);
   } catch {

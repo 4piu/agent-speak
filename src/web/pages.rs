@@ -4583,6 +4583,9 @@ pub struct Pager {
     pub first: usize,
     pub last: usize,
     pub total: usize,
+    /// Page numbers to link: the first, the last, and those next to this
+    /// one; `None` where pages are skipped.
+    pub numbers: Vec<Option<usize>>,
 }
 
 impl Pager {
@@ -4597,12 +4600,21 @@ impl Pager {
             "last" => pages,
             other => other.parse().unwrap_or(1).clamp(1, pages),
         };
+        let mut numbers = Vec::new();
+        for number in 1..=pages {
+            if number == 1 || number == pages || number.abs_diff(page) <= 1 {
+                numbers.push(Some(number));
+            } else if numbers.last() != Some(&None) {
+                numbers.push(None);
+            }
+        }
         Some(Self {
             page,
             pages,
             first: (page - 1) * SOUNDS_PER_PAGE + 1,
             last: (page * SOUNDS_PER_PAGE).min(total),
             total,
+            numbers,
         })
     }
 }
@@ -4640,40 +4652,45 @@ struct SoundsQuery {
     /// A board whose Delete pop-up is open.
     #[serde(default)]
     delete: String,
-    /// Several files uploaded at once: the names of those not added,
-    /// comma-separated; `error` is their shared reason, or `mixed`.
+    /// Several files uploaded at once: those not added, as comma-separated
+    /// `name:code` pairs.
     #[serde(default)]
     skipped: String,
 }
 
-/// Files a multi-file upload didn't add, and why (one reason, or several).
-fn skipped_error(skipped: &str, code: &str) -> Option<String> {
-    let names: Vec<String> = skipped
-        .split(',')
-        .map(|name| {
-            name.chars()
-                .filter(|c| !c.is_control())
-                .take(80)
-                .collect::<String>()
-        })
-        .filter(|name| !name.trim().is_empty())
-        .take(6)
-        .collect();
-    if names.is_empty() {
+/// Files a multi-file upload didn't add, grouped by why: `skipped` is
+/// comma-separated `name:code` pairs (a group may end with `N more:code`).
+fn skipped_error(skipped: &str) -> Option<String> {
+    let server = crate::web::settings::server();
+    let reason = |code: &str| match code {
+        "big" => format!("over {} MB", server.upload_bytes() / (1024 * 1024)),
+        "long" => format!("over {} s", server.upload_seconds()),
+        "format" => "not WAV, MP3, FLAC or Ogg".to_owned(),
+        "decode" => "audio can't be decoded: damaged or an unsupported encoding".to_owned(),
+        "length" => "length can't be read: may be damaged".to_owned(),
+        _ => "couldn't be saved".to_owned(),
+    };
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for entry in skipped.split(',').take(64) {
+        let (name, code) = entry.rsplit_once(':').unwrap_or((entry, ""));
+        let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+        if name.trim().is_empty() {
+            continue;
+        }
+        let why = reason(code);
+        match groups.iter_mut().find(|(reason, _)| *reason == why) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((why, vec![name])),
+        }
+    }
+    if groups.is_empty() {
         return None;
     }
-    let server = crate::web::settings::server();
-    let megabytes = server.upload_bytes() / (1024 * 1024);
-    let seconds = server.upload_seconds();
-    let reason = match code {
-        "big" => format!("Each file is at most {megabytes} MB."),
-        "long" => format!("Each sound is at most {seconds} s."),
-        "format" => "Only WAV, MP3, FLAC or Ogg files this server can play are added.".to_owned(),
-        _ => format!(
-            "Each is a WAV, MP3, FLAC or Ogg file of at most {megabytes} MB and {seconds} s."
-        ),
-    };
-    Some(format!("Not added: {}. {reason}", names.join(", ")))
+    let parts: Vec<String> = groups
+        .into_iter()
+        .map(|(why, names)| format!("{} ({why})", names.join(", ")))
+        .collect();
+    Some(format!("Not added: {}.", parts.join("; ")))
 }
 
 fn sound_detail(kind: &crate::store::SoundKind) -> String {
@@ -4700,7 +4717,7 @@ fn sounds_error(code: &str) -> Option<String> {
             "name" => "Names are 1 to 64 characters.",
             "phrase" => "A phrase is 1 to 1000 characters.",
             "id" => "Another item already has that ID.",
-            "big" | "long" | "format" => return Some(upload_error(code)),
+            "big" | "long" | "format" | "decode" | "length" => return Some(upload_error(code)),
             _ => "That didn't work.",
         }
         .to_owned(),
@@ -4715,7 +4732,12 @@ fn upload_error(code: &str) -> String {
             server.upload_bytes() / (1024 * 1024)
         ),
         "long" => format!("That sound is longer than {} s.", server.upload_seconds()),
-        _ => "That isn't a WAV, MP3, FLAC or Ogg file this server can play.".to_owned(),
+        "decode" => {
+            "That file's audio can't be decoded: it's damaged or uses an unsupported encoding."
+                .to_owned()
+        }
+        "length" => "That file's length can't be read; it may be damaged.".to_owned(),
+        _ => "That isn't a WAV, MP3, FLAC or Ogg file.".to_owned(),
     }
 }
 
@@ -4781,8 +4803,7 @@ async fn sounds(
             live: state.live_count(),
             boards: cards,
             creating: query.open == "new",
-            error: skipped_error(&query.skipped, &query.error)
-                .or_else(|| sounds_error(&query.error)),
+            error: skipped_error(&query.skipped).or_else(|| sounds_error(&query.error)),
             upload_note: format!(
                 "WAV, MP3, FLAC or Ogg. Up to {} s and {} MB.",
                 server.upload_seconds(),
@@ -4948,14 +4969,11 @@ async fn upload_sound(
                 server.upload_bytes(),
                 Some(Duration::from_secs(server.upload_seconds())),
             )
-            .map_err(|message| {
-                if message.starts_with("Larger") {
-                    "big"
-                } else if message.starts_with("Longer") {
-                    "long"
-                } else {
-                    "format"
+            .map_err(|refused| {
+                if let crate::web::sounds::Refused::Storage(error) = &refused {
+                    tracing::warn!(%error, "an uploaded sound wasn't saved");
                 }
+                refused.code()
             })?;
             let file = stored.file.clone();
             scope
@@ -5106,5 +5124,14 @@ mod tests {
         assert_eq!(Pager::new(252, "99").unwrap().page, 11);
         assert_eq!(Pager::new(252, "0").unwrap().page, 1);
         assert_eq!(Pager::new(252, "two").unwrap().page, 1);
+        // Numbers to jump to: first, last, and either side of this page.
+        assert_eq!(
+            Pager::new(252, "5").unwrap().numbers,
+            [Some(1), None, Some(4), Some(5), Some(6), None, Some(11)]
+        );
+        assert_eq!(
+            Pager::new(60, "").unwrap().numbers,
+            [Some(1), Some(2), Some(3)]
+        );
     }
 }
