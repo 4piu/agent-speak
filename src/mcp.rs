@@ -1114,17 +1114,23 @@ impl AgentSpeakServer {
         let invalid = |error: devices::SelectorError| {
             ToolFailure::new("invalid_selector", error.to_string(), false)
         };
-        let entries =
-            match Selector::from_arguments(device.map(Names::into_vec), tag.map(Names::into_vec))
-                .map_err(invalid)?
-            {
-                Some(entries) => entries,
-                None => self.default_order(caller).await?,
-            };
+        let named = Selector::from_arguments(device.map(Names::into_vec), tag.map(Names::into_vec))
+            .map_err(invalid)?;
+        let explicit = named.is_some();
+        let entries = match named {
+            Some(entries) => entries,
+            None => self.default_order(caller).await?,
+        };
+        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
+        // A workspace's order holds all its devices, the saved entries first.
+        let entries = if caller.workspace.is_some() && !explicit {
+            devices::whole_order(entries, &devices, &allowed)
+        } else {
+            entries
+        };
         if entries.is_empty() {
             return Err(invalid(devices::SelectorError::Neither));
         }
-        let (devices, allowed) = self.directory.snapshot(caller.workspace).await;
         let found = devices::resolve_list(&devices, &allowed, &entries, reach.unwrap_or_default());
         // The tags it played by, for the activity view.
         let tag = match &found {

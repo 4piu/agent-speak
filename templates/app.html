@@ -15,14 +15,21 @@
 <div class="shell" hx-ext="sse" sse-connect="/events" hx-boost="true" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">
 <header class="app-header">
 <div class="app-header-inner">
-<a class="app-brand" href="/" aria-label="Agent Speak, Activity">{{ crate::web::pages::icon("logo", 26)|safe }}<span class="app-name">Agent Speak</span></a>
+<a class="app-brand" href="{{ shell.href("") }}" aria-label="Agent Speak, Activity">{{ crate::web::pages::icon("logo", 26)|safe }}<span class="app-name">Agent Speak</span></a>
+<wa-dropdown class="ws-menu" placement="bottom-start" data-base="{{ shell.base }}">
+<button class="ws-button" slot="trigger" type="button" aria-label="Workspace: {{ shell.name }}">{{ crate::web::pages::icon("grid", 16)|safe }}<span class="ws-name">{{ shell.name }}</span>{{ crate::web::pages::icon("chevron-down", 16)|safe }}</button>
+<h3 class="menu-heading">Workspaces</h3>
+{% for entry in shell.menu %}<wa-dropdown-item type="checkbox" value="{{ entry.href }}" data-workspace{% if entry.current %} checked{% endif %}>{{ entry.name }}{% if entry.is_default %}<span class="badge-pill blue" slot="details">Default</span>{% endif %}</wa-dropdown-item>
+{% endfor %}<div class="menu-separator" role="separator"></div>
+<wa-dropdown-item value="new" data-dialog-open="new-workspace">{{ crate::web::pages::icon("plus", 16)|safe }}New workspace…</wa-dropdown-item>
+<wa-dropdown-item value="{{ shell.href("settings") }}" data-href>{{ crate::web::pages::icon("sliders", 16)|safe }}Workspace settings</wa-dropdown-item>
+</wa-dropdown>
 <nav class="app-nav" aria-label="Main">
-<a href="/"{% if nav == "activity" %} aria-current="page"{% endif %}>Activity</a>
-<a href="/devices"{% if nav == "devices" %} aria-current="page"{% endif %}>Devices</a>
-<a href="/agents"{% if nav == "agents" %} aria-current="page"{% endif %}>Agents</a>
-<a href="/workspaces"{% if nav == "workspaces" %} aria-current="page"{% endif %}>Workspaces</a>
-<a href="/sounds"{% if nav == "sounds" %} aria-current="page"{% endif %}>Sounds</a>
-<a href="/settings"{% if nav == "settings" %} aria-current="page"{% endif %}>Settings</a>
+<a href="{{ shell.href("") }}"{% if nav == "activity" %} aria-current="page"{% endif %}>Activity</a>
+<a href="{{ shell.href("devices") }}"{% if nav == "devices" %} aria-current="page"{% endif %}>Devices</a>
+<a href="{{ shell.href("agents") }}"{% if nav == "agents" %} aria-current="page"{% endif %}>Agents</a>
+<a href="{{ shell.href("sounds") }}"{% if nav == "sounds" %} aria-current="page"{% endif %}>Sounds</a>
+<a href="{{ shell.href("settings") }}"{% if nav == "settings" %} aria-current="page"{% endif %}>Settings</a>
 </nav>
 <div class="app-actions">
 <button class="sound-button" id="sound-button" type="button" aria-pressed="false" hidden><span data-sound-play>{{ crate::web::pages::icon("play", 14)|safe }}</span><span data-sound-stop hidden>{{ crate::web::pages::icon("stop", 14)|safe }}</span><span data-sound-label>Listen</span></button>
@@ -34,6 +41,14 @@
 </header>
 <div id="app-main" hx-history-elt>
 {% block main %}{% endblock %}
+<wa-dialog id="new-workspace" label="New workspace"{% if shell.creating %} open{% endif %}>
+<form class="dialog-form" method="post" action="/workspaces" hx-boost="false" data-slug-form data-taken="{{ shell.taken_slugs }}">
+{% if let Some(message) = shell.new_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<label class="field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" placeholder="e.g. Client work" data-autofocus></label>
+<label class="field"><span class="label">ID <span class="info" title="Agents use it in the address. It can't change later." aria-label="About the ID" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field mono" name="slug" maxlength="32" placeholder="From the name" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></label>
+<div class="dialog-actions"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn primary" type="submit">Create</button></div>
+</form>
+</wa-dialog>
 </div>
 <audio id="speech" playsinline></audio>
 <audio id="keepalive" loop playsinline></audio>

@@ -25,6 +25,9 @@ from pathlib import Path
 VERSION = "3.15.0"
 COMPONENTS = [
     "checkbox",
+    "dialog",
+    "dropdown",
+    "dropdown-item",
     "number-input",
     "option",
     "select",

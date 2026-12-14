@@ -65,7 +65,7 @@
 {% else %}
 <h3 id="remove-{{ row.slug }}">{{ row.name }} is in use</h3>
 <p>Switch these workspaces first: {{ row.users.join(", ") }}.</p>
-<div class="form-actions"><a class="btn" href="/workspaces" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Workspaces</a><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Close</a></div>
+<div class="form-actions"><a class="btn" href="/settings?open=voice" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Voice</a><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Close</a></div>
 {% endif %}
 </dialog>
 {% endif %}

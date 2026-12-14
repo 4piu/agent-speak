@@ -3,7 +3,7 @@
 As a server, Agent Speak has a web page for watching and managing it. Agents
 connect over the network, from this computer or from others, and speech can
 play on this computer's speakers or on any [phone or browser](phones-and-browsers.md)
-you add.
+you connect.
 
 ```sh
 agent-speak serve --http 127.0.0.1:8787 --web
@@ -17,28 +17,29 @@ a device and an agent.
 
 ## The pages
 
+The menu beside the logo switches workspace: one per project, each with its
+own address for agents. **New workspace…** adds one. Every tab below shows the
+current workspace.
+
 - **Activity**: what's playing now and what played recently, with
   **Stop all**. **See all** opens the full history.
-- **Devices**: where speech plays. *This computer* lists its speakers;
-  *Browsers* lists phones and other browsers, and **Add phone** adds one.
-  Switch each device on or off, and give it tags so agents can address
-  several at once.
-- **Agents**: **Connect agent** gives you the exact command for Claude Code,
+- **Devices**: where this workspace's agents play, in the order used when an
+  agent names no device. Drag a device to change the order. **Add device**
+  adds one of your other devices; **Connect device…** pairs a phone or plays
+  in this browser. Click a device to rename it, tag it so agents can address
+  several at once, or set its volume.
+- **Agents**: the agents that may play here, and **Anonymous agents**.
+  **Add agent › Connect agent…** gives you the exact command for Claude Code,
   Codex and others, with the agent's key in it. The key is shown once.
-- **Workspaces**: one per project. Each has its own address for agents, and
-  chooses its devices and agents, where agents play when they name no device
-  (**Default order**), whether agents may speak any text, which
-  soundboards they may play, its voice and volume, and whether history keeps
-  what was said.
-- **Sounds**: soundboards of uploaded sounds and fixed phrases that agents
-  play by name. Upload several files at once, or a whole folder. **Play**
-  previews an item in your browser, not on your devices; a phrase uses the
-  default workspace's voice.
-- **Settings**: speech engines (install, set up, update, remove), your
-  password and signed-in browsers, network addresses, limits, and the
-  activity log.
-
-![The Workspaces page](images/workspaces-light.png)
+- **Sounds**: the soundboards this workspace's agents may play, made of
+  uploaded sounds and fixed phrases that agents play by name. **Edit** a
+  board to add phrases or upload files or a folder. **Play** previews an item
+  in your browser, not on your devices; a phrase uses the workspace's voice.
+- **Settings**: this workspace's name and address, whether agents may speak
+  any text and how much, its voice and volume, and whether history keeps what
+  was said. Below, for every workspace: all devices, agents and soundboards,
+  speech engines, your password and signed-in browsers, limits, network
+  addresses and the activity log.
 
 ## Where settings are kept
 
@@ -74,7 +75,7 @@ Before you do:
   that opens the page is signed in.
 - **Decide about anonymous agents.** An agent that sends no key is anonymous.
   A workspace with **Anonymous agents** switched on accepts it; the default
-  workspace does at first. Switch it off on **Workspaces**;
+  workspace does at first. Switch it off on the workspace's **Agents** tab;
   `agent-speak guest disable` does it for the default workspace.
 - **Plain HTTP isn't encrypted.** Anyone on the same network can read what's
   sent, including passwords and what agents say. Use a network you trust, a

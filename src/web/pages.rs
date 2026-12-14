@@ -30,6 +30,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use super::{
     Client,
     auth::{AuthState, page},
+    scope::Scope,
 };
 use crate::{
     activity::{ActivityItem, ActivityKind, AgentRef},
@@ -84,7 +85,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         started: OffsetDateTime::now_utc(),
         engine_jobs: Arc::default(),
     };
-    Router::new()
+    let app = Router::new()
         .route("/", get(activity))
         .route("/history", get(history))
         .route("/devices", get(devices))
@@ -135,7 +136,110 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/static/app.js", get(app_js))
         .route("/static/player.js", get(player_js))
         .route("/static/fonts/{file}", get(font))
-        .with_state(state)
+        .with_state(state);
+    super::scope::scoped(app)
+}
+
+// ---- The shell: header and current workspace -------------------------------
+
+/// What every page's header needs: the workspace shown and the others to
+/// switch to.
+pub struct Shell {
+    /// `""` for the default workspace, else `/w/<id>`: the prefix of this
+    /// workspace's pages.
+    pub base: String,
+    /// The current workspace's display name and ID.
+    pub name: String,
+    pub slug: String,
+    pub is_default: bool,
+    pub menu: Vec<MenuEntry>,
+    /// IDs a new workspace can't take, space-separated, so the page can
+    /// show the ID a name will get.
+    pub taken_slugs: String,
+    /// The New workspace pop-up opens with the page (after a refusal).
+    pub creating: bool,
+    pub new_error: Option<String>,
+}
+
+pub struct MenuEntry {
+    pub name: String,
+    pub href: String,
+    pub current: bool,
+    pub is_default: bool,
+}
+
+impl Shell {
+    /// Where a change to this workspace posts (`"device"`, `"agent"`…).
+    pub fn action(&self, change: &str) -> String {
+        format!("/workspaces/{}/{change}", self.slug)
+    }
+
+    /// This workspace's address for `page` (`"devices"`, or `""` for
+    /// Activity).
+    pub fn href(&self, page: &str) -> String {
+        match (self.base.is_empty(), page.is_empty()) {
+            (true, true) => "/".into(),
+            (true, false) => format!("/{page}"),
+            (false, true) => self.base.clone(),
+            (false, false) => format!("{}/{page}", self.base),
+        }
+    }
+}
+
+/// The workspace's page prefix: none for the default.
+fn base_of(workspace: &crate::store::Workspace) -> String {
+    if workspace.is_default {
+        String::new()
+    } else {
+        format!("/w/{}", workspace.slug)
+    }
+}
+
+impl AppState {
+    /// The header for `user`, and the workspace the address names (the
+    /// default on plain paths).
+    #[allow(clippy::result_large_err)] // as for `blocking`
+    async fn shell(
+        &self,
+        user: UserId,
+        scope: Option<&Scope>,
+    ) -> Result<(Shell, crate::store::Workspace), Response> {
+        let wanted = scope.map(|scope| scope.0.clone());
+        let (workspaces, taken) = blocking(&self.store, move |store| {
+            Ok((store.user(user).workspaces()?, store.unavailable_slugs()?))
+        })
+        .await?;
+        let current = workspaces
+            .iter()
+            .find(|workspace| match &wanted {
+                Some(slug) => workspace.slug == *slug,
+                None => workspace.is_default,
+            })
+            .cloned()
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "no such workspace\n").into_response())?;
+        let shell = Shell {
+            base: base_of(&current),
+            name: current.name.clone(),
+            slug: current.slug.clone(),
+            is_default: current.is_default,
+            menu: workspaces
+                .iter()
+                .map(|workspace| MenuEntry {
+                    name: workspace.name.clone(),
+                    href: match base_of(workspace) {
+                        base if base.is_empty() => "/".into(),
+                        base => base,
+                    },
+                    current: workspace.id == current.id,
+                    is_default: workspace.is_default,
+                })
+                .collect(),
+            taken_slugs: taken.join(" "),
+            creating: false,
+            new_error: None,
+        };
+        Ok((shell, current))
+    }
 }
 
 // ---- Static files ---------------------------------------------------------
@@ -168,11 +272,15 @@ async fn webawesome(Path(path): Path<String>) -> Response {
     } else {
         "text/javascript; charset=utf-8"
     };
+    // The entry module names the components in use, which change with
+    // the server; the components themselves may be kept a day.
+    let cache = if path == "webawesome.js" {
+        "no-cache"
+    } else {
+        "public, max-age=86400"
+    };
     (
-        [
-            (header::CONTENT_TYPE, kind),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
+        [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, cache)],
         *body,
     )
         .into_response()
@@ -347,6 +455,13 @@ pub fn icon(name: &str, size: u32) -> String {
             r#"<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>"#
         }
         "plus" => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
+        "message" => r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>"#,
+        "sliders" => {
+            r#"<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>"#
+        }
+        "grip" => {
+            r#"<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>"#
+        }
         "grid" => {
             r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"#
         }
@@ -548,6 +663,10 @@ pub struct DeviceRow {
     pub open: bool,
     /// In no workspace: no agent can reach it.
     pub no_workspace: bool,
+    /// The workspaces it is in, by name (Settings › Devices).
+    pub workspaces: Vec<String>,
+    /// Its place in the workspace's default order (Devices), from 1.
+    pub number: usize,
     /// Playback: master volume in percent, queue length,
     /// sounds at once, and the server's ceilings for the last two.
     pub master_volume: u32,
@@ -853,6 +972,8 @@ impl AppState {
                     suggestions: Vec::new(),
                     open: false,
                     no_workspace: false,
+                    workspaces: Vec::new(),
+                    number: 0,
                     master_volume: 100,
                     queue_items: 0,
                     mix_streams: 0,
@@ -923,6 +1044,8 @@ impl AppState {
                         suggestions: Vec::new(),
                         open: false,
                         no_workspace: false,
+                        workspaces: Vec::new(),
+                        number: 0,
                         master_volume: 100,
                         queue_items: 0,
                         mix_streams: 0,
@@ -1148,6 +1271,7 @@ struct WelcomePage {
     nav: &'static str,
     can_sign_out: bool,
     live: usize,
+    shell: Shell,
     steps: Vec<Step>,
     /// The server listens beyond this computer: "without a key" says what
     /// that means up front, not behind an info icon.
@@ -1200,17 +1324,23 @@ struct ActivityPage {
     nav: &'static str,
     can_sign_out: bool,
     live: usize,
+    shell: Shell,
     view: ActivityView,
 }
 
 async fn activity(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
     headers: HeaderMap,
     Query(query): Query<ActivityQuery>,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/");
     let user = session.user.id;
+    let (shell, _) = match state.shell(user, scope.as_deref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
     let tokens = state.token_names(user).await;
     let rows = state.device_rows(user).await;
     let groups = state.setup.server.devices().groups();
@@ -1253,6 +1383,7 @@ async fn activity(
                 nav: "activity",
                 can_sign_out: state.can_sign_out().await,
                 live: state.live_count(),
+                shell,
                 steps,
                 reachable_from_network: state
                     .setup
@@ -1274,6 +1405,7 @@ async fn activity(
             nav: "activity",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
+            shell,
             view: state.activity_view(user, here_hint(&headers)).await,
         },
     )
@@ -1439,9 +1571,9 @@ struct HistoryPage {
     nav: &'static str,
     can_sign_out: bool,
     live: usize,
+    shell: Shell,
     items: Vec<ItemRow>,
     only_problems: bool,
-    keep_text: bool,
 }
 
 #[derive(Deserialize)]
@@ -1453,6 +1585,7 @@ struct HistoryQuery {
 async fn history(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
     Query(query): Query<HistoryQuery>,
     uri: axum::http::Uri,
     headers: HeaderMap,
@@ -1462,6 +1595,10 @@ async fn history(
         .path_and_query()
         .map_or("/history", |path| path.as_str());
     let session = signed_in!(state, client, headers, here);
+    let (shell, _) = match state.shell(session.user.id, scope.as_deref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
     let tokens = state.token_names(session.user.id).await;
     let labels = state.device_labels(session.user.id).await;
     let only_problems = query.show == "not-played";
@@ -1478,9 +1615,9 @@ async fn history(
             nav: "activity",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
+            shell,
             items,
             only_problems,
-            keep_text: activity.keeps_any_text(),
         },
     )
 }
@@ -1493,108 +1630,28 @@ struct DevicesPage {
     nav: &'static str,
     can_sign_out: bool,
     live: usize,
-    this_computer_on: bool,
-    browsers_on: bool,
-    filters: Vec<(String, usize)>,
-    filter: String,
-    outputs: Vec<DeviceRow>,
-    hidden_count: usize,
-    show_hidden: bool,
-    browsers: Vec<DeviceRow>,
+    shell: Shell,
+    /// The workspace's devices in its default order.
+    cards: Vec<DeviceRow>,
+    /// The devices it could add (not hidden, not in it yet).
+    others: Vec<DeviceRow>,
+    /// A refusal: shown in the open pop-up, else above the list.
     error: Option<String>,
+    top_error: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 struct DevicesQuery {
-    #[serde(default)]
-    tag: String,
+    /// A device's pop-up to open with the page (its anchor).
     #[serde(default)]
     open: String,
-    #[serde(default)]
-    show: String,
     #[serde(default)]
     error: String,
 }
 
-impl DevicesPage {
-    /// The page's own URL with the tag filter and hidden view given.
-    /// A tag filter link that keeps the hidden view as it is.
-    pub fn tag_link(&self, tag: &str) -> String {
-        self.link(tag, self.show_hidden)
-    }
-
-    pub fn link(&self, tag: &str, show_hidden: bool) -> String {
-        let mut query = Vec::new();
-        if !tag.is_empty() {
-            query.push(format!("tag={}", encode(tag)));
-        }
-        if show_hidden {
-            query.push("show=hidden".to_owned());
-        }
-        if query.is_empty() {
-            "/devices".into()
-        } else {
-            format!("/devices?{}", query.join("&"))
-        }
-    }
-
-    pub fn show_value(&self) -> &'static str {
-        if self.show_hidden { "hidden" } else { "" }
-    }
-}
-
-async fn devices(
-    State(state): State<AppState>,
-    Extension(client): Extension<Client>,
-    Query(query): Query<DevicesQuery>,
-    uri: axum::http::Uri,
-    headers: HeaderMap,
-) -> Response {
-    // Keep the query (an open card, a filter) through the automatic sign-in.
-    let here = uri
-        .path_and_query()
-        .map_or("/devices", |path| path.as_str());
-    let session = signed_in!(state, client, headers, here);
-    let mut rows = state.device_rows(session.user.id).await;
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for row in &rows {
-        for tag in &row.tags {
-            *counts.entry(tag.clone()).or_default() += 1;
-        }
-    }
-    for row in &mut rows {
-        row.open = row.anchor == query.open;
-        row.suggestions = counts
-            .iter()
-            .filter(|(tag, _)| !row.tags.contains(tag))
-            .map(|(tag, uses)| TagRow {
-                tag: tag.clone(),
-                uses: if *uses == 1 {
-                    "1 device".into()
-                } else {
-                    format!("{uses} devices")
-                },
-            })
-            .collect();
-    }
-    let show_hidden = query.show == "hidden";
-    let shown = |row: &DeviceRow| query.tag.is_empty() || row.tags.contains(&query.tag);
-    let hidden_count = rows
-        .iter()
-        .filter(|row| row.server && row.hidden && shown(row))
-        .count();
-    let (mut outputs, mut browsers) = (Vec::new(), Vec::new());
-    for row in rows {
-        if !shown(&row) {
-            continue;
-        }
-        if !row.server {
-            browsers.push(row);
-        } else if !row.hidden || show_hidden {
-            outputs.push(row);
-        }
-    }
-    let error = match query.error.as_str() {
+/// What a device change's `error` code means.
+fn device_error(code: &str) -> Option<String> {
+    match code {
         "" => None,
         "name" => Some(
             "That ID can't be used: IDs are unique and use letters, digits, “.”, “_” or “-”."
@@ -1608,22 +1665,119 @@ async fn devices(
         "save" => Some("Changed, but not saved: it resets when the server restarts.".to_owned()),
         "playback" => Some("Queue is 1 to 256 items; sounds at once, 1 to 8.".to_owned()),
         _ => Some("That didn't work.".to_owned()),
+    }
+}
+
+/// The tags each device could take, from the other devices', and the
+/// pop-up to open.
+fn tag_suggestions(rows: &mut [DeviceRow], open: &str) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for row in rows.iter() {
+        for tag in &row.tags {
+            *counts.entry(tag.clone()).or_default() += 1;
+        }
+    }
+    for row in rows.iter_mut() {
+        row.open = row.anchor == open;
+        row.suggestions = counts
+            .iter()
+            .filter(|(tag, _)| !row.tags.contains(tag))
+            .map(|(tag, uses)| TagRow {
+                tag: tag.clone(),
+                uses: if *uses == 1 {
+                    "1 device".into()
+                } else {
+                    format!("{uses} devices")
+                },
+            })
+            .collect();
+    }
+}
+
+/// The workspace's devices in its default order: the saved entries, then
+/// the rest by ID, as agents get it.
+fn in_order(
+    rows: Vec<DeviceRow>,
+    card: &WorkspaceCard,
+    saved: &[crate::devices::Selector],
+) -> (Vec<DeviceRow>, Vec<DeviceRow>) {
+    let inside = |row: &DeviceRow| {
+        card.devices
+            .iter()
+            .any(|chip| chip.on && chip.value == row.name)
     };
+    let (mut cards, others): (Vec<DeviceRow>, Vec<DeviceRow>) =
+        rows.into_iter().partition(|row| inside(row));
+    let place = |row: &DeviceRow| {
+        saved
+            .iter()
+            .position(|entry| *entry == crate::devices::Selector::Device(row.name.clone()))
+            .unwrap_or(usize::MAX)
+    };
+    cards.sort_by(|a, b| place(a).cmp(&place(b)).then_with(|| a.name.cmp(&b.name)));
+    for (index, row) in cards.iter_mut().enumerate() {
+        row.number = index + 1;
+    }
+    let others = others.into_iter().filter(|row| !row.hidden).collect();
+    (cards, others)
+}
+
+async fn devices(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
+    Query(query): Query<DevicesQuery>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Response {
+    // Keep the query (an open pop-up) through the automatic sign-in.
+    let here = uri
+        .path_and_query()
+        .map_or("/devices", |path| path.as_str());
+    let session = signed_in!(state, client, headers, here);
+    let user = session.user.id;
+    let (shell, current) = match state.shell(user, scope.as_deref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let mut rows = state.device_rows(user).await;
+    tag_suggestions(&mut rows, &query.open);
+    let cards = match workspace_cards(&state, user, &mcp_url(&headers, &client), &rows).await {
+        Ok(cards) => cards,
+        Err(response) => return response,
+    };
+    let Some(card) = cards.iter().find(|card| card.slug == current.slug) else {
+        return (StatusCode::NOT_FOUND, "no such workspace\n").into_response();
+    };
+    let id = current.id;
+    let saved = match blocking(&state.store, move |store| store.workspace_policy(id)).await {
+        Ok(policy) => policy.default_order,
+        Err(response) => return response,
+    };
+    // Hidden outputs show only in Settings › Devices. A device that can't
+    // play now (its group switched off) stays listed, and can be added,
+    // shown as off.
+    rows.retain(|row| !row.hidden);
+    let groups = state.setup.server.devices().groups();
+    for row in &mut rows {
+        if !group_on(row, groups) {
+            row.status = Status::Off;
+        }
+    }
+    let (cards, others) = in_order(rows, card, &saved);
+    let error = device_error(&query.error);
+    let top_error = error.clone().filter(|_| !cards.iter().any(|row| row.open));
     page(
         StatusCode::OK,
         DevicesPage {
             nav: "devices",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
-            this_computer_on: state.setup.server.devices().groups().this_computer(),
-            browsers_on: state.setup.server.devices().groups().browsers(),
-            filters: counts.into_iter().collect(),
-            filter: query.tag,
-            outputs,
-            hidden_count,
-            show_hidden,
-            browsers,
+            shell,
+            cards,
+            others,
             error,
+            top_error,
         },
     )
 }
@@ -1643,11 +1797,9 @@ struct DeviceChange {
     /// The tag field: a chip's ×, or a suggestion picked.
     remove: Option<String>,
     pick: Option<String>,
-    /// Where to come back to: the page's tag filter and hidden view.
+    /// Where to come back to: `settings`, or the Devices tab.
     #[serde(default)]
-    tag: String,
-    #[serde(default)]
-    show: String,
+    from: String,
 }
 
 impl DeviceChange {
@@ -1668,31 +1820,26 @@ impl DeviceChange {
         self
     }
 
+    /// Back to the page the change came from, with the device's pop-up
+    /// (`open`) still open.
     fn back(&self, open: &str, error: Option<&str>) -> Response {
+        let page = if self.from == "settings" {
+            "/settings"
+        } else {
+            "/devices"
+        };
         let mut query = Vec::new();
-        if !self.tag.is_empty() {
-            query.push(format!("tag={}", encode(&self.tag)));
-        }
-        if self.show == "hidden" {
-            query.push("show=hidden".into());
-        }
         if !open.is_empty() {
             query.push(format!("open={open}"));
         }
         if let Some(error) = error {
             query.push(format!("error={error}"));
         }
-        let query = if query.is_empty() {
-            String::new()
+        if query.is_empty() {
+            back(page)
         } else {
-            format!("?{}", query.join("&"))
-        };
-        let fragment = if open.is_empty() {
-            String::new()
-        } else {
-            format!("#{open}")
-        };
-        back(&format!("/devices{query}{fragment}"))
+            back(&format!("{page}?{}", query.join("&")))
+        }
     }
 }
 
@@ -1949,6 +2096,21 @@ async fn change_browser(
         return (StatusCode::NOT_FOUND, "no such device\n").into_response();
     };
     let open = anchor("browser", &id.to_string());
+    if change.action == "remove" {
+        let streams = state.setup.streams.clone();
+        let (name, device_id) = (device.name.clone(), device.id);
+        return match blocking(&state.store, move |store| {
+            store.user(user).remove_device(&name)
+        })
+        .await
+        {
+            Ok(()) => {
+                streams.remove(device_id);
+                change.back("", None)
+            }
+            Err(response) => response,
+        };
+    }
     if change.action == "playback" {
         return save_playback(
             &state,
@@ -2045,23 +2207,29 @@ async fn set_group(
     }
     if !state.save_settings().await {
         tracing::warn!("device group switches weren't saved");
-        return back("/devices?error=save");
+        return back("/settings?open=devices&error=save");
     }
-    back("/devices")
+    back("/settings?open=devices")
 }
 
 // ---- Agents ---------------------------------------------------------------
 
 pub struct AgentRow {
     pub name: String,
-    /// Its rename form came back refused: what was typed and why.
-    pub rename: Option<(String, String)>,
+    /// Its pop-up's ID.
+    pub anchor: String,
     pub last: String,
     pub created_at: i64,
     pub from: String,
     /// "Default · Client work", "Limited to Client work" or "No workspace".
     pub workspaces: String,
+    /// The workspaces it is in, by name, for Settings' tags.
+    pub workspace_names: Vec<String>,
     pub no_workspace: bool,
+    /// Limited to one workspace: it can't leave it or join another.
+    pub locked: bool,
+    /// Its pop-up opens with the page.
+    pub open: bool,
 }
 
 pub struct Command {
@@ -2076,15 +2244,20 @@ struct AgentsPage {
     nav: &'static str,
     can_sign_out: bool,
     live: usize,
+    shell: Shell,
+    /// The workspace's agents, and those it could add.
     agents: Vec<AgentRow>,
-    /// "Limit access to" choices; the form hides it with one workspace.
-    workspaces: Vec<Choice>,
+    others: Vec<AgentRow>,
+    /// Agents without a key may use this workspace.
+    guests: bool,
     /// Shown once, right after connecting.
     connected: Option<String>,
     commands: Vec<Command>,
+    /// The Connect agent pop-up's refusal; it opens with the page.
     error: Option<String>,
-    /// Show the name form open (after an error).
     asking: bool,
+    /// A refused rename, shown in that agent's pop-up.
+    rename_error: Option<String>,
 }
 
 /// The command (or snippet) that connects each kind of agent, with its key
@@ -2143,30 +2316,71 @@ fn mcp_url(headers: &HeaderMap, client: &Client) -> String {
     format!("{scheme}://{host}/mcp")
 }
 
+/// What the Agents tab and Settings › Agents show of each key.
+fn agent_rows(
+    tokens: Vec<crate::store::AgentToken>,
+    workspaces: &[crate::store::Workspace],
+    open: &str,
+) -> Vec<AgentRow> {
+    let name = |slug: &str| {
+        workspaces
+            .iter()
+            .find(|workspace| workspace.slug == slug)
+            .map_or_else(|| slug.to_owned(), |workspace| workspace.name.clone())
+    };
+    tokens
+        .into_iter()
+        .map(|token| {
+            let anchor = anchor("agent", &token.name);
+            AgentRow {
+                open: anchor == open,
+                anchor,
+                last: match token.last_used_at {
+                    None => "Not used yet".into(),
+                    Some(at) if now() - at < 120 => "Active now".into(),
+                    Some(at) => ago(at),
+                },
+                created_at: token.created_at,
+                from: token.last_used_from.clone().unwrap_or_else(|| "—".into()),
+                no_workspace: token.workspaces.is_empty(),
+                locked: token.limited_to.is_some(),
+                workspace_names: token.workspaces.iter().map(|slug| name(slug)).collect(),
+                workspaces: match &token.limited_to {
+                    Some(slug) => format!("Limited to {}", name(slug)),
+                    None if token.workspaces.is_empty() => "No workspace".into(),
+                    None => token
+                        .workspaces
+                        .iter()
+                        .map(|slug| name(slug))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                },
+                name: token.name,
+            }
+        })
+        .collect()
+}
+
+/// The Agents tab of the workspace the address names.
+#[allow(clippy::too_many_arguments)]
 async fn agents_page(
     state: &AppState,
     user: UserId,
+    scope: Option<&Scope>,
     connected: Option<(String, Vec<Command>)>,
     error: Option<String>,
-    open_form: bool,
+    asking: bool,
+    open: &str,
+    rename_error: Option<String>,
 ) -> Response {
-    agents_page_with(state, user, connected, error, open_form, None).await
-}
-
-/// The Agents page, with a refused rename (agent, typed name, why) shown
-/// on that agent's card.
-async fn agents_page_with(
-    state: &AppState,
-    user: UserId,
-    connected: Option<(String, Vec<Command>)>,
-    error: Option<String>,
-    open_form: bool,
-    mut rename: Option<(String, String, String)>,
-) -> Response {
-    let status = if error.is_some() || rename.is_some() {
+    let status = if error.is_some() || rename_error.is_some() {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
         StatusCode::OK
+    };
+    let (shell, current) = match state.shell(user, scope).await {
+        Ok(found) => found,
+        Err(response) => return response,
     };
     let listed = blocking(&state.store, move |store| {
         let scope = store.user(user);
@@ -2177,6 +2391,14 @@ async fn agents_page_with(
         Ok(listed) => listed,
         Err(response) => return response,
     };
+    let (inside, outside): (Vec<_>, Vec<_>) = tokens
+        .into_iter()
+        .partition(|token| token.workspaces.contains(&current.slug));
+    // Keys limited to another workspace can't join this one.
+    let outside: Vec<_> = outside
+        .into_iter()
+        .filter(|token| token.limited_to.is_none())
+        .collect();
     let (connected, commands) = match connected {
         Some((name, commands)) => (Some(name), commands),
         None => (None, Vec::new()),
@@ -2187,63 +2409,15 @@ async fn agents_page_with(
             nav: "agents",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
-            agents: tokens
-                .into_iter()
-                .map(|token| AgentRow {
-                    rename: rename
-                        .take_if(|(agent, ..)| *agent == token.name)
-                        .map(|(_, typed, message)| (typed, message)),
-                    name: token.name,
-                    last: match token.last_used_at {
-                        None => "Not used yet".into(),
-                        Some(at) if now() - at < 120 => "Active now".into(),
-                        Some(at) => ago(at),
-                    },
-                    created_at: token.created_at,
-                    from: token.last_used_from.unwrap_or_else(|| "—".into()),
-                    no_workspace: token.workspaces.is_empty(),
-                    workspaces: {
-                        let name = |slug: &str| {
-                            workspaces
-                                .iter()
-                                .find(|workspace| workspace.slug == slug)
-                                .map_or_else(|| slug.to_owned(), |workspace| workspace.name.clone())
-                        };
-                        match &token.limited_to {
-                            Some(slug) => format!("Limited to {}", name(slug)),
-                            None if token.workspaces.is_empty() => "No workspace".into(),
-                            None => token
-                                .workspaces
-                                .iter()
-                                .map(|slug| name(slug))
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                        }
-                    },
-                })
-                .collect(),
-            // Preselect the first workspace that isn't the default: limiting
-            // to the default is the rarer choice.
-            workspaces: {
-                let first = workspaces
-                    .iter()
-                    .position(|workspace| !workspace.is_default)
-                    .unwrap_or(0);
-                workspaces
-                    .iter()
-                    .enumerate()
-                    .map(|(index, workspace)| Choice {
-                        disabled: false,
-                        value: workspace.slug.clone(),
-                        label: workspace.name.clone(),
-                        current: index == first,
-                    })
-                    .collect()
-            },
+            agents: agent_rows(inside, &workspaces, open),
+            others: agent_rows(outside, &workspaces, ""),
+            guests: current.guest_agents,
+            shell,
             connected,
             commands,
-            asking: open_form || error.is_some(),
+            asking: asking || error.is_some(),
             error,
+            rename_error,
         },
     )
 }
@@ -2287,9 +2461,10 @@ pub struct WorkspaceCard {
     pub voice_note: Option<String>,
     /// Its engine installs more voices in Settings (Pocket TTS).
     pub more_voices: bool,
-    pub open: bool,
-    /// Speech control.
+    /// Speech control: any text, and whether its length has a limit of
+    /// its own (else the server's).
     pub allow_text: bool,
+    pub limit_text: bool,
     pub maximum_characters: usize,
     pub boards: Vec<Chip>,
     /// Volumes in percent.
@@ -2426,68 +2601,34 @@ impl InstalledVoices {
     }
 }
 
-#[derive(Template)]
-#[template(path = "workspaces.html")]
-struct WorkspacesPage {
-    nav: &'static str,
-    can_sign_out: bool,
-    live: usize,
-    workspaces: Vec<WorkspaceCard>,
-    error: Option<String>,
-    /// Show the New workspace form open.
-    creating: bool,
-    /// IDs a new workspace can't take, space-separated, for the page to
-    /// show the ID a name will get.
-    taken_slugs: String,
-}
-
-#[derive(Deserialize, Default)]
-struct WorkspacesQuery {
-    #[serde(default)]
-    open: String,
-    #[serde(default)]
-    error: String,
-}
-
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-async fn workspaces(
-    State(state): State<AppState>,
-    Extension(client): Extension<Client>,
-    Query(query): Query<WorkspacesQuery>,
-    headers: HeaderMap,
-) -> Response {
-    let session = signed_in!(state, client, headers, "/workspaces");
-    let user = session.user.id;
-    let error = match query.error.as_str() {
-        "" => None,
-        "exists" => Some("That ID is taken.".to_owned()),
-        "id" => Some(
-            "IDs use lowercase letters, digits and single hyphens, starting with a letter."
-                .to_owned(),
-        ),
-        "name" => Some("A name is 1 to 64 characters.".to_owned()),
-        _ => Some("That didn't work.".to_owned()),
-    };
-    workspaces_page(
-        &state,
-        user,
-        &mcp_url(&headers, &client),
-        &query.open,
-        error,
-    )
-    .await
+/// The old Workspaces page: its cards are in Settings now.
+async fn workspaces() -> Response {
+    back("/settings")
 }
 
-async fn workspaces_page(
+/// A workspace's `page` (`""`: Activity).
+fn workspace_page(slug: &str, is_default: bool, page: &str) -> String {
+    match (is_default, page.is_empty()) {
+        (true, true) => "/".into(),
+        (true, false) => format!("/{page}"),
+        (false, true) => format!("/w/{slug}"),
+        (false, false) => format!("/w/{slug}/{page}"),
+    }
+}
+
+/// Every workspace of `user` as its Settings card shows it, with what is
+/// in it.
+#[allow(clippy::result_large_err)] // as for `blocking`
+async fn workspace_cards(
     state: &AppState,
     user: UserId,
     url: &str,
-    open: &str,
-    error: Option<String>,
-) -> Response {
+    rows: &[DeviceRow],
+) -> Result<Vec<WorkspaceCard>, Response> {
     let loaded = blocking(&state.store, move |store| {
         let scope = store.user(user);
         let mut found = Vec::new();
@@ -2520,22 +2661,13 @@ async fn workspaces_page(
         ))
     })
     .await;
-    let (found, tokens, stored, taken_slugs, boards) = match loaded {
-        Ok(loaded) => loaded,
-        Err(response) => return response,
-    };
-    let rows: Vec<DeviceRow> = state
-        .device_rows(user)
-        .await
-        .into_iter()
-        .filter(|row| !row.hidden)
-        .collect();
+    let (found, tokens, stored, _taken, boards) = loaded?;
     let groups = state.setup.server.devices().groups();
     let (computer_on, browsers_on) = (groups.this_computer(), groups.browsers());
     let base = url.trim_end_matches('/');
     let installed_voices = InstalledVoices::load().await;
     let os_default = state.setup.server.os_default();
-    let cards = found
+    Ok(found
         .into_iter()
         .map(|(workspace, devices, agents, policy)| {
             // An output with no saved settings counts as in the default.
@@ -2642,11 +2774,6 @@ async fn workspaces_page(
                     plural(devices_on, "device", "devices"),
                     plural(agents_on, "agent", "agents")
                 ),
-                open: if open.is_empty() {
-                    workspace.is_default
-                } else {
-                    open == workspace.slug
-                },
                 slug: workspace.slug,
                 name: workspace.name,
                 is_default: workspace.is_default,
@@ -2676,6 +2803,7 @@ async fn workspaces_page(
                 voice_choices,
                 voice_note,
                 allow_text: policy.allow_text,
+                limit_text: policy.maximum_characters.is_some(),
                 maximum_characters: policy
                     .maximum_characters
                     .map_or(state.setup.server.profile_maximum_characters(), |limit| {
@@ -2704,28 +2832,15 @@ async fn workspaces_page(
                 ),
             }
         })
-        .collect();
-    page(
-        if error.is_some() {
-            StatusCode::UNPROCESSABLE_ENTITY
-        } else {
-            StatusCode::OK
-        },
-        WorkspacesPage {
-            nav: "workspaces",
-            can_sign_out: state.can_sign_out().await,
-            live: state.live_count(),
-            workspaces: cards,
-            creating: open == "new",
-            error,
-            taken_slugs: taken_slugs.join(" "),
-        },
-    )
+        .collect())
 }
 
 #[derive(Deserialize)]
 struct PolicyForm {
     allow_text: Option<u8>,
+    /// Limit text length: `1` gives the workspace a limit of its own
+    /// (starting at the server's), `0` uses the server's.
+    limit_text: Option<u8>,
     /// A soundboard chip: its slug and whether it's now on.
     board: Option<String>,
     on: Option<u8>,
@@ -2748,22 +2863,41 @@ async fn workspace_policy(
     let session = signed_in!(state, client, headers, "/workspaces");
     let user = session.user.id;
     let actor = session.user.name.clone();
-    let back_to = format!("/workspaces?open={slug}#{slug}");
+    // Back to the tab, or to the Settings card the change was made in.
+    let page_for = if form.board.is_some() {
+        "sounds"
+    } else if form.default_volume.is_some()
+        || form.minimum_volume.is_some()
+        || form.maximum_volume.is_some()
+    {
+        "settings?open=voice"
+    } else {
+        "settings?open=speech-control"
+    };
     let profile_default = state.setup.server.profile_gains().2;
+    let server_limit = state.setup.server.profile_maximum_characters();
     let saved = blocking(&state.store, {
         let slug = slug.clone();
         move |store| {
             let scope = store.user(user);
             let workspace = scope.workspace(&slug)?;
-            let id = scope
+            let found = scope
                 .workspaces()?
                 .into_iter()
                 .find(|found| found.slug == slug)
-                .map(|found| found.id)
                 .ok_or_else(|| StoreError::NotFound("workspace".into()))?;
-            let mut policy = store.workspace_policy(id)?;
+            let mut policy = store.workspace_policy(found.id)?;
             if let Some(on) = form.allow_text {
                 policy.allow_text = on == 1;
+            }
+            match form.limit_text {
+                Some(0) => policy.maximum_characters = None,
+                Some(_) if policy.maximum_characters.is_none() => {
+                    let limit = u32::try_from(server_limit).unwrap_or(u32::MAX);
+                    policy.maximum_characters =
+                        Some(limit.clamp(1, crate::mcp::WORKSPACE_TEXT_CEILING));
+                }
+                _ => {}
             }
             if let Some(board) = form.board {
                 policy.boards.retain(|slug| *slug != board);
@@ -2803,14 +2937,15 @@ async fn workspace_policy(
             if low <= high && !(low..=high).contains(&default) {
                 policy.default_gain = Some(default.clamp(low, high));
             }
-            workspace.set_policy(&policy, &actor)
+            workspace.set_policy(&policy, &actor)?;
+            Ok(found.is_default)
         }
     })
     .await;
     match saved {
-        Ok(()) => {
+        Ok(is_default) => {
             state.setup.server.notify_tools_changed().await;
-            back(&back_to)
+            back(&workspace_page(&slug, is_default, page_for))
         }
         Err(response) => response,
     }
@@ -2846,14 +2981,11 @@ async fn create_workspace(
     })
     .await;
     match created {
-        Ok(Ok(workspace)) => back(&format!(
-            "/workspaces?open={}#ws-{}",
-            workspace.slug, workspace.slug
-        )),
-        Ok(Err(StoreError::AlreadyExists(_))) => back("/workspaces?open=new&error=exists"),
-        Ok(Err(StoreError::InvalidSlug(_))) => back("/workspaces?open=new&error=id"),
-        Ok(Err(StoreError::InvalidLabel)) => back("/workspaces?open=new&error=name"),
-        _ => back("/workspaces?open=new&error=other"),
+        Ok(Ok(workspace)) => back(&workspace_page(&workspace.slug, false, "settings")),
+        Ok(Err(StoreError::AlreadyExists(_))) => back("/settings?new=exists"),
+        Ok(Err(StoreError::InvalidSlug(_))) => back("/settings?new=id"),
+        Ok(Err(StoreError::InvalidLabel)) => back("/settings?new=name"),
+        _ => back("/settings?new=other"),
     }
 }
 
@@ -2886,6 +3018,10 @@ struct WorkspaceChange {
     index: Option<usize>,
     #[serde(default)]
     step: Option<String>,
+    /// Default order, dragged: every device's ID in the new order,
+    /// comma-separated.
+    #[serde(default)]
+    devices: Option<String>,
 }
 
 /// Give `engine`'s default voice to the user's workspaces that speak with
@@ -2960,7 +3096,7 @@ async fn workspace_test(
         .speak_from_web("Hello from Agent Speak.", Some((user, workspace)))
         .await;
     if !headers.contains_key("hx-request") {
-        return back(&format!("/workspaces?open={slug}#ws-{slug}"));
+        return back("/settings");
     }
     let labels = state.device_labels(user).await;
     let devices: Vec<String> = ids
@@ -3018,9 +3154,18 @@ async fn change_workspace(
     let target = slug.clone();
     let activity = state.setup.server.activity().clone();
     let os_default_available = state.setup.server.os_default().available;
+    let page_for = match action.as_str() {
+        "device" | "order" => "devices",
+        "agent" | "guests" => "agents",
+        "voice" => "settings?open=voice",
+        "history" => "settings?open=history",
+        _ => "settings?open=general",
+    };
+    let deleting = action == "delete";
     let result = blocking(&state.store, move |store| {
         let workspace = store.user(user).workspace(&target)?;
-        match action.as_str() {
+        let is_default = workspace.info()?.is_default;
+        let done = match action.as_str() {
             "history" => {
                 let mut history = workspace.info()?.history;
                 if let Some(keep) = &form.keep_text {
@@ -3060,11 +3205,38 @@ async fn change_workspace(
             "default" => workspace.make_default(&actor),
             "delete" => workspace.delete(&actor),
             "guests" => workspace.set_guest_agents(on, &actor),
-            "device" => workspace.set_device(&form.item, on, &actor),
+            "device" => {
+                // A device joins at the end of the workspace's order and
+                // leaves it with the workspace.
+                workspace.set_device(&form.item, on, &actor)?;
+                let mut order = store.workspace_policy(workspace.id())?.default_order;
+                let entry = crate::devices::Selector::Device(form.item.clone());
+                order.retain(|saved| *saved != entry);
+                if on {
+                    order.push(entry);
+                }
+                order.truncate(crate::devices::MAXIMUM_ENTRIES);
+                workspace.set_default_order(&order, &actor)
+            }
             "agent" => workspace.set_agent(&form.item, on, &actor),
             "order" => {
                 let mut order = store.workspace_policy(workspace.id())?.default_order;
-                if let Some(added) = form.add.as_deref().filter(|value| !value.is_empty()) {
+                if let Some(devices) = form.devices.as_deref() {
+                    // Dragged into a new order: these devices, then the
+                    // tags saved before.
+                    let mut arranged: Vec<crate::devices::Selector> = devices
+                        .split(',')
+                        .filter(|name| !name.is_empty())
+                        .map(|name| crate::devices::Selector::Device(name.to_owned()))
+                        .collect();
+                    arranged.extend(
+                        order
+                            .into_iter()
+                            .filter(|entry| matches!(entry, crate::devices::Selector::Tag(_))),
+                    );
+                    arranged.truncate(crate::devices::MAXIMUM_ENTRIES);
+                    order = arranged;
+                } else if let Some(added) = form.add.as_deref().filter(|value| !value.is_empty()) {
                     let entry = order_entry(added)
                         .ok_or_else(|| StoreError::NotFound("device or tag".into()))?;
                     if !order.contains(&entry) {
@@ -3085,46 +3257,82 @@ async fn change_workspace(
                 workspace.set_default_order(&order, &actor)
             }
             _ => Err(StoreError::NotFound(format!("action `{action}`"))),
-        }
+        };
+        done.map(|()| is_default)
     })
     .await;
     match result {
-        Ok(()) => back(&format!("/workspaces?open={slug}#ws-{slug}")),
+        Ok(_) if deleting => back("/settings"),
+        Ok(is_default) => back(&workspace_page(&slug, is_default, page_for)),
         Err(response) => response,
     }
 }
 
 #[derive(Deserialize)]
 struct AgentsQuery {
-    /// `1`: open the name form (the setup guide's "With a key").
+    /// `1`: open the Connect agent pop-up (the setup guide's "With a key").
     #[serde(default)]
     connect: String,
+    /// An agent's pop-up to open, and a refused rename's reason.
+    #[serde(default)]
+    open: String,
+    #[serde(default)]
+    error: String,
+}
+
+/// Whether `row`'s group (this computer's outputs, or browsers) is on.
+fn group_on(row: &DeviceRow, groups: &crate::devices::DeviceGroups) -> bool {
+    if row.server {
+        groups.this_computer()
+    } else {
+        groups.browsers()
+    }
+}
+
+/// What a refused agent rename's `error` code means.
+fn agent_error(code: &str) -> Option<String> {
+    match code {
+        "" => None,
+        "exists" => Some("Another agent has that name.".to_owned()),
+        _ => Some("Use 1 to 64 characters.".to_owned()),
+    }
 }
 
 async fn agents(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
     Query(query): Query<AgentsQuery>,
     headers: HeaderMap,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/agents");
-    agents_page(&state, session.user.id, None, None, query.connect == "1").await
+    agents_page(
+        &state,
+        session.user.id,
+        scope.as_deref(),
+        None,
+        None,
+        query.connect == "1",
+        &query.open,
+        agent_error(&query.error),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
 struct ConnectForm {
     name: String,
-    /// "Limit access to" ticked: `1`.
+    /// "Only this workspace" ticked: `1`.
     #[serde(default)]
     limit: String,
-    /// The workspace to limit it to.
-    #[serde(default)]
-    workspace: String,
 }
 
+/// Connect agent: a new key, in the workspace the address names (only
+/// there, when limited). The command with the key is shown once.
 async fn connect_agent(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
     headers: HeaderMap,
     Form(form): Form<ConnectForm>,
 ) -> Response {
@@ -3132,14 +3340,24 @@ async fn connect_agent(
     let user = session.user.id;
     let name = form.name.trim().to_owned();
     let actor = session.user.name.clone();
-    let limited_to =
-        (form.limit == "1" && !form.workspace.is_empty()).then(|| form.workspace.clone());
+    let (_, current) = match state.shell(user, scope.as_deref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let limited_to = (form.limit == "1").then(|| current.slug.clone());
     let created = blocking(&state.store, {
-        let (name, limited_to) = (name.clone(), limited_to.clone());
+        let (name, limited_to, current) = (name.clone(), limited_to.clone(), current.clone());
         move |store| {
-            store
-                .user(user)
-                .create_token(&name, limited_to.as_deref(), &actor)
+            let scope = store.user(user);
+            let secret = scope.create_token(&name, limited_to.as_deref(), &actor)?;
+            // A new key starts in the default; this workspace's instead.
+            if limited_to.is_none() && !current.is_default {
+                scope
+                    .workspace(&current.slug)?
+                    .set_agent(&name, true, &actor)?;
+                scope.default_workspace()?.set_agent(&name, false, &actor)?;
+            }
+            Ok(secret)
         }
     })
     .await;
@@ -3151,16 +3369,37 @@ async fn connect_agent(
             } else {
                 "Use 1 to 64 characters.".to_owned()
             };
-            return agents_page(&state, user, None, Some(message), false).await;
+            return agents_page(
+                &state,
+                user,
+                scope.as_deref(),
+                None,
+                Some(message),
+                true,
+                "",
+                None,
+            )
+            .await;
         }
     };
-    // A limited agent's command names its workspace's address.
-    let url = match &limited_to {
-        Some(slug) => format!("{}/w/{slug}", mcp_url(&headers, &client)),
-        None => mcp_url(&headers, &client),
+    // The command names the workspace's address.
+    let url = if current.is_default {
+        mcp_url(&headers, &client)
+    } else {
+        format!("{}/w/{}", mcp_url(&headers, &client), current.slug)
     };
     let commands = connect_commands(&url, Some(secret.expose()));
-    let mut response = agents_page(&state, user, Some((name, commands)), None, false).await;
+    let mut response = agents_page(
+        &state,
+        user,
+        scope.as_deref(),
+        Some((name, commands)),
+        None,
+        false,
+        "",
+        None,
+    )
+    .await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -3171,6 +3410,18 @@ async fn connect_agent(
 #[derive(Deserialize)]
 struct RenameForm {
     name: String,
+    /// `settings`: back to Settings, else the Agents tab.
+    #[serde(default)]
+    from: String,
+}
+
+/// The page an agent change came from.
+fn agents_back(from: &str) -> &'static str {
+    if from == "settings" {
+        "/settings"
+    } else {
+        "/agents"
+    }
 }
 
 async fn rename_agent(
@@ -3183,9 +3434,10 @@ async fn rename_agent(
     let session = signed_in!(state, client, headers, "/agents");
     let user = session.user.id;
     let actor = session.user.name.clone();
+    let page = agents_back(&form.from);
     let new_name = form.name.trim().to_owned();
     if new_name == name {
-        return back("/agents");
+        return back(page);
     }
     let renamed = {
         let (name, new_name) = (name.clone(), new_name.clone());
@@ -3195,25 +3447,24 @@ async fn rename_agent(
             .unwrap_or_else(|_| Err(StoreError::InvalidLabel))
     };
     match renamed {
-        Ok(()) => back("/agents"),
+        Ok(()) => back(&format!("{page}?open={}", anchor("agent", &new_name))),
         Err(error) => {
-            let message = match error {
-                StoreError::AlreadyExists(_) => {
-                    format!("An agent named “{new_name}” already exists.")
-                }
-                _ => "Use 1 to 64 characters.".to_owned(),
+            let code = match error {
+                StoreError::AlreadyExists(_) => "exists",
+                _ => "name",
             };
-            agents_page_with(
-                &state,
-                user,
-                None,
-                None,
-                false,
-                Some((name, new_name, message)),
-            )
-            .await
+            back(&format!(
+                "{page}?open={}&error={code}",
+                anchor("agent", &name)
+            ))
         }
     }
+}
+
+#[derive(Deserialize)]
+struct FromForm {
+    #[serde(default)]
+    from: String,
 }
 
 async fn remove_agent(
@@ -3221,6 +3472,7 @@ async fn remove_agent(
     Extension(client): Extension<Client>,
     Path(name): Path<String>,
     headers: HeaderMap,
+    Form(form): Form<FromForm>,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/agents");
     let user = session.user.id;
@@ -3230,7 +3482,7 @@ async fn remove_agent(
     })
     .await
     {
-        Ok(()) => back("/agents"),
+        Ok(()) => back(agents_back(&form.from)),
         Err(response) => response,
     }
 }
@@ -3294,7 +3546,28 @@ struct SettingsPage {
     nav: &'static str,
     can_sign_out: bool,
     live: usize,
+    shell: Shell,
     open: String,
+    /// The current workspace's cards.
+    workspace: WorkspaceCard,
+    /// Global: every device, agent and soundboard, with the workspaces
+    /// each is in.
+    devices: Vec<DeviceRow>,
+    this_computer_on: bool,
+    browsers_on: bool,
+    hidden_devices: usize,
+    agents: Vec<AgentRow>,
+    boards: Vec<BoardCard>,
+    /// Refusals for the open pop-up: a device's, an agent's, a board's.
+    device_error: Option<String>,
+    agent_error: Option<String>,
+    board_error: Option<String>,
+    creating_board: bool,
+    upload_note: String,
+    /// The server's text limit, which a workspace without its own uses.
+    server_text_limit: usize,
+    /// Connect agent opens here without a refusal (it answers on Agents).
+    no_error: Option<String>,
     engines: EnginesFold,
     account: AccountFold,
     server: ServerFold,
@@ -3309,6 +3582,48 @@ struct SettingsPage {
 impl SettingsPage {
     pub fn is_open(&self, section: &str) -> bool {
         self.open == section
+    }
+
+    pub fn speech_summary(&self) -> String {
+        let card = &self.workspace;
+        if !card.allow_text {
+            "Soundboards only".into()
+        } else if card.limit_text {
+            format!("Any text, up to {} characters", card.maximum_characters)
+        } else {
+            "Any text".into()
+        }
+    }
+
+    pub fn voice_summary(&self) -> String {
+        format!(
+            "{} · {}%",
+            self.workspace.engine, self.workspace.default_volume
+        )
+    }
+
+    pub fn history_summary(&self) -> String {
+        if self.workspace.keep_text {
+            format!("Speech text kept {}", self.workspace.retention)
+        } else {
+            "Speech text not kept".into()
+        }
+    }
+
+    pub fn devices_summary(&self) -> String {
+        plural(
+            self.devices.len() - self.hidden_devices,
+            "device",
+            "devices",
+        )
+    }
+
+    pub fn agents_summary(&self) -> String {
+        plural(self.agents.len(), "agent key", "agent keys")
+    }
+
+    pub fn boards_summary(&self) -> String {
+        plural(self.boards.len(), "board", "boards")
     }
 
     pub fn network_summary(&self) -> String {
@@ -3931,8 +4246,22 @@ fn store_record(store: &Store, user: UserId, actor: &str, name: &str) -> Result<
 
 #[derive(Deserialize, Default)]
 struct SettingsQuery {
+    /// A card to unfold, or a device's, agent's or board's pop-up to open.
     #[serde(default)]
     open: String,
+    /// A refusal for the open pop-up, and a refused New workspace.
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    new: String,
+    /// The open board's page of items, its Delete pop-up, and the files
+    /// a multi-file upload didn't add.
+    #[serde(default)]
+    page: String,
+    #[serde(default)]
+    delete: String,
+    #[serde(default)]
+    skipped: String,
     /// `openai-http`: open its Edit form.
     #[serde(default)]
     edit: String,
@@ -4431,6 +4760,7 @@ async fn change_endpoint(
 async fn settings(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
     Query(query): Query<SettingsQuery>,
     uri: axum::http::Uri,
     headers: HeaderMap,
@@ -4445,14 +4775,10 @@ async fn settings(
         "pocket-tts" => Some(EngineEdit::Pocket(None)),
         _ => crate::engines::release(&query.remove).map(|release| EngineEdit::Remove(release.slug)),
     };
-    settings_page(
-        &state,
-        &Who::of(&session, &headers),
-        query.open,
-        editing,
-        StatusCode::OK,
-    )
-    .await
+    let mut who = Who::of(&session, &headers);
+    who.scope = scope.map(|Extension(scope)| scope.0);
+    who.url = mcp_url(&headers, &client);
+    settings_page_with(&state, &who, &query, editing, StatusCode::OK).await
 }
 
 /// The signed-in user and this browser's sign-in, for Settings › Account.
@@ -4465,6 +4791,9 @@ struct Who {
     password_error: Option<String>,
     /// Refused Settings › Server values: why.
     server_error: Option<String>,
+    /// The workspace the address names, and the server's agent address.
+    scope: Option<String>,
+    url: String,
 }
 
 impl Who {
@@ -4475,6 +4804,8 @@ impl Who {
             secret: super::auth::session_secret(headers).unwrap_or_default(),
             password_error: None,
             server_error: None,
+            scope: None,
+            url: String::new(),
         }
     }
 }
@@ -4584,7 +4915,98 @@ async fn settings_page(
     editing: Option<EngineEdit>,
     status: StatusCode,
 ) -> Response {
+    let query = SettingsQuery {
+        open,
+        ..SettingsQuery::default()
+    };
+    settings_page_with(state, who, &query, editing, status).await
+}
+
+/// Settings of the workspace the address names: its cards, then the
+/// global ones.
+async fn settings_page_with(
+    state: &AppState,
+    who: &Who,
+    query: &SettingsQuery,
+    editing: Option<EngineEdit>,
+    status: StatusCode,
+) -> Response {
     let (user, name, secret) = (who.user, who.name.clone(), who.secret.clone());
+    let scope = who.scope.clone().map(Scope);
+    let (mut shell, current) = match state.shell(user, scope.as_ref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    shell.new_error = match query.new.as_str() {
+        "" => None,
+        "exists" => Some("That ID is taken.".to_owned()),
+        "id" => Some(
+            "IDs use lowercase letters, digits and single hyphens, starting with a letter."
+                .to_owned(),
+        ),
+        "name" => Some("A name is 1 to 64 characters.".to_owned()),
+        _ => Some("That didn't work.".to_owned()),
+    };
+    shell.creating = shell.new_error.is_some();
+    let groups = state.setup.server.devices().groups();
+    let mut devices = state.device_rows(user).await;
+    // Beside the group switches, a group switched off hides its devices.
+    devices.retain(|row| group_on(row, groups));
+    tag_suggestions(&mut devices, &query.open);
+    let cards = match workspace_cards(state, user, &who.url, &devices).await {
+        Ok(cards) => cards,
+        Err(response) => return response,
+    };
+    for row in &mut devices {
+        row.workspaces = cards
+            .iter()
+            .filter(|card| {
+                card.devices
+                    .iter()
+                    .any(|chip| chip.on && chip.value == row.name)
+            })
+            .map(|card| card.name.clone())
+            .collect();
+    }
+    // Hidden outputs last; the rest as Devices lists them.
+    devices.sort_by_key(|row| row.hidden);
+    let Some(workspace) = cards.into_iter().find(|card| card.slug == current.slug) else {
+        return (StatusCode::NOT_FOUND, "no such workspace\n").into_response();
+    };
+    let listed = blocking(&state.store, move |store| {
+        let scope = store.user(user);
+        Ok((scope.tokens()?, scope.workspaces()?, scope.soundboards()?))
+    })
+    .await;
+    let (tokens, workspaces, boards) = match listed {
+        Ok(listed) => listed,
+        Err(response) => return response,
+    };
+    let sounds_query = SoundsQuery {
+        open: query.open.clone(),
+        error: query.error.clone(),
+        page: query.page.clone(),
+        delete: query.delete.clone(),
+        skipped: query.skipped.clone(),
+    };
+    let boards = board_cards(boards, &sounds_query);
+    let agents = agent_rows(tokens, &workspaces, &query.open);
+    let opened = |anchor: &str| query.open == anchor;
+    let device_error = devices
+        .iter()
+        .any(|row| opened(&row.anchor))
+        .then(|| device_error(&query.error))
+        .flatten();
+    let agent_error = agents
+        .iter()
+        .any(|agent| agent.open)
+        .then(|| agent_error(&query.error))
+        .flatten();
+    let creating_board = query.open == "new";
+    let board_error = (creating_board || boards.iter().any(|board| board.open))
+        .then(|| skipped_error(&query.skipped).or_else(|| sounds_error(&query.error)))
+        .flatten();
+    let open = query.open.clone();
     let loaded = blocking(&state.store, move |store| {
         let log: Vec<AuditEntry> = store.audit_entries(30)?;
         let has_password = store
@@ -4613,7 +5035,22 @@ async fn settings_page(
             nav: "settings",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
+            shell,
             open,
+            workspace,
+            hidden_devices: devices.iter().filter(|row| row.hidden).count(),
+            devices,
+            this_computer_on: groups.this_computer(),
+            browsers_on: groups.browsers(),
+            agents,
+            boards,
+            device_error,
+            agent_error,
+            board_error,
+            creating_board,
+            upload_note: upload_note(),
+            server_text_limit: state.setup.server.profile_maximum_characters(),
+            no_error: None,
             addresses: reachable(&network.http),
             audio,
             proxies: network
@@ -4668,6 +5105,8 @@ pub struct BoardCard {
     pub count: usize,
     pub open: bool,
     pub items: Vec<SoundRow>,
+    /// The workspaces whose agents may play it, by name.
+    pub used_by: Vec<String>,
 }
 
 /// Items shown per page of a soundboard.
@@ -4730,8 +5169,13 @@ struct SoundsPage {
     nav: &'static str,
     can_sign_out: bool,
     live: usize,
+    shell: Shell,
+    /// The workspace's boards, and the others it could add.
     boards: Vec<BoardCard>,
+    others: Vec<BoardCard>,
+    /// A refusal: in the open pop-up, else above the boards.
     error: Option<String>,
+    top_error: Option<String>,
     creating: bool,
     /// The Upload button's info: formats and the server's limits.
     upload_note: String,
@@ -4838,24 +5282,13 @@ fn upload_error(code: &str) -> String {
     }
 }
 
-async fn sounds(
-    State(state): State<AppState>,
-    Extension(client): Extension<Client>,
-    headers: HeaderMap,
-    Query(query): Query<SoundsQuery>,
-) -> Response {
-    let session = signed_in!(state, client, headers, "/sounds");
-    let user = session.user.id;
-    let boards = match blocking(&state.store, move |store| store.user(user).soundboards()).await {
-        Ok(boards) => boards,
-        Err(response) => return response,
-    };
-    let only_one = boards.len() == 1;
-    let cards = boards
+/// Every board as its pop-up shows it; `query` opens one, at a page.
+fn board_cards(boards: Vec<crate::store::Soundboard>, query: &SoundsQuery) -> Vec<BoardCard> {
+    boards
         .into_iter()
         .map(|board| {
             let count = board.items.len();
-            let open = query.open == board.slug || (query.open.is_empty() && only_one);
+            let open = query.open == board.slug;
             let pager = Pager::new(count, if open { &query.page } else { "" });
             let shown = pager
                 .as_ref()
@@ -4864,15 +5297,7 @@ async fn sounds(
                 pager,
                 confirm_delete: query.delete == board.slug,
                 count,
-                summary: format!(
-                    "{} · {}",
-                    plural(count, "item", "items"),
-                    if board.used_by.is_empty() {
-                        "Not used".to_owned()
-                    } else {
-                        format!("Used by {}", board.used_by.join(", "))
-                    }
-                ),
+                summary: plural(count, "item", "items"),
                 open,
                 items: board.items[shown]
                     .iter()
@@ -4886,37 +5311,84 @@ async fn sounds(
                         },
                     })
                     .collect(),
+                used_by: board.used_by,
                 slug: board.slug,
                 name: board.name,
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The Upload button's info: formats and the server's limits.
+fn upload_note() -> String {
     let server = crate::web::settings::server();
+    format!(
+        "WAV, MP3, FLAC or Ogg, up to {} s and {} MB each. A folder adds every sound in it. You can also drop files or a folder on the board.",
+        server.upload_seconds(),
+        server.upload_bytes() / (1024 * 1024)
+    )
+}
+
+async fn sounds(
+    State(state): State<AppState>,
+    Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
+    headers: HeaderMap,
+    Query(query): Query<SoundsQuery>,
+) -> Response {
+    let session = signed_in!(state, client, headers, "/sounds");
+    let user = session.user.id;
+    let (shell, current) = match state.shell(user, scope.as_deref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let id = current.id;
+    let (boards, policy) = match blocking(&state.store, move |store| {
+        Ok((store.user(user).soundboards()?, store.workspace_policy(id)?))
+    })
+    .await
+    {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let (boards, others): (Vec<BoardCard>, Vec<BoardCard>) = board_cards(boards, &query)
+        .into_iter()
+        .partition(|board| policy.boards.contains(&board.slug));
+    let creating = query.open == "new";
+    let error = skipped_error(&query.skipped).or_else(|| sounds_error(&query.error));
+    let top_error = error
+        .clone()
+        .filter(|_| !creating && !boards.iter().any(|board| board.open));
     page(
         StatusCode::OK,
         SoundsPage {
             nav: "sounds",
             can_sign_out: state.can_sign_out().await,
             live: state.live_count(),
-            boards: cards,
-            creating: query.open == "new",
-            error: skipped_error(&query.skipped).or_else(|| sounds_error(&query.error)),
-            upload_note: format!(
-                "WAV, MP3, FLAC or Ogg. Up to {} s and {} MB.",
-                server.upload_seconds(),
-                server.upload_bytes() / (1024 * 1024)
-            ),
+            shell,
+            boards,
+            others,
+            creating,
+            error,
+            top_error,
+            upload_note: upload_note(),
         },
     )
 }
 
-fn sounds_back(open: &str, error: Option<&str>) -> Response {
-    sounds_back_at(open, error, "")
+fn sounds_back(from: &str, open: &str, error: Option<&str>) -> Response {
+    sounds_back_at(from, open, error, "")
 }
 
-/// Back to a board, at `page` of its items ("" for the first, a number,
-/// or `last`).
-fn sounds_back_at(open: &str, error: Option<&str>, page: &str) -> Response {
+/// Back to a board's pop-up on the page the change came from (`settings`,
+/// else the Sounds tab), at `page` of its items ("" for the first, a
+/// number, or `last`).
+fn sounds_back_at(from: &str, open: &str, error: Option<&str>, page: &str) -> Response {
+    let path = if from == "settings" {
+        "/settings"
+    } else {
+        "/sounds"
+    };
     let error = error
         .map(|code| format!("&error={code}"))
         .unwrap_or_default();
@@ -4928,7 +5400,7 @@ fn sounds_back_at(open: &str, error: Option<&str>, page: &str) -> Response {
             .map(|page| format!("&page={page}"))
             .unwrap_or_default(),
     };
-    back(&format!("/sounds?open={open}{page}{error}#board-{open}"))
+    back(&format!("{path}?open={open}{page}{error}"))
 }
 
 /// A store refusal on Sounds, as one of the page's error codes.
@@ -4949,25 +5421,44 @@ struct BoardForm {
     /// The page of items the form was on, to come back to.
     #[serde(default)]
     page: String,
+    /// `settings`: back to Settings, else the Sounds tab.
+    #[serde(default)]
+    from: String,
 }
 
-/// Sounds › New soundboard.
+/// New soundboard: made, and enabled in the workspace the address names.
 async fn create_board(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
+    scope: Option<Extension<Scope>>,
     headers: HeaderMap,
     Form(form): Form<BoardForm>,
 ) -> Response {
     let session = signed_in!(state, client, headers, "/sounds");
     let (user, actor) = (session.user.id, session.user.name.clone());
+    let (_, current) = match state.shell(user, scope.as_deref()).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let from = form.from.clone();
     let made = tokio::task::spawn_blocking({
         let store = state.store.clone();
-        move || store.user(user).create_soundboard(&form.name, &actor)
+        move || -> Result<String, StoreError> {
+            let slug = store.user(user).create_soundboard(&form.name, &actor)?;
+            let workspace = store.user(user).workspace(&current.slug)?;
+            let mut policy = store.workspace_policy(current.id)?;
+            policy.boards.push(slug.clone());
+            workspace.set_policy(&policy, &actor)?;
+            Ok(slug)
+        }
     })
     .await;
     match made {
-        Ok(Ok(slug)) => sounds_back(&slug, None),
-        Ok(Err(error)) => sounds_back("new", Some(sounds_code(&error))),
+        Ok(Ok(slug)) => {
+            state.setup.server.notify_tools_changed().await;
+            sounds_back(&from, &slug, None)
+        }
+        Ok(Err(error)) => sounds_back(&from, "new", Some(sounds_code(&error))),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
     }
 }
@@ -4984,6 +5475,8 @@ async fn change_board(
     let (user, actor) = (session.user.id, session.user.name.clone());
     let audio_dir = state.setup.audio_dir.clone();
     let target = board.clone();
+    let from = form.from.clone();
+    let deleting = action == "delete";
     // A new phrase is last: show the page it's on.
     let back_page = if action == "phrase" {
         "last".to_owned()
@@ -5018,12 +5511,16 @@ async fn change_board(
     })
     .await;
     match done {
+        Ok(Ok(())) if deleting => {
+            state.setup.server.notify_tools_changed().await;
+            sounds_back_at(&from, "", None, "")
+        }
         Ok(Ok(())) => {
             state.setup.server.notify_tools_changed().await;
-            sounds_back_at(&board, None, &back_page)
+            sounds_back_at(&from, &board, None, &back_page)
         }
         Ok(Err(StoreError::NotFound(_))) => (StatusCode::NOT_FOUND, "not found\n").into_response(),
-        Ok(Err(error)) => sounds_back_at(&board, Some(sounds_code(&error)), &back_page),
+        Ok(Err(error)) => sounds_back_at(&from, &board, Some(sounds_code(&error)), &back_page),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
     }
 }
@@ -5098,9 +5595,9 @@ async fn upload_sound(
     match done {
         Ok(Ok(())) => {
             state.setup.server.notify_tools_changed().await;
-            sounds_back_at(&board, None, "last")
+            sounds_back_at("", &board, None, "last")
         }
-        Ok(Err(code)) => sounds_back(&board, Some(code)),
+        Ok(Err(code)) => sounds_back("", &board, Some(code)),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
     }
 }
@@ -5210,6 +5707,7 @@ async fn change_item(
     let (user, actor) = (session.user.id, session.user.name.clone());
     let audio_dir = state.setup.audio_dir.clone();
     let back_page = form.page.clone();
+    let from = form.from.clone();
     let done = tokio::task::spawn_blocking({
         let store = state.store.clone();
         move || -> Result<(), StoreError> {
@@ -5229,10 +5727,10 @@ async fn change_item(
     match done {
         Ok(Ok(())) => {
             state.setup.server.notify_tools_changed().await;
-            sounds_back_at(&board, None, &back_page)
+            sounds_back_at(&from, &board, None, &back_page)
         }
         Ok(Err(StoreError::NotFound(_))) => (StatusCode::NOT_FOUND, "not found\n").into_response(),
-        Ok(Err(error)) => sounds_back_at(&board, Some(sounds_code(&error)), &back_page),
+        Ok(Err(error)) => sounds_back_at(&from, &board, Some(sounds_code(&error)), &back_page),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
     }
 }

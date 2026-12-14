@@ -47,11 +47,15 @@ document.addEventListener("htmx:afterSwap", (event) => refresh(event.target));
 
 // One app: links and forms swap only <main>. The header's tab follows the
 // address; a link starts at the top, a change (a switch, a rename) stays put.
+// A workspace's pages live under /w/<id>; the tab is what follows.
+function tabOf(path) {
+  const rest = path.replace(/^\/w\/[^/]+/, "") || "/";
+  return rest === "/" || rest.startsWith("/history") ? "" : rest.split("/")[1];
+}
 function markTab() {
-  const path = location.pathname;
-  const tab = path === "/" || path.startsWith("/history") ? "/" : "/" + path.split("/")[1];
+  const tab = tabOf(location.pathname);
   for (const link of document.querySelectorAll(".app-nav a")) {
-    if (link.getAttribute("href") === tab) link.setAttribute("aria-current", "page");
+    if (tabOf(link.getAttribute("href")) === tab) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
 }
@@ -456,10 +460,11 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-// Sounds › Upload: each chosen file (or each sound in a chosen folder)
-// is sent as its own request body, one after another. One file: the
-// server answers with the page to show, carrying any refusal. Several:
-// the page then names the files not added, grouped by reason.
+// Sounds › Upload: each chosen file (or each sound in a chosen folder, or
+// each file dropped on the board) is sent as its own request body, one
+// after another. Then the page the board was edited on comes back with
+// the board open at its last items, naming the files not added, grouped
+// by reason.
 const AUDIO_FILE = /\.(wav|mp3|flac|ogg)$/i;
 async function sendSound(url, file) {
   const response = await fetch(url, {
@@ -469,56 +474,209 @@ async function sendSound(url, file) {
   });
   return response;
 }
-document.addEventListener("change", async (event) => {
-  const input = event.target;
-  const upload = input.closest?.("[data-upload]");
-  if (!upload || !input.files?.length) return;
-  const url = upload.dataset.upload;
-  const folder = input.hasAttribute("webkitdirectory");
-  const chosen = [...input.files];
-  input.value = "";
+// `files`: [{ file, shown }], shown being the path inside a folder.
+async function uploadSounds(upload, files, emptyFolder) {
+  const { upload: url, board, back } = upload.dataset;
+  const status = upload.querySelector(".test-result") || upload.closest(".board-editor")?.querySelector(".test-result");
+  const skipped = [];
   upload.setAttribute("aria-busy", "true");
   try {
-    if (!folder && chosen.length === 1) {
-      const response = await sendSound(url, chosen[0]);
-      location.assign(response.url || location.href);
-      return;
-    }
-    const files = chosen
-      .filter((file) => !folder || AUDIO_FILE.test(file.name))
-      .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name));
-    const status = upload.closest(".sound-actions")?.querySelector(".test-result");
-    const skipped = [];
-    let page = location.href;
-    for (const [index, file] of files.entries()) {
-      if (status) status.textContent = `Uploading ${index + 1} of ${files.length}…`;
+    for (const [index, { file, shown }] of files.entries()) {
+      if (status && files.length > 1) status.textContent = `Uploading ${index + 1} of ${files.length}…`;
       const response = await sendSound(url, file);
-      page = response.url || page;
-      const code = new URL(page, location.href).searchParams.get("error");
-      // In a folder, the path inside it tells same-named files apart.
-      const shown = folder ? file.webkitRelativePath.split("/").slice(1).join("/") || file.name : file.name;
+      const code = new URL(response.url || location.href, location.href).searchParams.get("error");
       if (code) skipped.push({ name: shown.replaceAll(",", " "), code });
     }
-    const board = url.split("/")[2];
+    if (emptyFolder) skipped.push({ name: emptyFolder, code: "format" });
     const next = new URLSearchParams({ open: board, page: "last" });
-    if (folder && !files.length) {
-      const name = (chosen[0].webkitRelativePath || "").split("/")[0] || "That folder";
-      skipped.push({ name, code: "format" });
-    }
-    if (skipped.length) {
+    if (files.length === 1 && skipped.length === 1 && !emptyFolder) {
+      next.set("error", skipped[0].code);
+    } else if (skipped.length) {
       // Up to 5 names for each reason, then how many more.
-      const shown = [];
+      const listed = [];
       for (const code of new Set(skipped.map((item) => item.code))) {
         const names = skipped.filter((item) => item.code === code).map((item) => item.name);
-        const listed = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names;
-        shown.push(...listed.map((name) => `${name}:${code}`));
+        const shown = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names;
+        listed.push(...shown.map((name) => `${name}:${code}`));
       }
-      next.set("skipped", shown.join(","));
+      next.set("skipped", listed.join(","));
     }
-    location.assign(`/sounds?${next}#board-${board}`);
+    location.assign(`${back}?${next}`);
   } catch {
     location.reload();
   }
+}
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  const upload = input.closest?.("[data-upload]");
+  if (!upload || input.type !== "file" || !input.files?.length) return;
+  const folder = input.hasAttribute("webkitdirectory");
+  const chosen = [...input.files];
+  input.value = "";
+  const files = chosen
+    .filter((file) => !folder || AUDIO_FILE.test(file.name))
+    .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name))
+    // In a folder, the path inside it tells same-named files apart.
+    .map((file) => ({ file, shown: folder ? file.webkitRelativePath.split("/").slice(1).join("/") || file.name : file.name }));
+  const empty = folder && !files.length ? (chosen[0].webkitRelativePath || "").split("/")[0] || "That folder" : null;
+  uploadSounds(upload, files, empty);
+});
+// Dropped on a board's editor: files, or folders and what's in them.
+async function droppedFiles(items) {
+  const found = [];
+  const read = (entry, path) => new Promise((resolve) => {
+    if (entry.isFile) {
+      entry.file((file) => { found.push({ file, shown: path + file.name }); resolve(); }, () => resolve());
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const all = [];
+      const more = () => reader.readEntries(async (batch) => {
+        if (!batch.length) {
+          for (const child of all) await read(child, path + entry.name + "/");
+          resolve();
+        } else {
+          all.push(...batch);
+          more();
+        }
+      }, () => resolve());
+      more();
+    } else {
+      resolve();
+    }
+  });
+  const entries = [...items].map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+  for (const entry of entries) await read(entry, "");
+  return found
+    .filter(({ file }) => AUDIO_FILE.test(file.name))
+    .sort((a, b) => a.shown.localeCompare(b.shown));
+}
+document.addEventListener("dragover", (event) => {
+  const zone = event.target.closest?.("[data-drop-upload]");
+  if (!zone || !event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  zone.classList.add("dropping");
+});
+document.addEventListener("dragleave", (event) => {
+  const zone = event.target.closest?.("[data-drop-upload]");
+  if (zone && !zone.contains(event.relatedTarget)) zone.classList.remove("dropping");
+});
+document.addEventListener("drop", async (event) => {
+  const zone = event.target.closest?.("[data-drop-upload]");
+  if (!zone || !event.dataTransfer?.items?.length) return;
+  event.preventDefault();
+  zone.classList.remove("dropping");
+  const files = await droppedFiles(event.dataTransfer.items);
+  const upload = zone.querySelector("[data-upload]");
+  if (upload) uploadSounds(upload, files, files.length ? null : "Those files");
+});
+
+// Menus (wa-dropdown): an item switches workspace, opens a page or a
+// pop-up, picks files, or adds something to the workspace.
+function go(href) {
+  const main = document.getElementById("app-main");
+  const link = document.createElement("a");
+  link.href = href;
+  link.hidden = true;
+  main.append(link);
+  if (window.htmx) htmx.process(link);
+  link.click();
+  link.remove();
+}
+document.addEventListener("wa-select", (event) => {
+  const item = event.detail?.item;
+  if (!item) return;
+  if (item.hasAttribute("data-workspace")) {
+    // The same tab in the other workspace; the header changes with it.
+    const base = item.closest(".ws-menu")?.dataset.base || "";
+    const rest = location.pathname.slice(base.length) || "/";
+    const target = item.value === "/" ? rest : item.value + (rest === "/" ? "" : rest);
+    location.assign(target);
+  } else if (item.hasAttribute("data-href")) {
+    go(item.value);
+  } else if (item.dataset.dialogOpen) {
+    const dialog = document.getElementById(item.dataset.dialogOpen);
+    if (dialog) dialog.open = true;
+  } else if (item.dataset.pick) {
+    document.getElementById(item.dataset.pick)?.click();
+  } else if (item.dataset.post) {
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = item.dataset.post;
+    form.hidden = true;
+    for (const [name, value] of [[item.dataset.field, item.value], ["on", "1"]]) {
+      const field = document.createElement("input");
+      field.type = "hidden";
+      field.name = name;
+      field.value = value;
+      form.append(field);
+    }
+    document.getElementById("app-main").append(form);
+    if (window.htmx) htmx.process(form);
+    form.requestSubmit();
+  }
+});
+
+// Devices: drag a card by its grip (or move it with the arrow keys) to
+// change the order agents use. The new order is saved when it's dropped.
+let refocusGrip = null;
+function saveOrder(list) {
+  const form = list.closest("form[data-reorder]");
+  if (!form) return;
+  const names = [...list.children].map((card) => card.dataset.name);
+  if (names.join(",") === form.dataset.saved) return;
+  list.querySelectorAll(".order-number").forEach((number, index) => { number.textContent = index + 1; });
+  form.querySelector('input[name="devices"]').value = names.join(",");
+  form.requestSubmit();
+}
+function placeOrder(root) {
+  for (const form of root.querySelectorAll?.("form[data-reorder]") || []) {
+    form.dataset.saved = [...form.querySelectorAll("[data-name]")].map((card) => card.dataset.name).join(",");
+  }
+  if (refocusGrip) {
+    document.querySelector(`[data-name="${CSS.escape(refocusGrip)}"] [data-grip]`)?.focus();
+    refocusGrip = null;
+  }
+}
+document.addEventListener("DOMContentLoaded", () => placeOrder(document));
+document.addEventListener("htmx:afterSettle", (event) => placeOrder(event.target));
+document.addEventListener("pointerdown", (event) => {
+  const grip = event.target.closest?.("[data-grip]");
+  if (!grip || event.button > 0) return;
+  const card = grip.closest("li");
+  const list = card?.parentElement;
+  if (!list) return;
+  event.preventDefault();
+  grip.setPointerCapture(event.pointerId);
+  card.classList.add("dragging");
+  const move = (moved) => {
+    const others = [...list.children].filter((other) => other !== card);
+    const before = others.find((other) => {
+      const box = other.getBoundingClientRect();
+      return moved.clientY < box.top + box.height / 2;
+    }) || null;
+    if (before !== card.nextElementSibling) list.insertBefore(card, before);
+  };
+  const end = () => {
+    grip.removeEventListener("pointermove", move);
+    card.classList.remove("dragging");
+    saveOrder(list);
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", end, { once: true });
+  grip.addEventListener("pointercancel", end, { once: true });
+});
+document.addEventListener("keydown", (event) => {
+  const grip = event.target.closest?.("[data-grip]");
+  if (!grip || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+  event.preventDefault();
+  const card = grip.closest("li");
+  const list = card.parentElement;
+  if (event.key === "ArrowUp" && card.previousElementSibling) list.insertBefore(card, card.previousElementSibling);
+  else if (event.key === "ArrowDown" && card.nextElementSibling) list.insertBefore(card.nextElementSibling, card);
+  else return;
+  grip.focus();
+  refocusGrip = card.dataset.name;
+  saveOrder(list);
 });
 
 // Web Awesome controls (static/vendor/README). A control with data-bind
@@ -688,4 +846,18 @@ document.addEventListener("focusin", (event) => {
 document.addEventListener("focusout", (event) => {
   const icon = event.target.closest?.(".info");
   if (icon && !pinned.has(icon)) setTip(icon, false);
+});
+
+// A pop-up's first field takes focus when it opens (`autofocus` on a
+// closed pop-up would scroll the page to it on load).
+document.addEventListener("wa-after-show", (event) => {
+  if (event.target.tagName !== "WA-DIALOG") return;
+  event.target.querySelector("[data-autofocus]")?.focus();
+});
+// A button that opens a pop-up over another (Delete board over its editor).
+document.addEventListener("click", (event) => {
+  const button = event.target.closest?.("button[data-dialog-open]");
+  if (!button) return;
+  const dialog = document.getElementById(button.dataset.dialogOpen);
+  if (dialog) dialog.open = true;
 });

@@ -250,6 +250,26 @@ impl ResolveError {
     }
 }
 
+/// A workspace's default order as agents get it: its saved entries, then
+/// every other device in the workspace by ID. Each device in a workspace
+/// is in its order; the saved entries only arrange them.
+pub fn whole_order(saved: Vec<Selector>, devices: &[Device], allowed: &Allowed) -> Vec<Selector> {
+    let mut rest: Vec<&str> = devices
+        .iter()
+        .filter(|device| allowed.permits(device))
+        .map(|device| device.name.as_str())
+        .filter(|name| !saved.contains(&Selector::Device((*name).to_owned())))
+        .collect();
+    rest.sort_unstable();
+    rest.dedup();
+    let mut order = saved;
+    order.extend(
+        rest.into_iter()
+            .map(|name| Selector::Device(name.to_owned())),
+    );
+    order
+}
+
 /// The listening devices a list of entries means: the first entry that
 /// can play, or with [`Reach::All`] every one, each device once. Also the
 /// entries used. Fails only when no entry can play.
@@ -846,6 +866,33 @@ mod tests {
         assert_eq!(
             names(resolve_list(&devices, &all, &entries, Reach::All).unwrap()),
             ["phone", "desk"]
+        );
+    }
+
+    /// Every device in a workspace is in its default order: the saved
+    /// entries come first, then the rest of the workspace's devices by ID.
+    /// Devices outside the workspace never join.
+    #[test]
+    fn a_workspace_order_holds_all_its_devices() {
+        let devices = [
+            device("tablet", &[], true),
+            device("desk", &[], true),
+            device("phone", &[], false),
+            device("garage", &[], true),
+        ];
+        let allowed = Allowed::only(["tablet".into(), "desk".into(), "phone".into()]);
+        let saved = vec![
+            Selector::Device("phone".into()),
+            Selector::Tag("office".into()),
+        ];
+        assert_eq!(
+            whole_order(saved, &devices, &allowed),
+            [
+                Selector::Device("phone".into()),
+                Selector::Tag("office".into()),
+                Selector::Device("desk".into()),
+                Selector::Device("tablet".into()),
+            ]
         );
     }
 

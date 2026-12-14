@@ -2,12 +2,11 @@
 {% block title %}History · Agent Speak{% endblock %}
 {% block main %}
 <main class="page">
-<a class="link-back" href="/">{{ crate::web::pages::icon("chevron-left", 16)|safe }}Activity</a>
-<h1>History</h1>
-{% if !keep_text %}<p class="empty">What was said isn't kept. <a href="/workspaces">Change</a></p>{% endif %}
+<a class="link-back" href="{{ shell.href("") }}">{{ crate::web::pages::icon("chevron-left", 16)|safe }}Activity</a>
+<h1 class="visually-hidden">History</h1>
 <div class="pills" role="group" aria-label="Show">
-<a class="pill" href="/history" aria-current="{% if only_problems %}false{% else %}true{% endif %}">Everything</a>
-<a class="pill" href="/history?show=not-played" aria-current="{% if only_problems %}true{% else %}false{% endif %}">Didn't play</a>
+<a class="pill" href="{{ shell.href("history") }}" aria-current="{% if only_problems %}false{% else %}true{% endif %}">Everything</a>
+<a class="pill" href="{{ shell.href("history") }}?show=not-played" aria-current="{% if only_problems %}true{% else %}false{% endif %}">Didn't play</a>
 </div>
 {% if items.is_empty() %}<p class="empty">Nothing here.</p>{% else %}
 <ol class="list-box history-list">

@@ -1,0 +1,192 @@
+{# Pop-ups for one device, agent or soundboard, shared by the workspace
+   tabs and Settings › Global. A pop-up opens on a click
+   (data-dialog="open <id>") or with the page when the address names it
+   (?open=<id>, after a change). Forms come back to `from`. #}
+
+{% macro device(row, from, base, error) %}
+<wa-dialog id="dlg-{{ row.anchor }}" class="item-dialog" label="{{ row.label }}"{% if row.open %} open{% endif %}>
+{% if row.open %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
+{% if !row.enabled %}<div class="dialog-note"><span>Off for every workspace.</span><form method="post" action="{{ base }}{{ row.action() }}"><input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="on"><button class="btn small" type="submit">Turn on</button></form></div>{% endif %}
+<div class="dialog-grid">
+<form class="dialog-row" method="post" action="{{ base }}{{ row.action() }}" autocomplete="off">
+<input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="rename"><input type="hidden" name="id" value="{{ row.name }}">
+<label class="label" for="{{ row.anchor }}-name">Name</label>
+<input class="text-field" id="{{ row.anchor }}-name" name="value" value="{{ row.label }}" maxlength="64" spellcheck="false" data-submit-on-change>
+</form>
+<form class="dialog-row" method="post" action="{{ base }}{{ row.action() }}" autocomplete="off">
+<input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="rename"><input type="hidden" name="value" value="{% if row.label != row.name %}{{ row.label }}{% endif %}">
+<label class="label" for="{{ row.anchor }}-id">ID <span class="info" title="Agents use the ID or the name. Changing the ID breaks agents that use the old one." aria-label="About the ID" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label>
+<input class="text-field mono" id="{{ row.anchor }}-id" name="id" value="{{ row.name }}" required maxlength="64" autocapitalize="none" spellcheck="false" data-submit-on-change>
+</form>
+<div class="dialog-row">
+<span class="label" id="{{ row.anchor }}-tags">Tags</span>
+<form class="tag-field" method="post" action="{{ base }}{{ row.action() }}" autocomplete="off">
+<input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="tags">
+<button class="visually-hidden" type="submit" tabindex="-1">Add tag</button>
+<div class="tag-box">
+{% for tag in row.tags %}<span class="tag-chip">{{ tag }}<button type="submit" name="remove" value="{{ tag }}" aria-label="Remove tag {{ tag }}" title="Remove tag">{{ crate::web::pages::icon("x", 14)|safe }}</button></span>{% endfor %}
+<input class="tag-input" name="value" placeholder="Add tag" aria-labelledby="{{ row.anchor }}-tags" maxlength="32" autocapitalize="none" spellcheck="false" data-tag-input>
+</div>
+<div class="popup{% if !row.suggestions.is_empty() %} has-options{% endif %}" role="listbox" aria-label="Tags">
+{% if !row.suggestions.is_empty() %}<span class="heading">Existing tags</span>{% endif %}
+{% for suggestion in row.suggestions %}<button class="option" type="submit" name="pick" value="{{ suggestion.tag }}" role="option" data-tag="{{ suggestion.tag }}"><span class="mono">{{ suggestion.tag }}</span><span class="uses">{{ suggestion.uses }}</span></button>{% endfor %}
+<button class="option create" type="submit" role="option" data-create hidden>Create tag “<span class="mono" data-create-name></span>”</button>
+</div>
+</form>
+</div>
+<form class="dialog-row slider-row" method="post" action="{{ base }}{{ row.action() }}">
+<input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="playback">
+<label class="label" for="{{ row.anchor }}-vol">Master volume <span class="info" title="Scales everything played here." aria-label="About master volume" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label>
+<wa-slider class="volume" id="{{ row.anchor }}-vol" data-save="master_volume" min="0" max="100" value="{{ row.master_volume }}" aria-label="Master volume"></wa-slider>
+<output class="slider-value" for="{{ row.anchor }}-vol">{{ row.master_volume }}%</output>
+</form>
+<form class="dialog-row" method="post" action="{{ base }}{{ row.action() }}">
+<input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="playback">
+<label class="label" for="{{ row.anchor }}-queue">Queue</label>
+<span class="with-unit"><wa-number-input class="number" id="{{ row.anchor }}-queue" name="queue_items" min="1" max="{{ row.queue_ceiling }}" value="{{ row.queue_items }}" data-submit-on-change></wa-number-input><span class="unit">items</span></span>
+</form>
+<form class="dialog-row" method="post" action="{{ base }}{{ row.action() }}">
+<input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="playback">
+<label class="label" for="{{ row.anchor }}-mix">Sounds at once <span class="info" title="1: one at a time." aria-label="About sounds at once" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label>
+<span class="with-unit"><wa-number-input class="number" id="{{ row.anchor }}-mix" name="mix_streams" min="1" max="{{ row.mix_ceiling }}" value="{{ row.mix_streams }}" data-submit-on-change></wa-number-input></span>
+</form>
+</div>
+{% if !row.server %}
+<dl class="facts plain dialog-facts" data-device-id="{{ row.name }}">
+<dt>Browser</dt><dd>{{ row.browser }}</dd>
+<dt>Sound goes to</dt><dd>{{ row.output }}</dd>
+<dt>Connection</dt><dd>{{ row.connection }}</dd>
+<dt>Last seen</dt><dd>{{ row.seen }}</dd>
+<dt class="this-browser-settings" hidden>Data used today</dt><dd class="this-browser-settings" hidden data-data-today>—</dd>
+</dl>
+{% else if !row.hardware.is_empty() %}
+<dl class="facts plain dialog-facts"><dt>Hardware</dt><dd>{{ row.hardware }}</dd></dl>
+{% endif %}
+<div class="dialog-actions spread" slot="footer">
+{% if row.server %}
+<form method="post" action="{{ base }}{{ row.action() }}"><input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="{% if row.hidden %}unhide{% else %}hide{% endif %}"><button class="btn" type="submit">{% if row.hidden %}{{ crate::web::pages::icon("eye", 16)|safe }}Unhide{% else %}{{ crate::web::pages::icon("eye-off", 16)|safe }}Hide{% endif %}</button></form>
+{% else %}
+<form method="post" action="{{ base }}{{ row.action() }}"><input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="remove"><button class="btn danger" type="submit">{{ crate::web::pages::icon("trash", 16)|safe }}Remove device</button></form>
+{% endif %}
+<button class="btn primary" type="button" data-dialog="close">Done</button>
+</div>
+</wa-dialog>
+{% endmacro %}
+
+{% macro connect_device(join) %}
+<wa-dialog id="connect-device" class="item-dialog" label="Connect device">
+<div class="connect-choices">
+<button class="btn" type="button" data-this-browser-on data-join="{{ join }}">{{ crate::web::pages::icon("laptop", 16)|safe }}Listen in this browser</button>
+<form method="post" action="/devices/add" hx-post="/devices/add" hx-target="#pairing" hx-select="unset" hx-swap="innerHTML"><input type="hidden" name="from" value="dialog"><button class="btn" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}Pair a phone</button></form>
+</div>
+<div id="pairing" class="pairing" aria-live="polite"></div>
+<div class="dialog-actions" slot="footer"><button class="btn primary" type="button" data-dialog="close">Done</button></div>
+</wa-dialog>
+{% endmacro %}
+
+{% macro agent(agent, from, base, error) %}
+<wa-dialog id="dlg-{{ agent.anchor }}" class="item-dialog" label="{{ agent.name }}"{% if agent.open %} open{% endif %}>
+{% if agent.open %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
+<div class="dialog-grid">
+<form class="dialog-row" method="post" action="{{ base }}/agents/{{ agent.name|urlencode }}/rename" autocomplete="off">
+<input type="hidden" name="from" value="{{ from }}">
+<label class="label" for="{{ agent.anchor }}-name">Name</label>
+<input class="text-field" id="{{ agent.anchor }}-name" name="name" required maxlength="64" value="{{ agent.name }}" spellcheck="false" autocapitalize="none" data-submit-on-change>
+</form>
+</div>
+<dl class="facts plain dialog-facts">
+<dt>Workspaces</dt><dd>{{ agent.workspaces }}</dd>
+<dt>Connected</dt><dd>{{ crate::web::pages::time_tag(agent.created_at, "date")|safe }}</dd>
+<dt>Last call</dt><dd>{{ agent.last }}</dd>
+<dt>Last seen from</dt><dd class="mono">{{ agent.from }}</dd>
+</dl>
+<div class="dialog-actions spread" slot="footer">
+<form method="post" action="{{ base }}/agents/{{ agent.name|urlencode }}/remove"><input type="hidden" name="from" value="{{ from }}"><button class="btn danger" type="submit">{{ crate::web::pages::icon("trash", 16)|safe }}Remove</button></form>
+<button class="btn primary" type="button" data-dialog="close">Done</button>
+</div>
+</wa-dialog>
+{% endmacro %}
+
+{% macro connect_agent(base, asking, error) %}
+<wa-dialog id="connect-agent" class="item-dialog" label="Connect agent"{% if asking %} open{% endif %}>
+<form class="dialog-grid" id="connect-agent-form" method="post" action="{{ base }}/agents" autocomplete="off">
+{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<div class="dialog-row"><label class="label" for="connect-name">Name</label><input class="text-field" id="connect-name" name="name" required maxlength="64" placeholder="e.g. Work laptop" autocapitalize="none" spellcheck="false" data-autofocus></div>
+<div class="dialog-row"><span class="label"></span><wa-checkbox name="limit" value="1">Only this workspace</wa-checkbox></div>
+</form>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn primary" type="submit" form="connect-agent-form">Connect</button></div>
+</wa-dialog>
+{% endmacro %}
+
+{% macro board(board, from, base, here, upload_note, error) %}
+<wa-dialog id="dlg-board-{{ board.slug }}" class="item-dialog wide" label="{{ board.name }}"{% if board.open %} open{% endif %}>
+{% if board.open %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
+<div class="board-editor" data-drop-upload="{{ base }}/sounds/{{ board.slug }}/upload" data-board="{{ board.slug }}" data-back="{{ here }}">
+<form class="dialog-row" method="post" action="{{ base }}/sounds/{{ board.slug }}/rename" autocomplete="off">
+<input type="hidden" name="from" value="{{ from }}">{% if let Some(pager) = board.pager %}<input type="hidden" name="page" value="{{ pager.page }}">{% endif %}
+<label class="label" for="board-{{ board.slug }}-name">Name</label>
+<input class="text-field" id="board-{{ board.slug }}-name" name="name" required maxlength="64" value="{{ board.name }}" data-submit-on-change>
+</form>
+{% if board.items.is_empty() %}<p class="note">No items yet.</p>{% else %}
+<ul class="sound-items" aria-label="Items in {{ board.name }}">
+{% for item in board.items %}<li class="sound-item">
+<div class="sound-line">
+<button class="play-btn" type="button" data-preview="/sounds/{{ board.slug }}/items/{{ item.slug }}/audio" data-status="play-result-{{ board.slug }}" aria-label="Play {{ item.name }} here" title="Play here">{{ crate::web::pages::icon("play", 16)|safe }}</button>
+<span class="two"><span class="name-line"><span class="name">{{ item.name }}</span> <span class="mono id">{{ item.slug }}</span></span><span>{{ item.detail }}</span></span>
+<button class="icon-btn small" type="button" data-expand="edit-{{ board.slug }}-{{ item.slug }}" aria-controls="edit-{{ board.slug }}-{{ item.slug }}" aria-expanded="false" aria-label="Edit {{ item.name }}" title="Edit">{{ crate::web::pages::icon("pencil", 16)|safe }}</button>
+<form method="post" action="{{ base }}/sounds/{{ board.slug }}/items/{{ item.slug }}/remove"><input type="hidden" name="from" value="{{ from }}">{% if let Some(pager) = board.pager %}<input type="hidden" name="page" value="{{ pager.page }}">{% endif %}<button class="icon-btn small danger-icon" type="submit" aria-label="Remove {{ item.name }}" title="Remove">{{ crate::web::pages::icon("trash", 16)|safe }}</button></form>
+</div>
+<form class="sound-panel" id="edit-{{ board.slug }}-{{ item.slug }}" method="post" action="{{ base }}/sounds/{{ board.slug }}/items/{{ item.slug }}/edit" hidden><input type="hidden" name="from" value="{{ from }}">{% if let Some(pager) = board.pager %}<input type="hidden" name="page" value="{{ pager.page }}">{% endif %}
+<label class="panel-field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" value="{{ item.name }}"></label>
+{% if let Some(text) = item.phrase %}<label class="panel-field"><span class="label">Phrase</span><input class="text-field" name="text" required maxlength="1000" value="{{ text }}"></label>{% endif %}
+<div class="inline-edit"><button class="btn quiet" type="button" data-expand="edit-{{ board.slug }}-{{ item.slug }}">Cancel</button><button class="btn primary" type="submit">Save</button></div>
+</form>
+</li>{% endfor %}
+</ul>{% endif %}
+{% if let Some(pager) = board.pager %}<nav class="pager" aria-label="Pages of {{ board.name }}">
+<span class="note pager-range">{{ pager.first }}–{{ pager.last }} of {{ pager.total }}</span>
+{% if pager.page > 1 %}<a class="icon-btn small" href="{{ here }}?open={{ board.slug }}&amp;page={{ pager.page - 1 }}" aria-label="Previous page" title="Previous">{{ crate::web::pages::icon("chevron-left", 16)|safe }}</a>{% else %}<span class="icon-btn small" aria-hidden="true">{{ crate::web::pages::icon("chevron-left", 16)|safe }}</span>{% endif %}
+{% for number in pager.numbers %}{% if let Some(number) = number %}{% if *number == pager.page %}<span class="page-number current" aria-current="page">{{ number }}</span>{% else %}<a class="page-number" href="{{ here }}?open={{ board.slug }}&amp;page={{ number }}" aria-label="Page {{ number }}">{{ number }}</a>{% endif %}{% else %}<span class="page-gap" aria-hidden="true">…</span>{% endif %}{% endfor %}
+{% if pager.page < pager.pages %}<a class="icon-btn small" href="{{ here }}?open={{ board.slug }}&amp;page={{ pager.page + 1 }}" aria-label="Next page" title="Next">{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a>{% else %}<span class="icon-btn small" aria-hidden="true">{{ crate::web::pages::icon("chevron-right", 16)|safe }}</span>{% endif %}
+</nav>{% endif %}
+<form class="sound-panel" id="add-{{ board.slug }}" method="post" action="{{ base }}/sounds/{{ board.slug }}/phrase" aria-label="Add a phrase" hidden>
+<input type="hidden" name="from" value="{{ from }}">
+<label class="panel-field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" placeholder="e.g. Tests failed"></label>
+<label class="panel-field"><span class="label">Phrase</span><input class="text-field" name="text" required maxlength="1000" placeholder="e.g. Tests failed. Take a look."></label>
+<div class="inline-edit"><button class="btn quiet" type="button" data-expand="add-{{ board.slug }}">Cancel</button><button class="btn primary" type="submit">Add</button></div>
+</form>
+<div class="actions sound-actions" data-upload="{{ base }}/sounds/{{ board.slug }}/upload" data-board="{{ board.slug }}" data-back="{{ here }}">
+<button class="btn" type="button" data-expand="add-{{ board.slug }}" aria-controls="add-{{ board.slug }}" aria-expanded="false">{{ crate::web::pages::icon("plus", 16)|safe }}Add phrase</button>
+<input class="visually-hidden" id="files-{{ board.slug }}" type="file" multiple accept="audio/wav,audio/x-wav,audio/mpeg,audio/flac,audio/ogg,.wav,.mp3,.flac,.ogg" tabindex="-1" aria-hidden="true">
+<input class="visually-hidden" id="folder-{{ board.slug }}" type="file" webkitdirectory tabindex="-1" aria-hidden="true">
+<wa-dropdown class="upload-menu" placement="bottom-start">
+<button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("upload", 16)|safe }}Upload{{ crate::web::pages::icon("chevron-down", 14)|safe }}</button>
+<wa-dropdown-item value="files" data-pick="files-{{ board.slug }}">Files…</wa-dropdown-item>
+<wa-dropdown-item value="folder" data-pick="folder-{{ board.slug }}">Folder…</wa-dropdown-item>
+</wa-dropdown>
+<span class="info" title="{{ upload_note }}" aria-label="About uploads" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
+<span class="test-result" id="play-result-{{ board.slug }}" role="status"></span>
+</div>
+</div>
+<div class="dialog-actions spread" slot="footer">
+<button class="btn danger" type="button" data-dialog-open="delete-board-{{ board.slug }}">{{ crate::web::pages::icon("trash", 16)|safe }}Delete board</button>
+<button class="btn primary" type="button" data-dialog="close">Done</button>
+</div>
+</wa-dialog>
+<wa-dialog id="delete-board-{{ board.slug }}" class="item-dialog" label="Delete {{ board.name }}?"{% if board.confirm_delete %} open{% endif %}>
+<p>{% if board.count == 0 %}It's empty.{% else if board.count == 1 %}Its 1 item is deleted too.{% else %}Its {{ board.count }} items are deleted too.{% endif %}</p>
+<form id="delete-board-{{ board.slug }}-form" method="post" action="{{ base }}/sounds/{{ board.slug }}/delete"><input type="hidden" name="from" value="{{ from }}"></form>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn danger solid" type="submit" form="delete-board-{{ board.slug }}-form">Delete</button></div>
+</wa-dialog>
+{% endmacro %}
+
+{% macro new_board(base, from, creating, error) %}
+<wa-dialog id="new-board" class="item-dialog" label="New soundboard"{% if creating %} open{% endif %}>
+<form class="dialog-grid" id="new-board-form" method="post" action="{{ base }}/sounds" autocomplete="off">
+<input type="hidden" name="from" value="{{ from }}">
+{% if creating %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
+<div class="dialog-row"><label class="label" for="new-board-name">Name</label><input class="text-field" id="new-board-name" name="name" required maxlength="64" placeholder="e.g. Build alerts" data-autofocus></div>
+</form>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn primary" type="submit" form="new-board-form">Create</button></div>
+</wa-dialog>
+{% endmacro %}

@@ -10,7 +10,7 @@ setup. It can also use these engines, which are separate programs:
 | [`utterpipe-openai-http`](https://github.com/4piu/utterpipe-openai-http) | Any OpenAI-compatible speech service, local or online |
 
 **As a server:** install, set up and update engines in **Settings ›
-Engines**; each workspace picks its engine and voice on **Workspaces**.
+Engines**; each workspace picks its engine and voice in **Settings › Voice**.
 
 **On your computer:** put the engine's program next to `agent-speak` or on
 your `PATH`, and name it in your profile:

@@ -1198,11 +1198,12 @@ fn the_web_ui_pages_and_their_actions() {
     // them).
     for (path, expected) in [
         ("/", r#"id="activity""#),
-        ("/history", "What was said isn't kept"),
-        ("/devices", "This computer"),
-        ("/agents", "Connect agent"),
-        ("/workspaces", "Anonymous agents"),
+        ("/history", "Didn't play"),
+        ("/devices", "Add device"),
+        ("/agents", "Anonymous agents"),
+        ("/sounds", "Add soundboard"),
         ("/settings", "Activity log"),
+        ("/w/default/settings", "Activity log"),
         ("/fragments/activity", "Nothing playing"),
         ("/fragments/stop", "Stop all, nothing playing"),
     ] {
@@ -1272,12 +1273,14 @@ fn the_web_ui_pages_and_their_actions() {
     assert_eq!(post("/agents", "name=ci-runner").0, 200);
     assert_eq!(post("/agents/ci-runner/remove", "").0, 303);
     assert!(!get("/agents").2.contains(">ci-runner<"));
-    // Anonymous agents: a switch on each workspace.
-    assert_eq!(post("/workspaces/default/guests", "on=0").0, 303);
+    // Anonymous agents: a switch on each workspace's Agents tab.
+    let (status, head, _) = post("/workspaces/default/guests", "on=0");
+    assert_eq!(status, 303);
+    assert_eq!(location(&head), "/agents");
     assert!(
-        get("/workspaces")
+        get("/agents")
             .2
-            .contains(r#"<wa-switch data-bind="on" aria-labelledby="guests-default"></wa-switch>"#)
+            .contains(r#"<wa-switch data-bind="on" aria-labelledby="guests-label"></wa-switch>"#)
     );
 
     // No System default device: the OS's default output is marked, and it
@@ -1296,11 +1299,13 @@ fn the_web_ui_pages_and_their_actions() {
         "{page}"
     );
 
-    // Server outputs: tag, rename, switch off, hide.
+    // Server outputs: tag, rename, switch off, hide. Each change comes back
+    // to the page it was made on, with the device's pop-up open.
     let (status, head, _) = post("/outputs/builtin", "action=tags&value=desk");
     assert_eq!(status, 303);
-    assert_eq!(location(&head), "/devices?open=out-builtin#out-builtin");
-    assert_eq!(post("/outputs/builtin", "action=tags&pick=office").0, 303);
+    assert_eq!(location(&head), "/devices?open=out-builtin");
+    let (_, head, _) = post("/outputs/builtin", "from=settings&action=tags&pick=office");
+    assert_eq!(location(&head), "/settings?open=out-builtin");
     assert_eq!(
         post(
             "/outputs/builtin",
@@ -1311,12 +1316,11 @@ fn the_web_ui_pages_and_their_actions() {
     );
     let (_, _, page) = get("/devices?open=out-builtin");
     assert!(
-        page.contains(">Desk Speakers<")
-            && page.contains(">desk-speakers<")
-            && page.contains(">office<"),
+        page.contains(r#"id="dlg-out-builtin" class="item-dialog" label="Desk Speakers" open"#)
+            && page.contains(r#"name="id" value="desk-speakers""#)
+            && page.contains(r#"<span class="tag-chip">office<"#),
         "{page}"
     );
-    assert!(page.contains("Tags</span>") && page.contains(">desk <span class=\"count\">1"));
     assert_eq!(post("/outputs/builtin", "action=tags&remove=office").0, 303);
     assert!(!get("/devices").2.contains(">office<"));
     let (_, head, _) = post("/outputs/builtin", "action=tags&value=Bad_Tag");
@@ -1340,30 +1344,30 @@ fn the_web_ui_pages_and_their_actions() {
     );
     assert!(get("/devices").2.contains(">Desk<"));
     assert_eq!(post("/outputs/builtin", "action=off").0, 303);
-    assert!(get("/devices").2.contains("Off"));
+    assert!(get("/devices").2.contains("Off for every workspace"));
+    // Hidden outputs leave the tab and stay in Settings, marked.
     assert_eq!(post("/outputs/builtin", "action=hide").0, 303);
-    let (_, _, page) = get("/devices");
-    assert!(page.contains("1 hidden") && !page.contains("desk-speakers"));
-    assert!(get("/devices?show=hidden").2.contains("desk-speakers"));
+    assert!(!get("/devices").2.contains(r#"data-name="desk-speakers""#));
+    assert!(
+        get("/settings")
+            .2
+            .contains(r#"Desk <span class="badge-pill">Hidden</span>"#)
+    );
     assert_eq!(post("/outputs/builtin", "action=on").0, 303);
-    assert!(!get("/devices").2.contains("1 hidden"), "on also unhides");
+    assert!(
+        get("/devices").2.contains(r#"data-name="desk-speakers""#),
+        "on also unhides"
+    );
     assert_eq!(post("/outputs/nope", "action=on").0, 404);
 
-    // Each group has a switch; off hides its devices, and it's kept with
-    // Settings.
-    assert_eq!(
-        post("/devices/groups", "group=this-computer&action=off").0,
-        303
-    );
-    let (_, _, page) = get("/devices");
-    assert!(
-        !page.contains("Built-in Audio") && page.contains("Add phone"),
-        "{page}"
-    );
-    // Kept in the database now, not a settings file.
+    // Each group has a switch in Settings; off hides its devices, and it's
+    // kept in the database.
+    let (status, head, _) = post("/devices/groups", "group=this-computer&action=off");
+    assert_eq!(status, 303);
+    assert_eq!(location(&head), "/settings?open=devices");
+    assert!(!get("/settings").2.contains(r#"id="lib-out-builtin""#));
     assert!(!data.join("settings.toml").exists());
     assert_eq!(post("/devices/groups", "group=browsers&action=off").0, 303);
-    assert!(!get("/devices").2.contains("Add phone"));
     // Play test answers where it plays; with both groups off, nowhere.
     let play_test = || {
         exchange(
@@ -1407,20 +1411,21 @@ fn the_web_ui_pages_and_their_actions() {
     );
     assert_eq!(post("/settings/engines/espeak-ng/run", "").0, 404);
 
-    // History, per workspace: "Keep speech text for"
-    // a choice of time.
-    assert_eq!(post("/workspaces/default/history", "keep_text=1").0, 303);
+    // History, per workspace (Settings › History): "Keep speech text",
+    // then for a choice of time. A change comes back to its card.
+    let (status, head, _) = post("/workspaces/default/history", "keep_text=1");
+    assert_eq!(status, 303);
+    assert_eq!(location(&head), "/settings?open=history");
     assert_eq!(
         post("/workspaces/default/history", "retention=604800").0,
         303
     );
-    let (_, _, page) = get("/workspaces?open=default");
+    let (_, _, page) = get("/settings?open=history");
     assert!(
-        page.contains(r#"<wa-checkbox data-bind="keep_text" checked>"#)
+        page.contains(r#"<wa-switch data-bind="keep_text" aria-labelledby="keep-text" checked>"#)
             && page.contains(r#"aria-label="Keep for" value="604800""#),
         "{page}"
     );
-    assert!(!get("/history").2.contains("isn't kept"));
 
     // The live feed is a Server-Sent Events stream.
     let (status, head, _) = exchange_until(port, "/events", &session, "\r\n\r\n");
@@ -1439,7 +1444,7 @@ fn the_web_ui_pages_and_their_actions() {
         let (_, _, page) = exchange(
             port,
             "GET",
-            "/workspaces?open=default",
+            "/settings?open=history",
             &[("Cookie", session.as_str())],
             "",
         );
@@ -1684,22 +1689,33 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
         )
     };
 
+    let location = |head: &str| {
+        head.lines()
+            .find_map(|line| line.strip_prefix("location: "))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+
     // A new workspace: the slug comes from the name and is its address.
+    // Its pages are under /w/<id>; the default's are the plain ones.
     let (status, head, _) = post("/workspaces", "name=Blog+site&slug=");
     assert_eq!(status, 303, "{head}");
-    assert!(
-        head.contains("location: /workspaces?open=blog-site"),
-        "{head}"
-    );
-    let page = get("/workspaces").2;
+    assert_eq!(location(&head), "/w/blog-site/settings");
+    let page = get("/w/blog-site/settings").2;
     assert!(
         page.contains(&format!("{origin}/mcp/w/blog-site</pre>")),
         "{page}"
     );
     assert!(
-        page.contains(&format!("{origin}/mcp</pre>")),
+        page.contains(r#"<span class="ws-name">Blog site</span>"#),
+        "{page}"
+    );
+    assert!(
+        get("/settings").2.contains(&format!("{origin}/mcp</pre>")),
         "the default's address"
     );
+    assert_eq!(get("/w/no-such-workspace/devices").0, 404);
 
     // The plain address: the default, and the workspaces it may name.
     let plain = mcp_session(port, "/mcp", Some(&bearer));
@@ -1715,8 +1731,10 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
             .contains("unknown_workspace")
     );
 
-    // Assigned on the Workspaces tab, the address and the argument work.
-    assert_eq!(post("/workspaces/blog-site/agent", "item=ci&on=1").0, 303);
+    // Added on its Agents tab, the address and the argument work.
+    let (status, head, _) = post("/workspaces/blog-site/agent", "item=ci&on=1");
+    assert_eq!(status, 303);
+    assert_eq!(location(&head), "/w/blog-site/agents");
     let (_, body) = pinned(&capabilities_call(None));
     assert!(body.contains(r#""workspace":{"id":"blog-site""#), "{body}");
     assert!(
@@ -1752,20 +1770,29 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
         404
     );
 
-    // "Limit access to": the command names the workspace's address, and
-    // the agent shows as limited.
-    let (status, _, page) = post("/agents", "name=pinned&limit=1&workspace=blog-site");
+    // Connect agent on a workspace's tab: the command names the
+    // workspace's address. "Only this workspace" limits the key to it.
+    let (status, _, page) = post("/w/blog-site/agents", "name=pinned&limit=1");
     assert_eq!(status, 200);
     assert!(
         page.contains(&format!("agent-speak {origin}/mcp/w/blog-site")),
         "{page}"
     );
-    assert!(get("/agents").2.contains("Limited to Blog site"));
+    assert!(
+        get("/w/blog-site/agents")
+            .2
+            .contains(r#"title="Limited to Blog site""#)
+    );
+    // Without the limit, the new key starts in that workspace only.
+    assert_eq!(post("/w/blog-site/agents", "name=writer").0, 200);
+    let card = r#"<span class="name">writer</span>"#;
+    assert!(get("/w/blog-site/agents").2.contains(card));
+    assert!(!get("/agents").2.contains(card));
 
     // Voice: a workspace starts on OS default. Here
     // nothing speaks for it, so it is shown greyed out and can't be
     // chosen; only an installed engine can be.
-    let page = get("/workspaces").2;
+    let page = get("/w/blog-site/settings").2;
     assert!(
         page.contains(r#"<wa-select data-bind="engine" aria-label="Engine" value="profile">"#)
             && page.contains(r#"<wa-option value="profile" disabled>OS default</wa-option>"#),
@@ -1779,22 +1806,59 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     assert!(page.contains("OS default can"), "{page}");
 
     // A device that can't play right now (switched off itself, or its
-    // group switched off) stays listed and assignable, dimmed.
-    let chip = |page: &str, name: &str| {
-        let end = page.find(&format!(">{name}</span></button>")).unwrap();
-        let start = page[..end].rfind("<button").unwrap();
-        page[start..end].contains("pill dimmed")
+    // group switched off) stays listed on the Devices tab and can be
+    // added, its state beside it.
+    let item = |page: &str, name: &str| {
+        let start = page.find(&format!(r#"data-field="item">{name}<"#)).unwrap();
+        let end = start + page[start..].find("</wa-dropdown-item>").unwrap();
+        page[start..end].to_owned()
     };
-    let page = get("/workspaces").2;
-    assert!(
-        chip(&page, "HDMI Output") && !chip(&page, "Built-in Audio"),
-        "{page}"
-    );
+    let page = get("/w/blog-site/devices").2;
+    assert!(item(&page, "HDMI Output").contains(">Off<"), "{page}");
+    assert!(!item(&page, "Built-in Audio").contains(">Off<"), "{page}");
     assert_eq!(
         post("/devices/groups", "group=this-computer&action=off").0,
         303
     );
-    assert!(chip(&get("/workspaces").2, "Built-in Audio"));
+    let page = get("/w/blog-site/devices").2;
+    assert!(item(&page, "Built-in Audio").contains(">Off<"), "{page}");
+    assert_eq!(
+        post("/workspaces/blog-site/device", "item=built-in-audio&on=1").0,
+        303
+    );
+    assert!(
+        get("/w/blog-site/devices")
+            .2
+            .contains(r#"data-name="built-in-audio""#)
+    );
+
+    // The tab numbers its devices in the order agents use; a device added
+    // goes last, and a drag saves the new order.
+    let order = || {
+        let page = get("/w/blog-site/devices").2;
+        page.split(r#"data-name=""#)
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').unwrap()].to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        post("/workspaces/blog-site/device", "item=hdmi-output&on=1").0,
+        303
+    );
+    assert_eq!(order(), ["built-in-audio", "hdmi-output"]);
+    let (status, head, _) = post(
+        "/workspaces/blog-site/order",
+        "devices=hdmi-output,built-in-audio",
+    );
+    assert_eq!(status, 303);
+    assert_eq!(location(&head), "/w/blog-site/devices");
+    assert_eq!(order(), ["hdmi-output", "built-in-audio"]);
+    // ✕ takes a device out of the workspace and its order.
+    assert_eq!(
+        post("/workspaces/blog-site/device", "item=hdmi-output&on=0").0,
+        303
+    );
+    assert_eq!(order(), ["built-in-audio"]);
 }
 
 /// Read a stream until `needle` shows up.
@@ -1942,6 +2006,11 @@ fn a_workspace_controls_what_its_agents_play() {
         "{body}"
     );
 
+    // Limit text length, off: the server's own limit applies again.
+    assert_eq!(post("/workspaces/default/policy", "limit_text=0").0, 303);
+    let (_, body) = agent(speak);
+    assert!(!body.contains("no more than 5 characters"), "{body}");
+
     // A lowest volume above the highest is refused.
     assert_eq!(
         post(
@@ -2037,7 +2106,7 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
     // sound is last, so the board opens on its last page.
     let answer = upload("/sounds/build-alerts/upload", "chime.wav", &test_wav(1));
     assert!(
-        answer.contains("location: /sounds?open=build-alerts&page=last#"),
+        answer.contains("location: /sounds?open=build-alerts&page=last\r\n"),
         "{answer}"
     );
     let answer = upload("/sounds/build-alerts/upload", "notes.txt", b"not audio");
@@ -2109,15 +2178,11 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
         "{page}"
     );
 
-    // Not on the workspace yet: its agents have nothing to play.
+    // Made on a workspace's Sounds tab, a board is in that workspace: its
+    // agents may play its items.
     let agent = mcp_session(port, "/mcp", Some(&bearer));
     let list = r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#;
     let cues = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_audio_cues","arguments":{}}}"#;
-    assert!(!agent(list).1.contains("play_audio_cue"));
-    assert_eq!(
-        form("/workspaces/default/policy", "board=build-alerts&on=1").0,
-        303
-    );
     assert!(agent(list).1.contains("play_audio_cue"));
     let (_, body) = agent(cues);
     assert!(body.contains(r#"\"id\":\"build-finished\""#), "{body}");
@@ -2128,14 +2193,18 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
         )
     };
     assert!(agent(&play("tests-failed")).1.contains("unknown_audio_cue"));
-    // A workspace plays only the boards assigned to it: with none, agents
-    // get no soundboard tool and no item plays.
-    assert_eq!(
-        form("/workspaces/default/policy", "board=build-alerts&on=0").0,
-        303
-    );
+    // A workspace plays only the boards in it: with none, agents get no
+    // soundboard tool and no item plays. The board stays, to add again.
+    let (status, head, _) = form("/workspaces/default/policy", "board=build-alerts&on=0");
+    assert_eq!(status, 303);
+    assert!(head.contains("location: /sounds\r\n"), "{head}");
     assert!(!agent(list).1.contains("play_audio_cue"));
     assert!(agent(&play("chime")).1.contains("unknown_audio_cue"));
+    let page = exchange(port, "GET", "/sounds", &[("Cookie", session.as_str())], "").2;
+    assert!(
+        page.contains(r#"value="build-alerts" data-post="/workspaces/default/policy" data-field="board">Build alerts<"#),
+        "under Add soundboard: {page}"
+    );
 
     // Removing an item deletes its sound; the folder stays private, so the
     // server still starts.
@@ -2235,7 +2304,7 @@ fn the_cli_edits_the_store_and_the_running_server_applies_it() {
     let page = exchange(
         port,
         "GET",
-        "/workspaces",
+        "/settings?open=speech-control",
         &[("Cookie", session.as_str())],
         "",
     )

@@ -808,9 +808,20 @@ struct AddDevicePage<'a> {
     done: &'static str,
 }
 
+/// The same code for the Connect device pop-up.
+#[derive(Template)]
+#[template(path = "fragments/pairing.html")]
+struct PairingFragment<'a> {
+    code: &'a str,
+    base: &'a str,
+    qr: &'a str,
+    minutes: i64,
+}
+
 #[derive(serde::Deserialize, Default)]
 struct AddDeviceForm {
-    /// "devices" when Add was pressed on Devices; else Activity.
+    /// "devices" when Add was pressed on Devices, "dialog" from the
+    /// Connect device pop-up; else Activity.
     #[serde(default)]
     from: String,
 }
@@ -858,16 +869,29 @@ async fn add_device(
             .build(),
         Err(_) => String::new(),
     };
-    let mut response = page(
-        StatusCode::OK,
-        AddDevicePage {
-            done,
-            code: code.expose(),
-            base: &base,
-            qr: &qr,
-            minutes: SETUP_CODE_LIFETIME / 60,
-        },
-    );
+    let mut response = if form.from == "dialog" {
+        // Connect device, in its pop-up: only the code.
+        page(
+            StatusCode::OK,
+            PairingFragment {
+                code: code.expose(),
+                base: &base,
+                qr: &qr,
+                minutes: SETUP_CODE_LIFETIME / 60,
+            },
+        )
+    } else {
+        page(
+            StatusCode::OK,
+            AddDevicePage {
+                done,
+                code: code.expose(),
+                base: &base,
+                qr: &qr,
+                minutes: SETUP_CODE_LIFETIME / 60,
+            },
+        )
+    };
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

@@ -15,9 +15,9 @@ device that carries it. It can give a list instead, in order: the first entry
 that can play now gets the item, so one call can fall back from a phone to the
 desk speakers. With `reach: "all"`, every entry that can play gets it.
 
-A call that names nothing plays by the **Default order** you set for the
-workspace (or `default_order` in a profile). Without one, a call must say where
-to play: nothing plays everywhere by accident.
+A call that names nothing plays on the workspace's devices, in the order its
+**Devices** tab shows (or by `default_order` in a profile). Without any, a call
+must say where to play: nothing plays everywhere by accident.
 
 Each device has its own queue. A new item can wait its turn (`enqueue`), stop
 what's playing (`interrupt`), or play alongside it (`mix`), if allowed. A call

@@ -386,9 +386,10 @@
     const button = event.target.closest("[data-this-browser-on]");
     if (!button) return;
     event.preventDefault();
-    switchOn();
+    switchOn(button.dataset.join);
   });
-  async function switchOn() {
+  // `join`: a workspace's device action; the browser is added to it too.
+  async function switchOn(join) {
     unlock("switched on here");
     try {
       let response;
@@ -403,6 +404,14 @@
       note("switching on failed: " + error.message);
     }
     await whoami();
+    if (join && me) {
+      try {
+        const body = new URLSearchParams({ item: me.id, on: "1" });
+        await fetch(join, { method: "POST", body, credentials: "same-origin", redirect: "manual" });
+      } catch (error) {
+        note("joining the workspace failed: " + error.message);
+      }
+    }
     refreshMain();
   }
 

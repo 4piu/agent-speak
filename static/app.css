@@ -556,9 +556,9 @@ summary::-webkit-details-marker { display: none; }
 .settings { gap: 14px; }
 .settings h1 { margin-bottom: 10px; }
 .settings .fold-card { padding: 18px 20px; }
-.settings .fold-card > summary .two { flex: 1; display: flex; flex-direction: column; gap: 2px; }
-.settings .fold-card > summary .two strong { font-size: 16px; font-weight: 600; }
-.settings .fold-card > summary .two span { font-size: 14px; color: var(--muted); }
+.fold-card > summary .two { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.fold-card > summary .two strong { font-size: 16px; font-weight: 600; }
+.fold-card > summary .two span { font-size: 14px; color: var(--muted); }
 .addresses { margin: 0; display: grid; grid-template-columns: minmax(0, max-content) 1fr; gap: 8px 20px; font-size: 14px; }
 .addresses dt { font: 13px "JetBrains Mono", monospace; overflow-wrap: anywhere; }
 .addresses dt.word { font: 14px Inter, sans-serif; color: var(--muted); }
@@ -1025,3 +1025,117 @@ wa-tooltip { --max-width: 260px; font-size: 13px; }
 .order-tools { display: flex; gap: 2px; margin-left: auto; flex: none; }
 .order-tools span.icon-btn { visibility: hidden; }
 .order-add wa-select { max-width: 280px; }
+
+/* Workspace menu (header) */
+.ws-menu { order: 1; }
+.ws-button { display: inline-flex; align-items: center; gap: 6px; height: 36px; max-width: 220px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: 600 14px Inter, sans-serif; cursor: pointer; }
+.ws-button:hover { border-color: var(--control-border); background: var(--tile); }
+.ws-button .ws-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-button svg { flex: none; color: var(--muted); }
+.app-nav { order: 2; }
+.app-actions { order: 3; }
+@media (max-width: 899px) { .app-nav { order: 4; } }
+
+/* Menus */
+wa-dropdown::part(menu) { min-width: 220px; padding: 4px; }
+.menu-heading { padding: 6px 12px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.menu-separator { height: 1px; margin: 4px 0; background: var(--divider); }
+.menu-detail { font-size: 12px; color: var(--muted); }
+wa-dropdown-item svg { margin-right: 6px; vertical-align: -3px; }
+
+/* Lists: the add menu sits below, left-aligned, with its info. */
+.list-actions { justify-content: flex-start; align-items: center; gap: 4px; }
+/* On a page (a flex column, gap 24px) the add action stays 12px under its list. */
+main.page > .list-actions { margin-top: -12px; }
+
+/* Devices: order */
+.reorder { margin: 0; }
+.device-card .device-row { gap: 4px; padding-right: 6px; }
+.device-card .device-row > form:has(wa-switch) { padding: 0 8px; }
+.device-title .info { width: 20px; height: 20px; }
+.device-card:has(.grip) .device-toggle { padding-left: 4px; }
+.grip { flex: none; width: 32px; height: 44px; margin-left: 6px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: grab; touch-action: none; }
+.grip:hover { color: var(--text); background: var(--tile); }
+.grip:active { cursor: grabbing; }
+.device-card.dragging { box-shadow: var(--shadow); border-color: var(--accent-border); position: relative; z-index: 1; }
+.lock { display: inline-flex; color: var(--muted); }
+
+/* Pop-ups (wa-dialog) */
+wa-dialog.item-dialog { --width: min(520px, calc(100vw - 32px)); }
+wa-dialog.item-dialog.wide { --width: min(640px, calc(100vw - 32px)); }
+wa-dialog.item-dialog::part(title) { font: 600 17px Inter, sans-serif; overflow-wrap: anywhere; }
+wa-dialog.item-dialog::part(body) { display: flex; flex-direction: column; gap: 16px; }
+wa-dialog.item-dialog p { margin: 0; }
+wa-dialog .alert { margin: 0; }
+.dialog-grid { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+.dialog-row { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 8px 16px; margin: 0; }
+.dialog-row > .label { font-size: 14px; font-weight: 500; color: var(--text-2); display: flex; align-items: center; gap: 2px; }
+.dialog-row > :not(.label) { min-width: 0; justify-self: stretch; }
+/* A slider keeps its value beside it; a stepper its unit. */
+.dialog-row:has(> wa-slider) { grid-template-columns: 132px minmax(0, 1fr) 48px; }
+.dialog-row > wa-slider { width: auto; }
+.dialog-row > .slider-value { width: auto; }
+.dialog-row > .with-unit { justify-self: start; display: flex; align-items: center; gap: 10px; }
+.dialog-row wa-number-input.number { width: 152px; }
+.with-unit .unit { color: var(--muted); font-size: 14px; }
+.dialog-note { padding: 10px 12px; border-radius: 8px; background: var(--amber-bg); color: var(--amber-ink); font-size: 14px; display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
+.dialog-facts { margin: 0; display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 6px 16px; font-size: 14px; }
+.dialog-facts dt { color: var(--muted); margin: 0; }
+.dialog-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.dialog-actions { display: flex; align-items: center; gap: 8px; justify-content: flex-end; width: 100%; flex-wrap: wrap; }
+.dialog-actions.spread { justify-content: space-between; }
+.dialog-actions form { margin: 0; }
+@media (max-width: 479px) {
+  .dialog-row, .dialog-facts { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .dialog-row:has(> wa-slider) { grid-template-columns: minmax(0, 1fr) 48px; }
+  .dialog-row:has(> wa-slider) > .label { grid-column: 1 / -1; }
+  .dialog-facts dd + dt { margin-top: 6px; }
+}
+
+/* Connect device pop-up */
+.connect-choices { display: flex; gap: 8px; flex-wrap: wrap; }
+.connect-choices form { margin: 0; }
+#pairing:empty { display: none; }
+.pairing { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.pairing .qr svg { width: 200px; height: 200px; display: block; }
+.pairing .code { margin: 0; font: 600 22px "JetBrains Mono", monospace; letter-spacing: .12em; }
+
+/* Board editor */
+.board-editor { display: flex; flex-direction: column; gap: 12px; border-radius: 8px; }
+.board-editor.dropping { outline: 2px dashed var(--accent); outline-offset: 6px; background: var(--accent-faint); }
+.board-editor .sound-items { margin: 0; padding-top: 12px; border-top: 1px solid var(--divider); }
+.board-editor .sound-items .sound-item:first-child { padding-top: 0; }
+.board-editor .sound-actions { margin: 0; }
+
+/* Settings: groups and the library */
+.page .group-heading { margin: 4px 0 -12px; font: 600 12px Inter, sans-serif; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.group-heading-row { display: flex; align-items: center; gap: 2px; margin: 16px 0 -14px; }
+.page .group-heading-row .group-heading { margin: 0; }
+.setting-row.indented { padding-left: 16px; }
+.library { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.library-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 4px 0; border-top: 1px solid var(--divider); }
+.library-row:first-child { border-top: 0; }
+.library-row.hidden-output { opacity: .7; }
+.library-item { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 8px; margin-left: -8px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.library-item:hover { background: var(--tile); }
+.library-item .name { font-weight: 600; overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 6px; }
+.library-item .sub { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.workspace-tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.workspace-tag { font-size: 12px; font-weight: 500; padding: 2px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-strong); }
+.no-workspace { font-size: 12px; }
+.fold-body .list-actions { margin-top: 0; }
+/* A card's ✕ (leave the workspace): quiet until hovered. */
+.device-card .device-row > .icon-btn, .device-card .device-row > form > .icon-btn { border-color: transparent; background: none; color: var(--muted); flex: none; }
+.device-card .device-row > .icon-btn:hover, .device-card .device-row > form > .icon-btn:hover { color: var(--danger-text); background: var(--danger-bg); }
+.device-card .device-row > form { margin: 0; display: flex; }
+.dialog-row wa-number-input.number::part(input) { padding: 0 4px; text-align: center; }
+/* A setting's label with its info icon on one line. */
+.setting-row > .text:has(> .info) { flex-direction: row; align-items: center; gap: 2px; }
+.with-unit { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.with-unit .unit { color: var(--muted); font-size: 14px; }
+.badge-pill { white-space: nowrap; }
+/* Phone: the logo, the workspace menu and the actions share one row. */
+@media (max-width: 479px) {
+  .app-name { display: none; }
+  .ws-button { max-width: 132px; padding: 0 8px; }
+}

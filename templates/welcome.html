@@ -13,7 +13,7 @@
 {% if step.number == 1 %}
 <div class="actions">
 <button class="btn tall{% if step.active %} primary{% endif %}" type="button" data-this-browser-on hidden>Listen in this browser</button>
-<form method="post" action="/devices/add" hx-boost="false"><button class="btn tall" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}Add phone</button></form>
+<form method="post" action="/devices/add" hx-boost="false"><button class="btn tall" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}Connect device</button></form>
 </div>
 {% else %}
 <div class="actions">

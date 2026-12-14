@@ -2,8 +2,8 @@
 
 - **Nothing plays.** `agent-speak config validate` shows which profiles load
   and what's wrong with them. `agent-speak device list` shows the speakers
-  Agent Speak can see. As a server, check on **Devices** that the device is
-  on, and on **Workspaces** that the workspace includes it.
+  Agent Speak can see. As a server, check that the device is on the workspace's
+  **Devices** tab, and in **Settings › Devices** that it isn't off.
 - **Linux, no sound.** Check that `aplay -l` lists your sound card. PipeWire
   needs `pipewire-alsa`; PulseAudio needs its ALSA plugin. In an LXC
   container, see [Linux container audio](linux-containers.md).
