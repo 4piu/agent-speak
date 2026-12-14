@@ -69,14 +69,17 @@ struct ListenState {
     store: Arc<Store>,
     setup: ListenSetup,
     codes: Arc<Throttle>,
+    /// Signed in, the page shows inside the app's shell.
+    in_app: Option<super::pages::InApp>,
 }
 
-pub fn routes(auth: AuthState, setup: ListenSetup) -> Router {
+pub fn routes(auth: AuthState, setup: ListenSetup, in_app: Option<super::pages::InApp>) -> Router {
     let state = ListenState {
         store: auth.store.clone(),
         auth,
         setup,
         codes: Arc::new(Throttle::default()),
+        in_app,
     };
     let offers = Router::new()
         .route("/listen/offer", post(offer))
@@ -298,28 +301,43 @@ async fn listen_page(
     axum::extract::Query(query): axum::extract::Query<ListenQuery>,
     headers: HeaderMap,
 ) -> Response {
+    // From the app's shell (htmx), only the view inside the shell can be
+    // swapped in; the forms load as a page of their own.
+    if headers.contains_key("hx-request") {
+        let inside = state.in_app.is_some()
+            && state.auth.session(&headers).await.is_some()
+            && state.device(&headers).await.is_some();
+        if !inside {
+            return ([("hx-redirect", "/listen")], StatusCode::OK).into_response();
+        }
+    }
     if let Some((_, device)) = state.device_with_tags(&headers).await {
-        let can_manage = state.auth.session(&headers).await.is_some();
+        let session = state.auth.session(&headers).await;
+        let can_manage = session.is_some();
         let server = headers
             .get(header::HOST)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_owned();
+        let view = DeviceView {
+            label: device.label.clone().unwrap_or_else(|| device.name.clone()),
+            id: device.name,
+            tags: device.tags,
+            added: device.created_at,
+            server,
+            browser: headers
+                .get(header::USER_AGENT)
+                .and_then(|value| value.to_str().ok())
+                .and_then(browser_label)
+                .unwrap_or_else(|| "This browser".into()),
+        };
+        if let (Some(session), Some(in_app)) = (&session, &state.in_app) {
+            return in_app.listen(session.user.id, view, &headers).await;
+        }
         return page(
             StatusCode::OK,
             ListenPage {
-                device: Some(DeviceView {
-                    label: device.label.clone().unwrap_or_else(|| device.name.clone()),
-                    id: device.name,
-                    tags: device.tags,
-                    added: device.created_at,
-                    server,
-                    browser: headers
-                        .get(header::USER_AGENT)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(browser_label)
-                        .unwrap_or_else(|| "This browser".into()),
-                }),
+                device: Some(view),
                 signed_in: can_manage,
                 can_manage,
                 name: "",

@@ -52,8 +52,8 @@ function tabOf(path) {
   const rest = path.replace(/^\/w\/[^/]+/, "") || "/";
   return rest === "/" || rest.startsWith("/history") || rest.startsWith("/activity") ? "" : rest.split("/")[1];
 }
-function markTab() {
-  const tab = tabOf(location.pathname);
+function markTab(path = location.pathname) {
+  const tab = tabOf(path);
   for (const link of document.querySelectorAll(".app-nav a")) {
     if (tabOf(link.getAttribute("href")) === tab) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -64,11 +64,15 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   const source = event.detail.elt;
   keepScroll = source && source.tagName === "FORM" ? scrollY : null;
 });
-document.addEventListener("htmx:afterSettle", (event) => {
+// On the swap itself, not after it settles: the new page's first paint
+// already has its tab and scroll, so nothing jumps a frame later.
+document.addEventListener("htmx:afterSwap", (event) => {
   if (!event.detail.target || event.detail.target.id !== "app-main") return;
-  markTab();
+  const path = event.detail.pathInfo?.responsePath;
+  markTab(path ? new URL(path, location.href).pathname : location.pathname);
   scrollTo(0, keepScroll ?? 0);
   keepScroll = null;
+  showCurrentTab();
 });
 document.addEventListener("htmx:historyRestore", () => { markTab(); refresh(document); });
 

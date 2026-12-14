@@ -585,6 +585,10 @@ summary::-webkit-details-marker { display: none; }
 .manage-link { font-size: 14px; font-weight: 500; }
 
 /* ---- The listening page (Listen* boards): a phone-width column. ---- */
+/* The listening view inside the app's shell: its own header replaces the
+   app's, as on its own page. */
+.shell:has(.listen-page) > .app-header { display: none; }
+main.page.listen-page { max-width: none; padding: 0; }
 .phone { max-width: 440px; min-height: 100vh; min-height: 100dvh; margin: 0 auto; padding: 32px 24px 32px; display: flex; flex-direction: column; gap: 24px; }
 .phone-views, .phone-view, .phone-step { display: flex; flex-direction: column; gap: 20px; flex: 1 1 auto; }
 .phone-views[hidden], .phone-view[hidden], .phone-step[hidden] { display: none; }

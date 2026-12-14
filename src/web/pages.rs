@@ -77,7 +77,74 @@ struct AppState {
     engine_jobs: Arc<std::sync::Mutex<HashMap<String, EngineJob>>>,
 }
 
-pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
+/// The app, for the listening page: signed in, it shows inside the app's
+/// shell, so moving between it and the other pages keeps the sound playing.
+#[derive(Clone)]
+pub struct InApp(AppState);
+
+#[derive(Template)]
+#[template(path = "listen_app.html")]
+struct ListenInApp {
+    nav: &'static str,
+    can_sign_out: bool,
+    live: usize,
+    shell: Shell,
+    device: crate::web::listen::DeviceView,
+    can_manage: bool,
+    /// Where the gear goes: the app page this view was opened from.
+    back: String,
+}
+
+impl InApp {
+    /// The listening page for `user`'s browser `device`, in the shell of
+    /// the default workspace (the device's cookie reaches only `/listen`).
+    pub async fn listen(
+        &self,
+        user: UserId,
+        device: crate::web::listen::DeviceView,
+        headers: &HeaderMap,
+    ) -> Response {
+        let state = &self.0;
+        let (shell, _) = match state.shell(user, None).await {
+            Ok(found) => found,
+            Err(response) => return response,
+        };
+        page(
+            StatusCode::OK,
+            ListenInApp {
+                nav: "listen",
+                can_sign_out: state.can_sign_out().await,
+                live: state.live_count(),
+                shell,
+                device,
+                can_manage: true,
+                back: opened_from(headers),
+            },
+        )
+    }
+}
+
+/// The app page a request came from, by htmx's `HX-Current-URL`: the
+/// listening view's way back. Activity when it came from elsewhere.
+fn opened_from(headers: &HeaderMap) -> String {
+    let path = headers
+        .get("hx-current-url")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|url| url.split_once("://"))
+        .and_then(|(_, rest)| rest.find('/').map(|at| rest[at..].to_owned()));
+    match path {
+        Some(path)
+            if !path.starts_with("//")
+                && !path.starts_with("/listen")
+                && path.split(['?', '#']).next() != Some("/") =>
+        {
+            path
+        }
+        _ => "/activity".into(),
+    }
+}
+
+pub fn routes(auth: AuthState, setup: AppSetup) -> (Router, InApp) {
     let state = AppState {
         store: auth.store.clone(),
         auth,
@@ -85,6 +152,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         started: OffsetDateTime::now_utc(),
         engine_jobs: Arc::default(),
     };
+    let in_app = InApp(state.clone());
     let app = Router::new()
         .route("/", get(landing))
         .route("/activity", get(activity))
@@ -138,7 +206,7 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/static/player.js", get(player_js))
         .route("/static/fonts/{file}", get(font))
         .with_state(state);
-    super::scope::scoped(app)
+    (super::scope::scoped(app), in_app)
 }
 
 // ---- The shell: header and current workspace -------------------------------

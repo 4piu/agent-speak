@@ -1,17 +1,18 @@
-// This browser as a speaker, inside the signed-in app. The shell around <main> stays put while htmx swaps pages, so the
-// audio elements, the WebRTC connection and this script live across them.
-// There is no player: the header's sound button shows whether this browser
-// is listening. "Listen" makes it a device (or switches it on, or gives the
-// tap it needs); "Stop" switches it off, as its switch on Devices does.
-//
-// The connection code follows /static/listen.js; keep the two in step.
+// This browser as a speaker: the app's and the listening page's one
+// player. In the app, the shell around <main> stays put while htmx swaps
+// pages (the listening view among them), so the audio elements, the WebRTC
+// connection and this script live across them. The header's sound button
+// and the listening view both show whether this browser is listening.
+// "Listen" makes it a device (or switches it on, or gives the tap it
+// needs); "Stop" switches it off, as its switch on Devices does.
 "use strict";
 
 (function () {
   const speech = document.getElementById("speech");
   const keepalive = document.getElementById("keepalive");
+  // Absent on the listening page of a device that isn't signed in.
   const soundButton = document.getElementById("sound-button");
-  if (!speech || !keepalive || !soundButton) return;
+  if (!speech || !keepalive) return;
 
   // Saved in this browser only; the same keys as the listening page.
   const stored = {
@@ -33,11 +34,18 @@
   let bytes = 0;
 
   // ---- Diagnostics and state, to the server ----------------------------
+  // The server gets them in batches; the listening view's Connection log
+  // shows the last 200.
   const events = [];
+  const log = [];
   let reported = null;
   function note(text) {
-    events.push(new Date().toISOString().slice(11, 19) + " " + text);
+    const line = new Date().toISOString().slice(11, 19) + " " + text;
+    events.push(line);
     if (events.length > 50) events.shift();
+    log.push(line);
+    if (log.length > 200) log.shift();
+    showLog();
   }
   // What the server is told and what the header button shows come from the
   // same rule, so Devices and the button never disagree.
@@ -120,22 +128,141 @@
     if (paused && pausedSince === null) pausedSince = Date.now();
     if (!paused) pausedSince = null;
     const on = listening();
-    soundButton.hidden = !known;
-    soundButton.setAttribute("aria-pressed", String(on));
-    soundButton.classList.toggle("paused", wanted && !on);
-    soundButton.querySelector("[data-sound-play]").hidden = on;
-    soundButton.querySelector("[data-sound-stop]").hidden = !on;
-    soundButton.querySelector("[data-sound-label]").textContent = on ? "Stop" : "Listen";
-    soundButton.title = on ? "Stop listening" : "Listen in this browser";
+    if (soundButton) {
+      soundButton.hidden = !known;
+      soundButton.setAttribute("aria-pressed", String(on));
+      soundButton.classList.toggle("paused", wanted && !on);
+      soundButton.querySelector("[data-sound-play]").hidden = on;
+      soundButton.querySelector("[data-sound-stop]").hidden = !on;
+      soundButton.querySelector("[data-sound-label]").textContent = on ? "Stop" : "Listen";
+      soundButton.title = on ? "Stop listening" : "Listen in this browser";
+    }
+    showView();
+    follow();
     if (wanted && pageState() !== reported) report(false);
   }
+
+  // ---- The listening view ---------------------------------------------------
+  // Drawn from the player's state each time, so it is right when htmx
+  // swaps it in again.
+  const byId = (id) => document.getElementById(id);
+  let playedHere = false; // sound has played since this page loaded
+  function showView() {
+    if (!byId("listen")) return;
+    const need = soundNeed();
+    // Until the first tap the browser may refuse to play: offer Start.
+    const first = wanted && need === "tap" && !playedHere;
+    const stuck = wanted && need !== null && !first;
+    byId("start-step").hidden = wanted && !first;
+    byId("listening-step").hidden = !wanted || need !== null;
+    byId("paused-step").hidden = !stuck;
+    if (stuck) {
+      const [title, why] = pausedByUser ? ["Paused", "Paused from the lock screen or headphones."]
+        : lostToOtherApp ? ["Paused by your phone", "Another app took over the sound."]
+        : playRefused ? ["Paused", "The browser stopped the sound until you tap."]
+        : ["Paused by your phone", "The sound stopped."];
+      byId("pause-title").textContent = title;
+      byId("pause-why").textContent = why;
+    }
+    const connected = pc && pc.connectionState === "connected";
+    const state = pc ? pc.connectionState : null;
+    byId("state").textContent = !pc ? "Connecting" : connected ? "Listening"
+      : state === "disconnected" ? "Reconnecting" : "Connecting";
+    byId("connection").textContent = !pc ? "Not connected" : connected ? "Good"
+      : state === "failed" ? "Lost" : state === "disconnected" ? "Reconnecting" : "Connecting";
+    const card = document.querySelector("#listen .now-card");
+    card.classList.toggle("speaking", speaking);
+    if (lastLine !== null) byId("now-line").textContent = lastLine;
+    byId("now-meta").textContent = lastAt === null ? "" : lastAgent + " · " + since(lastAt);
+  }
+  function since(at) {
+    const minutes = Math.floor((Date.now() - at) / 60000);
+    return speaking || minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago" : "over an hour ago";
+  }
+
+  // What this device is playing, while the view is showing and listening.
+  let feed = null;
+  let speaking = false;
+  let lastLine = null;
+  let lastAt = null;
+  let lastAgent = "";
+  function follow() {
+    const want = wanted && Boolean(byId("listen")) && Boolean(window.EventSource);
+    if (want === Boolean(feed)) return;
+    if (feed) { feed.close(); feed = null; return; }
+    feed = new EventSource("/listen/events?text=1");
+    feed.addEventListener("now", (event) => {
+      let now;
+      try { now = JSON.parse(event.data); } catch (_) { return; }
+      speaking = Boolean(now.id);
+      if (now.id) {
+        lastLine = now.line;
+        lastAgent = now.agent || "";
+        lastAt = Date.now();
+      }
+      showView();
+    });
+  }
+
+  function showLog() {
+    const dialog = byId("log-dialog");
+    if (dialog && dialog.open) byId("listen-log").textContent = log.length ? log.join("\n") : "Nothing yet.";
+  }
+
+  // Start here: the tap unlocks sound; a device switched off is switched
+  // on again (signed in; otherwise it listens, as it did before).
+  async function startHere() {
+    unlock("listen tapped");
+    stored.set("listening", "1");
+    if (me && !me.enabled) {
+      await switchDevice("on");
+      await whoami();
+    }
+    start();
+    show();
+  }
+  async function stopHere(why) {
+    note(why);
+    stored.set("listening", "0");
+    stop();
+    if (me) {
+      await switchDevice("off");
+      await whoami();
+    }
+  }
+  async function switchDevice(action) {
+    try {
+      const body = new URLSearchParams({ action });
+      const response = await fetch("/browsers/" + me.key, { method: "POST", body, credentials: "same-origin", redirect: "manual" });
+      if (!response.ok && response.type !== "opaqueredirect") note("switching " + action + " failed: " + response.status);
+    } catch (error) {
+      note("switching " + action + " failed: " + error.message);
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    const target = event.target.closest ? event.target : null;
+    if (!target) return;
+    if (target.closest("#start")) startHere();
+    else if (target.closest("#listen-stop")) stopHere("stop tapped");
+    else if (target.closest("#resume")) {
+      unlock("tap to resume");
+      play("resume tap");
+      show();
+    } else if (target.closest("#open-log")) {
+      byId("log-dialog").showModal();
+      showLog();
+    } else if (target.closest("#close-log") || target.id === "log-dialog") {
+      byId("log-dialog").close();
+    }
+  });
 
   function play(why) {
     if (pausedByUser || !wanted) return;
     for (const [element, name] of [[speech, "speech"], [keepalive, "keep-alive"]]) {
       if (!element.paused) continue;
       if (!(element.srcObject || element.getAttribute("src"))) continue;
-      element.play().then(() => { playRefused = false; show(); }).catch((error) => {
+      element.play().then(() => { playRefused = false; playedHere = true; show(); }).catch((error) => {
         note(`${name}: play() failed after ${why}: ${error.name}`);
         if (error.name === "NotAllowedError") playRefused = true;
         show();
@@ -253,18 +380,9 @@
     navigator.mediaSession.playbackState = "playing";
   }
 
-  soundButton.addEventListener("click", async () => {
+  if (soundButton) soundButton.addEventListener("click", async () => {
     if (listening()) {
-      stored.set("listening", "0");
-      stop();
-      try {
-        const body = new URLSearchParams({ action: "off" });
-        const response = await fetch("/browsers/" + me.key, { method: "POST", body, credentials: "same-origin" });
-        if (!response.ok) note("switching off failed: " + response.status);
-      } catch (error) {
-        note("switching off failed: " + error.message);
-      }
-      await whoami();
+      await stopHere("switched off");
       refreshMain();
     } else if (wanted) {
       unlock("sound button");
@@ -430,8 +548,11 @@
 
   // Mark this browser before the swapped part is painted (afterSettle comes
   // a frame later, so the mark blinked on every live update).
-  document.addEventListener("htmx:afterSwap", (event) => {
-    if (!(event.detail && event.detail.target && event.detail.target.id === "app-main")) decorate();
+  // The listening view and "This browser" are drawn from what this script
+  // knows on the swap itself; whoami then checks with the server.
+  document.addEventListener("htmx:afterSwap", () => {
+    decorate();
+    show();
   });
   document.addEventListener("htmx:afterSettle", (event) => {
     if (event.detail && event.detail.target && event.detail.target.id === "app-main") whoami();

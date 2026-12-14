@@ -475,12 +475,15 @@ pub fn router(
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))
         .with_state(sign_in.clone());
-    let devices = match listen {
-        Some(setup) => listen::routes(sign_in.clone(), setup),
-        None => Router::new(),
+    let (app, in_app) = match app {
+        Some(setup) => {
+            let (app, in_app) = pages::routes(sign_in.clone(), setup);
+            (app, Some(in_app))
+        }
+        None => (Router::new(), None),
     };
-    let app = match app {
-        Some(setup) => pages::routes(sign_in, setup),
+    let devices = match listen {
+        Some(setup) => listen::routes(sign_in, setup, in_app),
         None => Router::new(),
     };
     let mcp = mcp.layer(middleware::from_fn_with_state(auth, require_agent));

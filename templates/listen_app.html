@@ -1,0 +1,8 @@
+{% extends "app.html" %}
+{% import "listen_view.html" as lv %}
+{% block title %}Listen · Agent Speak{% endblock %}
+{% block main %}
+<main class="page listen-page"><div class="phone">
+{% call lv::view(device, can_manage, back.as_str()) %}{% endcall %}
+</div></main>
+{% endblock %}

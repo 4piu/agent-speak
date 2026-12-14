@@ -742,6 +742,47 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         "{body}"
     );
     assert_eq!(get("/listen/whoami", &session).0, 204, "not a device");
+    // Signed in, the listening page is a page of the app's shell, so
+    // moving between it and the other pages keeps one document and its
+    // sound. The gear goes back to the page it was opened from.
+    let signed_in_phone = format!("{session}; {phone}");
+    let in_app = exchange(
+        port,
+        "GET",
+        "/listen",
+        &[
+            ("Cookie", signed_in_phone.as_str()),
+            ("HX-Request", "true"),
+            ("HX-Current-URL", "http://speaker.local/devices?open=x"),
+        ],
+        "",
+    )
+    .2;
+    assert!(
+        in_app.contains(r#"id="app-main""#) && in_app.contains(r#"id="listen""#),
+        "{in_app}"
+    );
+    assert!(
+        in_app.contains(r#"href="/devices?open=x" aria-label="Advanced""#),
+        "{in_app}"
+    );
+    // Opened directly, the gear goes to Activity.
+    let direct = get("/listen", &signed_in_phone).2;
+    assert!(
+        direct.contains(r#"href="/activity" aria-label="Advanced""#),
+        "{direct}"
+    );
+    // From the app, the forms of a browser that isn't a device yet load as
+    // a page of their own, since there is no app view to swap in.
+    let (status, head, _) = exchange(
+        port,
+        "GET",
+        "/listen",
+        &[("Cookie", session.as_str()), ("HX-Request", "true")],
+        "",
+    );
+    assert_eq!(status, 200);
+    assert!(head.contains("hx-redirect: /listen"), "{head}");
     let key: i64 = body
         .split(r#""key":"#)
         .nth(1)
