@@ -8,8 +8,8 @@ speech to it by its name or by a tag, like any other device.
 
 Pick one of these:
 
-- **On the phone:** open the server's address followed by `/listen`, sign
-  in if you set a password, name the device and tap **Listen**.
+- **On the phone:** open the server's address, sign in if you set a
+  password, name the device and tap **Listen**.
 - **From a screen that's already signed in:** on **Devices**, choose **Add
   device › Connect device…**, then scan the code with the phone's camera. No
   camera? Choose
@@ -17,7 +17,8 @@ Pick one of these:
   for 10 minutes.
 
 Give the device a name; agents use it to address the device. Then tap
-**Listen**. Keep the tab open; you can lock the phone and use other apps.
+**Listen**. You can lock the phone and use other apps; closing the tab
+stops it.
 
 The phone keeps its place as a device even if you sign out. To stop it for
 good, click it on **Devices** and choose **Remove device**, or use
@@ -75,13 +76,13 @@ on its own.
    server doesn't have (port forwarding, NAT), start it with
    `--webrtc-address` and that address.
 4. On **Devices**, click the device: its connection line says whether it uses the TCP
-   backup route. On the phone, **Settings › Diagnostics** shows recent
+   backup route. On the phone, **Details › Connection log** shows recent
    events.
 
 ## Privacy
 
-- The phone's page shows what's being said only while it plays, and only if
-  **Show what's said** is on. It never appears on the lock screen.
+- The phone's page shows what's being said only while it plays. It never
+  appears on the lock screen.
 - History keeps what was said only in workspaces where you turned that on.
 - Over plain HTTP, the audio is encrypted but the page and its contents are
   not; see [Reaching it from other machines](server.md#reaching-it-from-other-machines).

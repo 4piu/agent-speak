@@ -126,6 +126,7 @@
     soundButton.querySelector("[data-sound-play]").hidden = on;
     soundButton.querySelector("[data-sound-stop]").hidden = !on;
     soundButton.querySelector("[data-sound-label]").textContent = on ? "Stop" : "Listen";
+    soundButton.title = on ? "Stop listening" : "Listen in this browser";
     if (wanted && pageState() !== reported) report(false);
   }
 

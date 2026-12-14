@@ -34,37 +34,11 @@ function listen(root) {
   const device = root.dataset.device;
   const nowCard = root.querySelector(".now-card");
 
-  // Main and Settings are views of one page, so listening never stops.
-  for (const button of root.querySelectorAll("[data-show-view]")) {
-    button.addEventListener("click", () => {
-      for (const view of root.querySelectorAll("[data-view]")) view.hidden = view.dataset.view !== button.dataset.showView;
-      scrollTo(0, 0);
-      showLog();
-    });
-  }
-
-  // Settings: show what's said.
-  let showText = stored.get("show-text", "1") === "1";
-  const textSwitch = $("show-text");
-  textSwitch.setAttribute("aria-checked", String(showText));
-  textSwitch.addEventListener("click", () => {
-    showText = !showText;
-    stored.set("show-text", showText ? "1" : "0");
-    textSwitch.setAttribute("aria-checked", String(showText));
-    if (!showText) { lastLine = null; $("now-line").textContent = "What's said isn't shown on this device."; }
-    follow();
-  });
-
-  // "Added 12 Nov": the device's own date, in this browser's language.
-  for (const time of root.querySelectorAll("time[data-epoch]")) {
-    const date = new Date(Number(time.dataset.epoch) * 1000);
-    time.textContent = date.toLocaleDateString([], { day: "numeric", month: "short" });
-    time.setAttribute("datetime", date.toISOString());
-  }
-
-  // Remove this device: asks once, on the page (no browser dialog).
-  $("forget").addEventListener("click", () => { $("forget").hidden = true; $("forget-confirm").hidden = false; });
-  $("forget-cancel").addEventListener("click", () => { $("forget").hidden = false; $("forget-confirm").hidden = true; });
+  // The connection log: a pop-up from Details; a tap outside closes it.
+  const logDialog = $("log-dialog");
+  $("open-log").addEventListener("click", () => { logDialog.showModal(); showLog(); });
+  $("close-log").addEventListener("click", () => logDialog.close());
+  logDialog.addEventListener("click", (event) => { if (event.target === logDialog) logDialog.close(); });
 
   // What this device is playing, from the server, while listening.
   let feed = null;
@@ -74,7 +48,7 @@ function listen(root) {
   function follow() {
     if (feed) { feed.close(); feed = null; }
     if (!wanted || !window.EventSource) return;
-    feed = new EventSource("/listen/events?text=" + (showText ? "1" : "0"));
+    feed = new EventSource("/listen/events?text=1");
     feed.addEventListener("now", (event) => {
       let now;
       try { now = JSON.parse(event.data); } catch (_) { return; }
@@ -113,10 +87,9 @@ function listen(root) {
   const log = [];
   function showLog() {
     const element = $("log");
-    if (element && !element.closest("details").open) return;
+    if (!logDialog.open) return;
     element.textContent = log.length ? log.join("\n") : "Nothing yet.";
   }
-  $("diagnostics").addEventListener("toggle", showLog);
 
   let pc = null;
   let wanted = false;

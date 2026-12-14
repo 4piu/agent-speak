@@ -50,7 +50,7 @@ document.addEventListener("htmx:afterSwap", (event) => refresh(event.target));
 // A workspace's pages live under /w/<id>; the tab is what follows.
 function tabOf(path) {
   const rest = path.replace(/^\/w\/[^/]+/, "") || "/";
-  return rest === "/" || rest.startsWith("/history") ? "" : rest.split("/")[1];
+  return rest === "/" || rest.startsWith("/history") || rest.startsWith("/activity") ? "" : rest.split("/")[1];
 }
 function markTab() {
   const tab = tabOf(location.pathname);
@@ -589,8 +589,11 @@ document.addEventListener("wa-select", (event) => {
   if (item.hasAttribute("data-workspace")) {
     // The same tab in the other workspace; the header changes with it.
     const base = item.closest(".ws-menu")?.dataset.base || "";
+    // A workspace's bare address is its Activity; the plain "/" is the
+    // listen page, so Activity is named.
     const rest = location.pathname.slice(base.length) || "/";
-    const target = item.value === "/" ? rest : item.value + (rest === "/" ? "" : rest);
+    const page = rest === "/" ? "/activity" : rest;
+    const target = item.value === "/" ? page : item.value + page;
     location.assign(target);
   } else if (item.hasAttribute("data-href")) {
     // A plain load, as switching workspace does: the header changes too.

@@ -349,6 +349,11 @@ fn signing_in_and_out_of_the_web_ui() {
 
     let (status, head) = request(port, "GET", "/", &[], "");
     assert_eq!(status, 303);
+    // The address on its own is the listen page, which has its own
+    // sign-in; the full app sends a stranger to sign in.
+    assert!(head.contains("location: /listen"), "{head}");
+    let (status, head) = request(port, "GET", "/activity", &[], "");
+    assert_eq!(status, 303);
     assert!(head.contains("location: /login"));
     let (status, head) = request(port, "GET", "/static/app.css", &[], "");
     assert_eq!(status, 200);
@@ -413,7 +418,7 @@ fn signing_in_and_out_of_the_web_ui() {
     let cookie = cookie_from(&head).expect("a session cookie");
     assert!(cookie.starts_with("ask_session=ask_session_"));
 
-    let (status, _) = request(port, "GET", "/", &[("Cookie", &cookie)], "");
+    let (status, _) = request(port, "GET", "/activity", &[("Cookie", &cookie)], "");
     assert_eq!(status, 200);
     assert_eq!(
         request(port, "GET", "/login", &[("Cookie", &cookie)], "").0,
@@ -427,7 +432,7 @@ fn signing_in_and_out_of_the_web_ui() {
     assert_eq!(status, 303);
     assert!(head.contains("max-age=0"));
     assert_eq!(
-        request(port, "GET", "/", &[("Cookie", &cookie)], "").0,
+        request(port, "GET", "/activity", &[("Cookie", &cookie)], "").0,
         303,
         "the old cookie is dead"
     );
@@ -507,7 +512,8 @@ fn settings_account_lists_sign_ins_and_changes_the_password() {
             body,
         )
     };
-    let signed_in = |cookie: &str| request(port, "GET", "/", &[("Cookie", cookie)], "").0 == 200;
+    let signed_in =
+        |cookie: &str| request(port, "GET", "/activity", &[("Cookie", cookie)], "").0 == 200;
 
     let page = exchange(
         port,
@@ -586,7 +592,7 @@ fn first_run_needs_no_setup_for_browsers_or_agents() {
     assert_eq!(status, 303);
     assert!(head.contains("location: /"), "{head}");
     let cookie = cookie_from(&head).expect("an automatic session");
-    let (status, _) = request(port, "GET", "/", &[("Cookie", &cookie)], "");
+    let (status, _) = request(port, "GET", "/activity", &[("Cookie", &cookie)], "");
     assert_eq!(status, 200);
     let (status, head) = request(port, "GET", "/login", &[], "");
     assert_eq!(status, 303, "no sign-in page while no password is set");
@@ -622,7 +628,7 @@ fn first_run_needs_no_setup_for_browsers_or_agents() {
             .status
             .success()
     );
-    let (status, head) = request(port, "GET", "/", &[("Cookie", &cookie)], "");
+    let (status, head) = request(port, "GET", "/activity", &[("Cookie", &cookie)], "");
     assert_eq!(status, 303);
     assert!(head.contains("location: /login"));
     assert_eq!(request(port, "GET", "/login", &[], "").0, 200);
@@ -1150,7 +1156,7 @@ fn the_web_ui_pages_and_their_actions() {
     // agent has connected. A fresh server has this computer's output and
     // accepts agents without a key, but no agent has called yet, so the
     // guide shows.
-    let guide = get("/").2;
+    let guide = get("/activity").2;
     assert!(
         guide.contains("Let's get your agents talking") && guide.contains("Without a key"),
         "{guide}"
@@ -1160,10 +1166,10 @@ fn the_web_ui_pages_and_their_actions() {
     let (status, head, _) = post("/agents/guests", "on=1&from=setup");
     assert_eq!(
         (status, location(&head)),
-        (303, "/?connect=keyless".into()),
+        (303, "/activity?connect=keyless".into()),
         "{head}"
     );
-    let keyless = get("/?connect=keyless").2;
+    let keyless = get("/activity?connect=keyless").2;
     assert!(
         keyless.contains(&format!(
             "claude mcp add --scope user --transport http agent-speak http://127.0.0.1:{port}/mcp"
@@ -1172,7 +1178,11 @@ fn the_web_ui_pages_and_their_actions() {
     );
     // "Skip setup" is remembered by this browser only.
     let (status, head, _) = post("/setup/skip", "");
-    assert_eq!((status, location(&head)), (303, "/".into()), "{head}");
+    assert_eq!(
+        (status, location(&head)),
+        (303, "/activity".into()),
+        "{head}"
+    );
     assert!(
         head.contains("set-cookie: ask_setup=skipped; path=/; samesite=strict"),
         "{head}"
@@ -1187,17 +1197,18 @@ fn the_web_ui_pages_and_their_actions() {
     .2;
     assert!(!skipped.contains("Let's get your agents talking"));
     assert!(
-        get("/").2.contains("Let's get your agents talking"),
+        get("/activity").2.contains("Let's get your agents talking"),
         "other browsers still see it"
     );
     // Once an agent without a key has called, the guide is done.
     let _agent = mcp_session(port, "/mcp", None);
-    assert!(!get("/").2.contains("Let's get your agents talking"));
+    assert!(!get("/activity").2.contains("Let's get your agents talking"));
 
     // Every page renders, with no inline script or style (the CSP forbids
     // them).
     for (path, expected) in [
-        ("/", r#"id="activity""#),
+        ("/activity", r#"id="activity""#),
+        ("/w/default", r#"id="activity""#),
         ("/history", "Didn't play"),
         ("/devices", "Add device"),
         ("/agents", "Anonymous agents"),
@@ -1247,12 +1258,20 @@ fn the_web_ui_pages_and_their_actions() {
         page.contains(r#"class="stop-all""#) && page.contains(" disabled"),
         "{page}"
     );
-    assert!(
-        !page.contains(r#"href="/listen""#),
-        "no separate listening page to go to"
-    );
+    // The full app and the listen page lead to each other: the header's
+    // Listen page button, and the listen page's gear (Advanced).
+    assert!(page.contains(r#"href="/listen""#), "{page}");
     assert_eq!(get("/static/player.js").0, 200);
-    assert!(get("/listen").2.contains(r#"class="manage-link" href="/""#));
+    let listen = get("/listen").2;
+    assert!(
+        listen.contains(r#"href="/activity" aria-label="Advanced""#),
+        "{listen}"
+    );
+    // Its appearance is a header button; it has no settings of its own.
+    assert!(
+        listen.contains("data-theme-cycle") && !listen.contains("data-show-view"),
+        "{listen}"
+    );
     // The pages' fonts are served from the binary.
     let (status, head, _) = get("/static/fonts/inter.woff2");
     assert_eq!(status, 200);

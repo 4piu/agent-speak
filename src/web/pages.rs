@@ -86,7 +86,8 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         engine_jobs: Arc::default(),
     };
     let app = Router::new()
-        .route("/", get(activity))
+        .route("/", get(landing))
+        .route("/activity", get(activity))
         .route("/history", get(history))
         .route("/devices", get(devices))
         .route("/outputs/{key}", post(change_output))
@@ -178,9 +179,9 @@ impl Shell {
     /// Activity).
     pub fn href(&self, page: &str) -> String {
         match (self.base.is_empty(), page.is_empty()) {
-            (true, true) => "/".into(),
+            (true, true) => "/activity".into(),
             (true, false) => format!("/{page}"),
-            (false, true) => self.base.clone(),
+            (false, true) => format!("{}/activity", self.base),
             (false, false) => format!("{}/{page}", self.base),
         }
     }
@@ -1353,9 +1354,9 @@ async fn skip_setup(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
-    let _ = signed_in!(state, client, headers, "/");
+    let _ = signed_in!(state, client, headers, "/activity");
     let secure = if client.https { "; Secure" } else { "" };
-    let mut response = back("/");
+    let mut response = back("/activity");
     if let Ok(value) = header::HeaderValue::from_str(&format!(
         "{SKIP_SETUP_COOKIE}=skipped; Path=/; SameSite=Strict; Max-Age=31536000{secure}"
     )) {
@@ -1374,6 +1375,37 @@ struct ActivityPage {
     view: ActivityView,
 }
 
+/// `/`: the listen page, where most visits start; its gear leads to the
+/// full app. A workspace's own address (`/w/<id>`) is its Activity.
+async fn landing(
+    state: State<AppState>,
+    client: Extension<Client>,
+    scope: Option<Extension<Scope>>,
+    headers: HeaderMap,
+    query: Query<ActivityQuery>,
+) -> Response {
+    if scope.is_none() {
+        // This computer is signed in on the way, as on any page; anyone
+        // else signs in on the listen page itself.
+        return match state
+            .auth
+            .require_session(&headers, client.https, "/listen")
+            .await
+        {
+            Err(response)
+                if response
+                    .headers()
+                    .get(header::LOCATION)
+                    .is_some_and(|to| to != "/login") =>
+            {
+                response
+            }
+            _ => Redirect::to("/listen").into_response(),
+        };
+    }
+    activity(state, client, scope, headers, query).await
+}
+
 async fn activity(
     State(state): State<AppState>,
     Extension(client): Extension<Client>,
@@ -1381,7 +1413,7 @@ async fn activity(
     headers: HeaderMap,
     Query(query): Query<ActivityQuery>,
 ) -> Response {
-    let session = signed_in!(state, client, headers, "/");
+    let session = signed_in!(state, client, headers, "/activity");
     let user = session.user.id;
     let (shell, current) = match state.shell(user, scope.as_deref()).await {
         Ok(found) => found,
@@ -1466,7 +1498,7 @@ async fn activity_fragment(
     scope: Option<Extension<Scope>>,
     headers: HeaderMap,
 ) -> Response {
-    let session = signed_in!(state, client, headers, "/");
+    let session = signed_in!(state, client, headers, "/activity");
     let user = session.user.id;
     let (shell, current) = match state.shell(user, scope.as_deref()).await {
         Ok(found) => found,
@@ -1488,7 +1520,7 @@ async fn stop_fragment(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
-    let _ = signed_in!(state, client, headers, "/");
+    let _ = signed_in!(state, client, headers, "/activity");
     page(
         StatusCode::OK,
         StopButton {
@@ -1503,11 +1535,11 @@ async fn stop(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
-    let _ = signed_in!(state, client, headers, "/");
+    let _ = signed_in!(state, client, headers, "/activity");
     if let Err(error) = state.setup.server.playback().emergency_stop().await {
         tracing::warn!(%error, "stop from the web UI failed");
     }
-    done(&headers, "/")
+    done(&headers, "/activity")
 }
 
 /// Home's "Play test": a sentence on every device that can play now.
@@ -1519,7 +1551,7 @@ async fn test_sentence(
     scope: Option<Extension<Scope>>,
     headers: HeaderMap,
 ) -> Response {
-    let session = signed_in!(state, client, headers, "/");
+    let session = signed_in!(state, client, headers, "/activity");
     let user = session.user.id;
     let (_, current) = match state.shell(user, scope.as_deref()).await {
         Ok(found) => found,
@@ -1531,7 +1563,7 @@ async fn test_sentence(
         .speak_from_web("Hello from Agent Speak.", Some((user, current.id)))
         .await;
     if !headers.contains_key("hx-request") {
-        return back("/");
+        return back("/activity");
     }
     let labels = state.device_labels(session.user.id).await;
     let devices: Vec<String> = ids
@@ -1562,7 +1594,7 @@ async fn events(
     Extension(client): Extension<Client>,
     headers: HeaderMap,
 ) -> Response {
-    let session = signed_in!(state, client, headers, "/");
+    let session = signed_in!(state, client, headers, "/activity");
     let user = session.user.id;
     let mut changes = state.setup.server.activity().subscribe();
     let shutdown = state.setup.shutdown.clone();
@@ -2729,9 +2761,9 @@ async fn workspaces() -> Response {
 /// A workspace's `page` (`""`: Activity).
 fn workspace_page(slug: &str, is_default: bool, page: &str) -> String {
     match (is_default, page.is_empty()) {
-        (true, true) => "/".into(),
+        (true, true) => "/activity".into(),
         (true, false) => format!("/{page}"),
-        (false, true) => format!("/w/{slug}"),
+        (false, true) => format!("/w/{slug}/activity"),
         (false, false) => format!("/w/{slug}/{page}"),
     }
 }
@@ -3608,7 +3640,7 @@ async fn set_guests(
     })
     .await
     {
-        Ok(()) if form.from == "setup" => back("/?connect=keyless"),
+        Ok(()) if form.from == "setup" => back("/activity?connect=keyless"),
         Ok(()) => back("/agents#guests"),
         Err(response) => response,
     }

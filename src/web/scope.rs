@@ -19,7 +19,9 @@ pub struct Scope(pub String);
 
 /// The pages that belong to a workspace's address. Redirects to these from
 /// a workspace's page stay in that workspace.
-const PAGES: &[&str] = &["", "history", "devices", "agents", "sounds", "settings"];
+const PAGES: &[&str] = &[
+    "", "activity", "history", "devices", "agents", "sounds", "settings",
+];
 
 /// `app`, also served under `/w/<id>`.
 pub fn scoped(app: Router) -> Router {

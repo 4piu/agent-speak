@@ -9,9 +9,11 @@ you connect.
 agent-speak serve --http 127.0.0.1:8787 --web
 ```
 
-Open <http://127.0.0.1:8787>. The first time, you're signed in automatically,
-there's one workspace, *Default*, and a setup guide walks you through adding
-a device and an agent.
+Open <http://127.0.0.1:8787>. It starts on the listen page, which plays
+speech in this browser; its gear button opens everything else, and the
+headphones button there brings you back. The first time, you're signed in
+automatically, there's one workspace, *Default*, and a setup guide on
+**Activity** walks you through adding a device and an agent.
 
 ![The Devices page](images/devices-light.png)
 
