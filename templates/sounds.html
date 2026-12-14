@@ -14,7 +14,7 @@
 {% for item in board.items %}<li class="sound-item">
 <div class="sound-line">
 <button class="play-btn" type="button" data-preview="/sounds/{{ board.slug }}/items/{{ item.slug }}/audio" data-status="play-result-{{ board.slug }}" aria-label="Play {{ item.name }} here" title="{% if item.phrase.is_some() %}Play here, in the default workspace's voice{% else %}Play here{% endif %}">{{ crate::web::pages::icon("play", 16)|safe }}</button>
-<span class="two"><span>{{ item.name }} <span class="mono id">{{ item.slug }}</span></span><span>{{ item.detail }}</span></span>
+<span class="two"><span class="name-line"><span class="name">{{ item.name }}</span> <span class="mono id">{{ item.slug }}</span></span><span>{{ item.detail }}</span></span>
 <button class="icon-btn small" type="button" data-expand="edit-{{ item.slug }}" aria-controls="edit-{{ item.slug }}" aria-expanded="false" aria-label="Edit {{ item.name }}" title="Edit">{{ crate::web::pages::icon("pencil", 16)|safe }}</button>
 <form method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/remove">{% if let Some(pager) = board.pager %}<input type="hidden" name="page" value="{{ pager.page }}">{% endif %}<button class="icon-btn small" type="submit" aria-label="Remove {{ item.name }}" title="Remove">{{ crate::web::pages::icon("trash", 16)|safe }}</button></form>
 </div>
@@ -46,11 +46,11 @@
 <a class="btn danger" href="/sounds?open={{ board.slug }}&amp;delete={{ board.slug }}#board-{{ board.slug }}">{{ crate::web::pages::icon("trash", 16)|safe }}Delete board</a>
 </div>
 {% if board.confirm_delete %}
-<dialog class="modal" data-open aria-labelledby="delete-{{ board.slug }}">
+<dialog class="modal" data-open autofocus aria-labelledby="delete-{{ board.slug }}">
 <form method="post" action="/sounds/{{ board.slug }}/delete">
 <h3 id="delete-{{ board.slug }}">Delete {{ board.name }}?</h3>
 <p>{% if board.count == 0 %}It's empty.{% else if board.count == 1 %}Its 1 item is deleted too.{% else %}Its {{ board.count }} items are deleted too.{% endif %}</p>
-<div class="form-actions"><button class="btn danger" type="submit">Delete</button><a class="btn" href="/sounds?open={{ board.slug }}#board-{{ board.slug }}" data-close>Cancel</a></div>
+<div class="form-actions"><a class="btn" href="/sounds?open={{ board.slug }}#board-{{ board.slug }}" data-close>Cancel</a><button class="btn danger solid" type="submit">Delete</button></div>
 </form>
 </dialog>
 {% endif %}

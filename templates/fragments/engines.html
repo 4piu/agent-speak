@@ -55,12 +55,12 @@
 </div>
 {% endif %}
 {% if row.confirm_remove %}
-<dialog class="modal" data-open aria-labelledby="remove-{{ row.slug }}">
+<dialog class="modal" data-open autofocus aria-labelledby="remove-{{ row.slug }}">
 {% if row.users.is_empty() %}
 <form method="post" action="/settings/engines/{{ row.slug }}/remove" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">
 <h3 id="remove-{{ row.slug }}">Remove {{ row.name }}?</h3>
 <p>It stops, and its files are deleted.</p>
-<div class="form-actions"><button class="btn danger" type="submit">Remove</button><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Cancel</a></div>
+<div class="form-actions"><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Cancel</a><button class="btn danger solid" type="submit">Remove</button></div>
 </form>
 {% else %}
 <h3 id="remove-{{ row.slug }}">{{ row.name }} is in use</h3>

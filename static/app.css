@@ -849,6 +849,12 @@ dialog.modal { border: 1px solid var(--border); border-radius: 12px; padding: 20
 dialog.modal::backdrop { background: rgb(0 0 0 / .45); }
 dialog.modal h3 { margin: 0 0 8px; font-size: 16px; }
 dialog.modal p { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
+/* The dialog itself takes focus, so no button shows a ring until Tab;
+   Cancel comes first and the action sits at the right edge. */
+dialog.modal:focus { outline: none; }
+dialog.modal .form-actions { justify-content: flex-end; }
+.btn.danger.solid { border-color: var(--danger-solid); background: var(--danger-solid); color: #fff; font-weight: 600; }
+.btn.danger.solid:hover { border-color: color-mix(in srgb, var(--danger-solid) 85%, #000); background: color-mix(in srgb, var(--danger-solid) 85%, #000); color: #fff; }
 /* The header theme button shows the current choice's icon. */
 [data-theme-cycle] [data-show] { display: none; }
 [data-theme-cycle][data-current="auto"] [data-show="auto"],
@@ -984,6 +990,11 @@ wa-option.more { border-top: 1px solid var(--border); margin-top: 4px; padding-t
 }
 /* Sounds: an item's ID never breaks inside */
 .sound-line .id { white-space: nowrap; }
+/* Narrow: name and ID get a row each, cut short rather than wrapped,
+   so every item has the same height */
+@media (max-width: 599px) {
+  .sound-line .name, .sound-line .id, .sound-line .two > span:last-child { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+}
 /* Phone header: the tabs scroll; a fade says there are more */
 @media (max-width: 899px) {
   .app-nav { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); padding-right: 24px; }
