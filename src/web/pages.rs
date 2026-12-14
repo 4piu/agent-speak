@@ -198,6 +198,41 @@ fn base_of(workspace: &crate::store::Workspace) -> String {
 impl AppState {
     /// The header for `user`, and the workspace the address names (the
     /// default on plain paths).
+    /// Save the settings of `user`'s outputs that have none yet, so each
+    /// has a row to put in or take out of a workspace (an output without
+    /// one counts as in the default).
+    #[allow(clippy::result_large_err)] // as for `blocking`
+    async fn save_unsaved_outputs(&self, user: UserId) -> Result<(), Response> {
+        let unsaved: Vec<ServerOutputSettings> = self
+            .setup
+            .server
+            .devices()
+            .server_outputs(Some(user))
+            .await
+            .into_iter()
+            .filter(|output| !output.saved)
+            .map(|output| ServerOutputSettings {
+                hardware_id: output.hardware_id,
+                name: output.name,
+                label: output.label,
+                tags: output.tags,
+                enabled: output.enabled,
+                hidden: output.hidden,
+            })
+            .collect();
+        if unsaved.is_empty() {
+            return Ok(());
+        }
+        blocking(&self.store, move |store| {
+            let scope = store.user(user);
+            for settings in &unsaved {
+                scope.save_server_output(settings)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     #[allow(clippy::result_large_err)] // as for `blocking`
     async fn shell(
         &self,
@@ -1638,6 +1673,8 @@ struct DevicesPage {
     /// A refusal: shown in the open pop-up, else above the list.
     error: Option<String>,
     top_error: Option<String>,
+    /// Browsers and phones are switched on: Connect device is offered.
+    can_connect: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -1754,9 +1791,9 @@ async fn devices(
         Ok(policy) => policy.default_order,
         Err(response) => return response,
     };
-    // Hidden outputs show only in Settings › Devices. A device that can't
-    // play now (its group switched off) stays listed, and can be added,
-    // shown as off.
+    // Hidden outputs show only in Settings › Devices. A group switched off
+    // takes its devices out of every workspace; they can't be added back
+    // until it's on.
     rows.retain(|row| !row.hidden);
     let groups = state.setup.server.devices().groups();
     for row in &mut rows {
@@ -1764,7 +1801,9 @@ async fn devices(
             row.status = Status::Off;
         }
     }
-    let (cards, others) = in_order(rows, card, &saved);
+    let (cards, mut others) = in_order(rows, card, &saved);
+    others.retain(|row| group_on(row, groups));
+    let can_connect = groups.browsers();
     let error = device_error(&query.error);
     let top_error = error.clone().filter(|_| !cards.iter().any(|row| row.open));
     page(
@@ -1778,6 +1817,7 @@ async fn devices(
             others,
             error,
             top_error,
+            can_connect,
         },
     )
 }
@@ -2192,18 +2232,62 @@ async fn set_group(
     headers: HeaderMap,
     Form(form): Form<GroupForm>,
 ) -> Response {
-    let _ = signed_in!(state, client, headers, "/devices");
+    let session = signed_in!(state, client, headers, "/devices");
+    let (user, actor) = (session.user.id, session.user.name.clone());
     let on = match form.action.as_str() {
         "on" => true,
         "off" => false,
         _ => return (StatusCode::BAD_REQUEST, "unknown change\n").into_response(),
     };
+    let server_group = match form.group.as_str() {
+        "this-computer" => true,
+        "browsers" => false,
+        _ => return (StatusCode::BAD_REQUEST, "unknown group\n").into_response(),
+    };
+    // Switched off, the group's devices leave every workspace (and its
+    // order): they can't play there any more.
+    if !on {
+        if server_group && let Err(response) = state.save_unsaved_outputs(user).await {
+            return response;
+        }
+        let leaving: Vec<String> = state
+            .device_rows(user)
+            .await
+            .into_iter()
+            .filter(|row| row.server == server_group)
+            .map(|row| row.name)
+            .collect();
+        if let Err(response) = blocking(&state.store, move |store| {
+            let scope = store.user(user);
+            for found in scope.workspaces()? {
+                let workspace = scope.workspace(&found.slug)?;
+                let inside = workspace.device_names()?;
+                let mut order = store.workspace_policy(workspace.id())?.default_order;
+                let before = order.len();
+                for name in leaving.iter().filter(|name| inside.contains(name)) {
+                    workspace.set_device(name, false, &actor)?;
+                }
+                order.retain(|entry| {
+                    !matches!(entry, crate::devices::Selector::Device(name) if leaving.contains(name))
+                });
+                if order.len() != before {
+                    workspace.set_default_order(&order, &actor)?;
+                }
+            }
+            Ok(())
+        })
+        .await
+        {
+            return response;
+        }
+        state.setup.server.notify_tools_changed().await;
+    }
     let groups = state.setup.server.devices().groups();
     let (this_computer, browsers) = (groups.this_computer(), groups.browsers());
-    match form.group.as_str() {
-        "this-computer" => groups.set(on, browsers),
-        "browsers" => groups.set(this_computer, on),
-        _ => return (StatusCode::BAD_REQUEST, "unknown group\n").into_response(),
+    if server_group {
+        groups.set(on, browsers);
+    } else {
+        groups.set(this_computer, on);
     }
     if !state.save_settings().await {
         tracing::warn!("device group switches weren't saved");
@@ -3124,32 +3208,10 @@ async fn change_workspace(
     let on = form.on == "1";
     // An output with no saved settings has no row to assign yet: save its
     // current settings first (it then starts out in the default).
-    if action == "device" {
-        let output = state
-            .setup
-            .server
-            .devices()
-            .server_outputs(Some(user))
-            .await
-            .into_iter()
-            .find(|output| output.name == form.item && !output.saved);
-        if let Some(output) = output {
-            let settings = ServerOutputSettings {
-                hardware_id: output.hardware_id,
-                name: output.name,
-                label: output.label,
-                tags: output.tags,
-                enabled: output.enabled,
-                hidden: output.hidden,
-            };
-            if let Err(response) = blocking(&state.store, move |store| {
-                store.user(user).save_server_output(&settings)
-            })
-            .await
-            {
-                return response;
-            }
-        }
+    if action == "device"
+        && let Err(response) = state.save_unsaved_outputs(user).await
+    {
+        return response;
     }
     let target = slug.clone();
     let activity = state.setup.server.activity().clone();

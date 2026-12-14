@@ -41,7 +41,7 @@
 </header>
 <div id="app-main" hx-history-elt>
 {% block main %}{% endblock %}
-<wa-dialog id="new-workspace" label="New workspace"{% if shell.creating %} open{% endif %}>
+<wa-dialog light-dismiss id="new-workspace" label="New workspace"{% if shell.creating %} open{% endif %}>
 <form class="dialog-form" method="post" action="/workspaces" hx-boost="false" data-slug-form data-taken="{{ shell.taken_slugs }}">
 {% if let Some(message) = shell.new_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <label class="field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" placeholder="e.g. Client work" data-autofocus></label>

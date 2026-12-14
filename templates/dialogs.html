@@ -4,7 +4,7 @@
    (?open=<id>, after a change). Forms come back to `from`. #}
 
 {% macro device(row, from, base, error) %}
-<wa-dialog id="dlg-{{ row.anchor }}" class="item-dialog" label="{{ row.label }}"{% if row.open %} open{% endif %}>
+<wa-dialog light-dismiss id="dlg-{{ row.anchor }}" class="item-dialog" label="{{ row.label }}"{% if row.open %} open{% endif %}>
 {% if row.open %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
 {% if !row.enabled %}<div class="dialog-note"><span>Off for every workspace.</span><form method="post" action="{{ base }}{{ row.action() }}"><input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="action" value="on"><button class="btn small" type="submit">Turn on</button></form></div>{% endif %}
 <div class="dialog-grid">
@@ -74,18 +74,15 @@
 {% endmacro %}
 
 {% macro connect_device(join) %}
-<wa-dialog id="connect-device" class="item-dialog" label="Connect device">
-<div class="connect-choices">
-<button class="btn" type="button" data-this-browser-on data-join="{{ join }}">{{ crate::web::pages::icon("laptop", 16)|safe }}Listen in this browser</button>
-<form method="post" action="/devices/add" hx-post="/devices/add" hx-target="#pairing" hx-select="unset" hx-swap="innerHTML"><input type="hidden" name="from" value="dialog"><button class="btn" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}Pair a phone</button></form>
-</div>
-<div id="pairing" class="pairing" aria-live="polite"></div>
+<wa-dialog light-dismiss id="connect-device" class="item-dialog" label="Connect device">
+<div id="pairing" class="pairing" aria-live="polite" hx-post="/devices/add" hx-vals='{"from": "dialog"}' hx-trigger="wa-show from:#connect-device" hx-target="this" hx-select="unset" hx-swap="innerHTML"></div>
+<div class="connect-choices"><button class="btn" type="button" data-this-browser-on data-join="{{ join }}">{{ crate::web::pages::icon("laptop", 16)|safe }}Listen in this browser</button></div>
 <div class="dialog-actions" slot="footer"><button class="btn primary" type="button" data-dialog="close">Done</button></div>
 </wa-dialog>
 {% endmacro %}
 
 {% macro agent(agent, from, base, error) %}
-<wa-dialog id="dlg-{{ agent.anchor }}" class="item-dialog" label="{{ agent.name }}"{% if agent.open %} open{% endif %}>
+<wa-dialog light-dismiss id="dlg-{{ agent.anchor }}" class="item-dialog" label="{{ agent.name }}"{% if agent.open %} open{% endif %}>
 {% if agent.open %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
 <div class="dialog-grid">
 <form class="dialog-row" method="post" action="{{ base }}/agents/{{ agent.name|urlencode }}/rename" autocomplete="off">
@@ -108,7 +105,7 @@
 {% endmacro %}
 
 {% macro connect_agent(base, asking, error) %}
-<wa-dialog id="connect-agent" class="item-dialog" label="Connect agent"{% if asking %} open{% endif %}>
+<wa-dialog light-dismiss id="connect-agent" class="item-dialog" label="Connect agent"{% if asking %} open{% endif %}>
 <form class="dialog-grid" id="connect-agent-form" method="post" action="{{ base }}/agents" autocomplete="off">
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <div class="dialog-row"><label class="label" for="connect-name">Name</label><input class="text-field" id="connect-name" name="name" required maxlength="64" placeholder="e.g. Work laptop" autocapitalize="none" spellcheck="false" data-autofocus></div>
@@ -119,7 +116,7 @@
 {% endmacro %}
 
 {% macro board(board, from, base, here, upload_note, error) %}
-<wa-dialog id="dlg-board-{{ board.slug }}" class="item-dialog wide" label="{{ board.name }}"{% if board.open %} open{% endif %}>
+<wa-dialog light-dismiss id="dlg-board-{{ board.slug }}" class="item-dialog wide" label="{{ board.name }}"{% if board.open %} open{% endif %}>
 {% if board.open %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}
 <div class="board-editor" data-drop-upload="{{ base }}/sounds/{{ board.slug }}/upload" data-board="{{ board.slug }}" data-back="{{ here }}">
 <form class="dialog-row" method="post" action="{{ base }}/sounds/{{ board.slug }}/rename" autocomplete="off">
@@ -173,7 +170,7 @@
 <button class="btn primary" type="button" data-dialog="close">Done</button>
 </div>
 </wa-dialog>
-<wa-dialog id="delete-board-{{ board.slug }}" class="item-dialog" label="Delete {{ board.name }}?"{% if board.confirm_delete %} open{% endif %}>
+<wa-dialog light-dismiss id="delete-board-{{ board.slug }}" class="item-dialog" label="Delete {{ board.name }}?"{% if board.confirm_delete %} open{% endif %}>
 <p>{% if board.count == 0 %}It's empty.{% else if board.count == 1 %}Its 1 item is deleted too.{% else %}Its {{ board.count }} items are deleted too.{% endif %}</p>
 <form id="delete-board-{{ board.slug }}-form" method="post" action="{{ base }}/sounds/{{ board.slug }}/delete"><input type="hidden" name="from" value="{{ from }}"></form>
 <div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn danger solid" type="submit" form="delete-board-{{ board.slug }}-form">Delete</button></div>
@@ -181,7 +178,7 @@
 {% endmacro %}
 
 {% macro new_board(base, from, creating, error) %}
-<wa-dialog id="new-board" class="item-dialog" label="New soundboard"{% if creating %} open{% endif %}>
+<wa-dialog light-dismiss id="new-board" class="item-dialog" label="New soundboard"{% if creating %} open{% endif %}>
 <form class="dialog-grid" id="new-board-form" method="post" action="{{ base }}/sounds" autocomplete="off">
 <input type="hidden" name="from" value="{{ from }}">
 {% if creating %}{% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}{% endif %}

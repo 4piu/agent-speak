@@ -9,7 +9,7 @@
 <h1 class="visually-hidden">Settings</h1>
 <div hidden data-devices-live hx-get="{{ shell.href("settings") }}" hx-trigger="sse:devices" hx-swap="none"></div>
 
-<h2 class="group-heading">Workspace</h2>
+<div class="group-heading-row"><h2 class="group-heading">Workspace</h2></div>
 
 <details class="fold-card" id="general"{% if is_open("general") %} open{% endif %}>
 {% call head("grid", "General", workspace.url) %}{% endcall %}
@@ -28,7 +28,7 @@
 <span class="spacer"></span>
 <button class="btn danger" type="button" data-dialog="open delete-workspace">{{ crate::web::pages::icon("trash", 16)|safe }}Delete workspace</button>
 </div>
-<wa-dialog id="delete-workspace" class="item-dialog" label="Delete {{ workspace.name }}?">
+<wa-dialog light-dismiss id="delete-workspace" class="item-dialog" label="Delete {{ workspace.name }}?">
 <p>Its devices, agents and soundboards stay; they just leave it.</p>
 <form id="delete-workspace-form" method="post" action="{{ shell.action("delete") }}" hx-boost="false"></form>
 <div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn danger solid" type="submit" form="delete-workspace-form">Delete</button></div>
@@ -107,15 +107,23 @@
 <details class="fold-card" id="devices"{% if is_open("devices") %} open{% endif %}>
 {% call head("speaker", "Devices", devices_summary()) %}{% endcall %}
 <div class="fold-body">
-<form class="setting-row" method="post" action="{{ shell.base }}/devices/groups"><input type="hidden" name="group" value="this-computer"><input type="hidden" name="action" value="{% if this_computer_on %}off{% else %}on{% endif %}"><span class="text" id="group-computer">This computer's speakers</span><button class="switch small" type="submit" role="switch" aria-checked="{% if this_computer_on %}true{% else %}false{% endif %}" aria-labelledby="group-computer"></button></form>
-<form class="setting-row" method="post" action="{{ shell.base }}/devices/groups"><input type="hidden" name="group" value="browsers"><input type="hidden" name="action" value="{% if browsers_on %}off{% else %}on{% endif %}"><span class="text" id="group-browsers">Browsers and phones</span><button class="switch small" type="submit" role="switch" aria-checked="{% if browsers_on %}true{% else %}false{% endif %}" aria-labelledby="group-browsers"></button></form>
+<form class="setting-row" id="group-this-computer-form" method="post" action="{{ shell.base }}/devices/groups"><input type="hidden" name="group" value="this-computer"><input type="hidden" name="action" value="{% if this_computer_on %}off{% else %}on{% endif %}"><span class="text" id="group-computer">This computer's speakers</span>{% if this_computer_on %}<button class="switch small" type="button" role="switch" aria-checked="true" aria-labelledby="group-computer" data-dialog-open="group-this-computer-off"></button>{% else %}<button class="switch small" type="submit" role="switch" aria-checked="false" aria-labelledby="group-computer"></button>{% endif %}</form>
+{% if this_computer_on %}<wa-dialog light-dismiss id="group-this-computer-off" class="item-dialog" label="Turn off this computer's speakers?">
+<p>Its speakers leave every workspace, and agents can't play on them.</p>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn danger solid" type="submit" form="group-this-computer-form">Turn off</button></div>
+</wa-dialog>{% endif %}
+<form class="setting-row" id="group-browsers-form" method="post" action="{{ shell.base }}/devices/groups"><input type="hidden" name="group" value="browsers"><input type="hidden" name="action" value="{% if browsers_on %}off{% else %}on{% endif %}"><span class="text" id="group-browsers">Browsers and phones</span>{% if browsers_on %}<button class="switch small" type="button" role="switch" aria-checked="true" aria-labelledby="group-browsers" data-dialog-open="group-browsers-off"></button>{% else %}<button class="switch small" type="submit" role="switch" aria-checked="false" aria-labelledby="group-browsers"></button>{% endif %}</form>
+{% if browsers_on %}<wa-dialog light-dismiss id="group-browsers-off" class="item-dialog" label="Turn off browsers and phones?">
+<p>Browsers and phones leave every workspace, and agents can't play on them.</p>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn danger solid" type="submit" form="group-browsers-form">Turn off</button></div>
+</wa-dialog>{% endif %}
 <ul class="library" aria-label="Devices">
 {% for row in devices %}<li class="library-row{% if row.hidden %} hidden-output{% endif %}" id="lib-{{ row.anchor }}" data-live-shape="lib-{{ row.anchor }}"{% if !row.server %} data-device-id="{{ row.name }}"{% endif %}>
 <button class="library-item" type="button" data-dialog="open dlg-{{ row.anchor }}" aria-haspopup="dialog"><span class="name">{{ row.label }}{% if row.hidden %} <span class="badge-pill">Hidden</span>{% endif %}</span><span class="sub" id="lib-{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}</span></button>
 <span class="workspace-tags">{% for name in row.workspaces %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if row.workspaces.is_empty() %}<span class="no-workspace">No workspace</span>{% endif %}</span>
 </li>{% endfor %}
 </ul>
-<div class="list-actions"><button class="btn" type="button" data-dialog="open connect-device">{{ crate::web::pages::icon("qr", 16)|safe }}Connect device</button></div>
+{% if browsers_on %}<div class="list-actions"><button class="btn" type="button" data-dialog="open connect-device">{{ crate::web::pages::icon("qr", 16)|safe }}Connect device</button></div>{% endif %}
 </div>
 </details>
 
@@ -241,7 +249,7 @@
 <p class="footnote">Agent Speak {{ version }} · running for {{ running_for }}</p>
 
 {% for row in devices %}{% call dialogs::device(row, "settings", shell.base, device_error) %}{% endcall %}{% endfor %}
-{% call dialogs::connect_device(shell.action("device")) %}{% endcall %}
+{% if browsers_on %}{% call dialogs::connect_device(shell.action("device")) %}{% endcall %}{% endif %}
 {% for agent in agents %}{% call dialogs::agent(agent, "settings", shell.base, agent_error) %}{% endcall %}{% endfor %}
 {% call dialogs::connect_agent(shell.base, false, no_error) %}{% endcall %}
 {% for board in boards %}{% call dialogs::board(board, "settings", shell.base, shell.href("settings"), upload_note, board_error) %}{% endcall %}{% endfor %}

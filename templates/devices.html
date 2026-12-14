@@ -12,7 +12,7 @@
 {% if let Some(message) = top_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 
 {% if cards.is_empty() %}<p class="empty">No devices in this workspace.</p>{% else %}
-<form class="reorder" method="post" action="/workspaces/{{ shell.slug }}/order" data-reorder>
+<form class="reorder" method="post" action="{{ shell.action("order") }}" data-reorder>
 <input type="hidden" name="devices" value="">
 <ol class="device-cards" aria-label="Devices in {{ shell.name }}, in the order agents use">
 {% for row in cards %}
@@ -30,20 +30,19 @@
 {% endfor %}
 </ol>
 </form>
-{% for row in cards %}<form id="leave-{{ row.anchor }}" method="post" action="/workspaces/{{ shell.slug }}/device" hidden><input type="hidden" name="item" value="{{ row.name }}"><input type="hidden" name="on" value="0"></form>{% endfor %}
+{% for row in cards %}<form id="leave-{{ row.anchor }}" method="post" action="{{ shell.action("device") }}" hidden><input type="hidden" name="item" value="{{ row.name }}"><input type="hidden" name="on" value="0"></form>{% endfor %}
 {% endif %}
 
-<div class="list-actions">
+{% if !others.is_empty() %}<div class="list-actions">
 <wa-dropdown class="add-menu" placement="bottom-start">
 <button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}Add device</button>
-{% for row in others %}<wa-dropdown-item value="{{ row.name }}" data-post="/workspaces/{{ shell.slug }}/device" data-field="item">{{ row.label }}<span class="menu-detail" slot="details">{{ row.status.word() }}</span></wa-dropdown-item>
-{% endfor %}{% if !others.is_empty() %}<div class="menu-separator" role="separator"></div>{% endif %}
-<wa-dropdown-item value="connect" data-dialog-open="connect-device">{{ crate::web::pages::icon("qr", 16)|safe }}Connect device…</wa-dropdown-item>
+{% for row in others %}<wa-dropdown-item value="{{ row.name }}" data-post="{{ shell.action("device") }}" data-field="item">{{ row.label }}<span class="menu-detail" slot="details">{{ row.status.word() }}</span></wa-dropdown-item>
+{% endfor %}{% if can_connect %}<div class="menu-separator" role="separator"></div>
+<wa-dropdown-item value="connect" data-dialog-open="connect-device">{{ crate::web::pages::icon("qr", 16)|safe }}Connect device…</wa-dropdown-item>{% endif %}
 </wa-dropdown>
-<span class="info" title="Agents here play on these. When they name no device, the first one listening plays it. Devices are shared by every workspace." aria-label="About devices" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
-</div>
+</div>{% else if can_connect %}<div class="list-actions"><button class="btn" type="button" data-dialog-open="connect-device" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}Add device</button></div>{% endif %}
 
 {% for row in cards %}{% call dialogs::device(row, "devices", shell.base, error) %}{% endcall %}{% endfor %}
-{% call dialogs::connect_device(shell.action("device")) %}{% endcall %}
+{% if can_connect %}{% call dialogs::connect_device(shell.action("device")) %}{% endcall %}{% endif %}
 </main>
 {% endblock %}

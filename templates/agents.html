@@ -28,19 +28,19 @@
 </ul>
 
 <div class="list-actions">
+{% if others.is_empty() %}<button class="btn" type="button" data-dialog-open="connect-agent" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}Add agent</button>{% else %}
 <wa-dropdown class="add-menu" placement="bottom-start">
 <button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}Add agent</button>
 {% for agent in others %}<wa-dropdown-item value="{{ agent.name }}" data-post="{{ shell.action("agent") }}" data-field="item">{{ agent.name }}<span class="menu-detail" slot="details">{{ agent.last }}</span></wa-dropdown-item>
-{% endfor %}{% if !others.is_empty() %}<div class="menu-separator" role="separator"></div>{% endif %}
+{% endfor %}<div class="menu-separator" role="separator"></div>
 <wa-dropdown-item value="connect" data-dialog-open="connect-agent">{{ crate::web::pages::icon("key", 16)|safe }}Connect agent…</wa-dropdown-item>
-</wa-dropdown>
-<span class="info" title="Agents here may play on this workspace's devices. A key works in every workspace it's in." aria-label="About agents" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
+</wa-dropdown>{% endif %}
 </div>
 
 {% for agent in agents %}{% call dialogs::agent(agent, "agents", shell.base, rename_error) %}{% endcall %}{% endfor %}
 {% call dialogs::connect_agent(shell.base, asking, error) %}{% endcall %}
 {% if let Some(name) = connected %}
-<wa-dialog id="agent-connected" class="item-dialog wide" label="Connect “{{ name }}”" open>
+<wa-dialog light-dismiss id="agent-connected" class="item-dialog wide" label="Connect “{{ name }}”" open>
 <p>Run on the agent's machine:</p>
 {% call macros::command_set(commands, "Agent tool") %}{% endcall %}
 <p class="note">Includes a secret key, shown once.</p>

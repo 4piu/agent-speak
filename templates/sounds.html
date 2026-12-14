@@ -6,37 +6,29 @@
 <h1 class="visually-hidden">Sounds</h1>
 {% if let Some(message) = top_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 
-{% if boards.is_empty() %}<p class="empty">No soundboards in this workspace.</p>{% endif %}
+{% if boards.is_empty() %}<p class="empty">No soundboards in this workspace.</p>{% else %}
+<ul class="device-cards" aria-label="Soundboards in {{ shell.name }}">
 {% for board in boards %}
-<details class="fold-card" id="board-{{ board.slug }}" data-remember-open open>
-<summary><span class="tile large">{{ crate::web::pages::icon("audio-lines", 20)|safe }}</span><span class="two"><strong>{{ board.name }}</strong><span>{{ board.summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
-<div class="fold-body">
-{% if board.items.is_empty() %}<p class="note">No items yet.</p>{% else %}
-<ul class="sound-items" aria-label="Items in {{ board.name }}">
-{% for item in board.items %}<li class="sound-item"><div class="sound-line">
-<button class="play-btn" type="button" data-preview="/sounds/{{ board.slug }}/items/{{ item.slug }}/audio" data-status="tab-result-{{ board.slug }}" aria-label="Play {{ item.name }} here" title="Play here">{{ crate::web::pages::icon("play", 16)|safe }}</button>
-<span class="two"><span class="name-line"><span class="name">{{ item.name }}</span> <span class="mono id">{{ item.slug }}</span></span><span>{{ item.detail }}</span></span>
-</div></li>{% endfor %}
-</ul>{% endif %}
-{% if let Some(pager) = board.pager %}<p class="note">{{ pager.first }}–{{ pager.last }} of {{ pager.total }}. Edit shows them all.</p>{% endif %}
-<div class="actions">
-<button class="btn" type="button" data-dialog="open dlg-board-{{ board.slug }}" aria-haspopup="dialog">{{ crate::web::pages::icon("pencil", 16)|safe }}Edit</button>
-<span class="test-result" id="tab-result-{{ board.slug }}" role="status"></span>
-<span class="spacer"></span>
-<form method="post" action="{{ shell.action("policy") }}"><input type="hidden" name="board" value="{{ board.slug }}"><input type="hidden" name="on" value="0"><button class="btn" type="submit">Remove from workspace</button></form>
+<li class="device-card" id="board-{{ board.slug }}">
+<div class="device-row">
+<button class="device-toggle" type="button" data-dialog="open dlg-board-{{ board.slug }}" aria-haspopup="dialog">
+<span class="tile large">{{ crate::web::pages::icon("audio-lines", 20)|safe }}</span>
+<span class="device-text"><span class="device-title"><span class="name">{{ board.name }}</span></span><span class="device-sub">{{ board.summary }}</span></span>
+</button>
+<form method="post" action="{{ shell.action("policy") }}"><input type="hidden" name="board" value="{{ board.slug }}"><input type="hidden" name="on" value="0"><button class="icon-btn" type="submit" aria-label="Remove {{ board.name }} from {{ shell.name }}" title="Remove from workspace">{{ crate::web::pages::icon("x", 18)|safe }}</button></form>
 </div>
-</div>
-</details>
+</li>
 {% endfor %}
+</ul>{% endif %}
 
 <div class="list-actions">
+{% if others.is_empty() %}<button class="btn" type="button" data-dialog-open="new-board" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}Add soundboard</button>{% else %}
 <wa-dropdown class="add-menu" placement="bottom-start">
 <button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}Add soundboard</button>
 {% for board in others %}<wa-dropdown-item value="{{ board.slug }}" data-post="{{ shell.action("policy") }}" data-field="board">{{ board.name }}<span class="menu-detail" slot="details">{{ board.summary }}</span></wa-dropdown-item>
-{% endfor %}{% if !others.is_empty() %}<div class="menu-separator" role="separator"></div>{% endif %}
+{% endfor %}<div class="menu-separator" role="separator"></div>
 <wa-dropdown-item value="new" data-dialog-open="new-board">{{ crate::web::pages::icon("plus", 16)|safe }}New soundboard…</wa-dropdown-item>
-</wa-dropdown>
-<span class="info" title="Agents here may play the items of these boards. Boards are shared by every workspace." aria-label="About soundboards" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
+</wa-dropdown>{% endif %}
 </div>
 
 {% for board in boards %}{% call dialogs::board(board, "sounds", shell.base, shell.href("sounds"), upload_note, error) %}{% endcall %}{% endfor %}

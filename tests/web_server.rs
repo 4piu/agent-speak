@@ -1395,7 +1395,12 @@ fn the_web_ui_pages_and_their_actions() {
         303
     );
     assert_eq!(post("/devices/groups", "group=browsers&action=on").0, 303);
-    assert!(get("/devices").2.contains("Built-in Audio"));
+    // Switched off, its devices left the workspace: add the output back.
+    assert!(!get("/devices").2.contains(r#"data-name="desk-speakers""#));
+    assert_eq!(
+        post("/workspaces/default/device", "item=desk-speakers&on=1").0,
+        303
+    );
     let (_, _, body) = play_test();
     assert!(body.contains("Playing on Desk"), "by display name: {body}");
 
@@ -1805,23 +1810,22 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     assert_eq!(status, 422);
     assert!(page.contains("OS default can"), "{page}");
 
-    // A device that can't play right now (switched off itself, or its
-    // group switched off) stays listed on the Devices tab and can be
-    // added, its state beside it.
+    // A device switched off itself stays under Add device, its state
+    // beside it.
     let item = |page: &str, name: &str| {
-        let start = page.find(&format!(r#"data-field="item">{name}<"#)).unwrap();
+        let start = page.find(&format!(r#"data-field="item">{name}<"#))?;
         let end = start + page[start..].find("</wa-dropdown-item>").unwrap();
-        page[start..end].to_owned()
+        Some(page[start..end].to_owned())
     };
     let page = get("/w/blog-site/devices").2;
-    assert!(item(&page, "HDMI Output").contains(">Off<"), "{page}");
-    assert!(!item(&page, "Built-in Audio").contains(">Off<"), "{page}");
-    assert_eq!(
-        post("/devices/groups", "group=this-computer&action=off").0,
-        303
+    assert!(
+        item(&page, "HDMI Output").unwrap().contains(">Off<"),
+        "{page}"
     );
-    let page = get("/w/blog-site/devices").2;
-    assert!(item(&page, "Built-in Audio").contains(">Off<"), "{page}");
+    assert!(
+        !item(&page, "Built-in Audio").unwrap().contains(">Off<"),
+        "{page}"
+    );
     assert_eq!(
         post("/workspaces/blog-site/device", "item=built-in-audio&on=1").0,
         303
@@ -1859,6 +1863,22 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
         303
     );
     assert_eq!(order(), ["built-in-audio"]);
+
+    // Switching a group off takes its devices out of every workspace and
+    // its order; they can't be added until it's on again. Browsers off,
+    // there's no Connect device.
+    assert_eq!(
+        post("/devices/groups", "group=this-computer&action=off").0,
+        303
+    );
+    let page = get("/w/blog-site/devices").2;
+    assert!(order().is_empty(), "{page}");
+    assert!(item(&page, "Built-in Audio").is_none(), "{page}");
+    assert!(page.contains(r#"data-dialog-open="connect-device""#));
+    assert_eq!(post("/devices/groups", "group=browsers&action=off").0, 303);
+    let page = get("/w/blog-site/devices").2;
+    assert!(!page.contains("connect-device"), "{page}");
+    assert!(!page.contains("Add device"), "nothing to add: {page}");
 }
 
 /// Read a stream until `needle` shows up.
