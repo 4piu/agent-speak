@@ -17,8 +17,8 @@ a device and an agent.
 
 ## The pages
 
-- **Activity**: what's playing now and what played recently, with **Skip**
-  and **Stop all**. **See all** opens the full history.
+- **Activity**: what's playing now and what played recently, with
+  **Stop all**. **See all** opens the full history.
 - **Devices**: where speech plays. *This computer* lists its speakers;
   *Browsers* lists phones and other browsers, and **Add phone** adds one.
   Switch each device on or off, and give it tags so agents can address

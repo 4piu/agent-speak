@@ -8,14 +8,12 @@
 {% for target in item.targets %}{% if target.id != skip_device %}<li class="chip">{{ target.label }}</li>{% endif %}{% endfor %}
 </ul>
 {% endif %}
-<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn skip" type="submit">{{ crate::web::pages::icon("skip", 16)|safe }}Skip</button></form>
 </article>
 {% endmacro %}
 {% macro waiting_list(items, label) %}
 <ul class="list-box" aria-label="{{ label }}">
 {% for item in items.iter() %}
-<li class="waiting-line"><span class="two"><span class="quote-line">{{ item.quote }}</span><span class="meta">{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% else if !item.devices.is_empty() %} · {{ item.devices }}{% endif %} · {{ item.result }}</span></span>
-<form method="post" action="/items/{{ item.id }}/skip" hx-post="/items/{{ item.id }}/skip" hx-swap="none" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn small" type="submit">Skip</button></form></li>
+<li class="waiting-line"><span class="two"><span class="quote-line">{{ item.quote }}</span><span class="meta">{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% else if !item.devices.is_empty() %} · {{ item.devices }}{% endif %} · {{ item.result }}</span></span></li>
 {% endfor %}
 </ul>
 {% endmacro %}

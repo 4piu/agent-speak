@@ -26,7 +26,6 @@ use axum::{
 use futures::Stream;
 use serde::Deserialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use uuid::Uuid;
 
 use super::{
     Client,
@@ -130,7 +129,6 @@ pub fn routes(auth: AuthState, setup: AppSetup) -> Router {
         .route("/fragments/stop", get(stop_fragment))
         .route("/stop", post(stop))
         .route("/test", post(test_sentence))
-        .route("/items/{id}/skip", post(skip))
         .route("/static/vendor/webawesome/{*path}", get(webawesome))
         .route("/static/htmx.js", get(htmx_js))
         .route("/static/htmx-sse.js", get(htmx_sse_js))
@@ -267,7 +265,7 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
-/// htmx requests (stop, skip, test) get 204: the feed refreshes the page.
+/// htmx requests (stop, test) get 204: the feed refreshes the page.
 /// Plain form posts go back to where they came from.
 fn done(headers: &HeaderMap, fallback: &str) -> Response {
     if headers.contains_key("hx-request") {
@@ -326,7 +324,6 @@ pub fn icon(name: &str, size: u32) -> String {
         "settings" => {
             r#"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>"#
         }
-        "skip" => r#"<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>"#,
         "chevron-down" => r#"<path d="m6 9 6 6 6-6"/>"#,
         "chevron-right" => r#"<path d="m9 18 6-6-6-6"/>"#,
         "chevron-left" => r#"<path d="m15 18-6-6 6-6"/>"#,
@@ -1321,19 +1318,6 @@ async fn stop(
     let _ = signed_in!(state, client, headers, "/");
     if let Err(error) = state.setup.server.playback().emergency_stop().await {
         tracing::warn!(%error, "stop from the web UI failed");
-    }
-    done(&headers, "/")
-}
-
-async fn skip(
-    State(state): State<AppState>,
-    Extension(client): Extension<Client>,
-    Path(id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Response {
-    let _ = signed_in!(state, client, headers, "/");
-    if let Err(error) = state.setup.server.playback().cancel(id).await {
-        tracing::warn!(%error, "skip from the web UI failed");
     }
     done(&headers, "/")
 }

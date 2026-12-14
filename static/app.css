@@ -369,12 +369,10 @@ form.inline-form { display: contents; }
 .playing-card { background: var(--surface); border: 1px solid var(--accent-border); border-radius: 16px; padding: 22px; display: flex; flex-direction: column; gap: 14px; }
 .playing-card .from { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--accent-strong); }
 .playing-card .from .dot { width: 8px; height: 8px; }
-.playing-card form { align-self: flex-start; }
 /* One height whether something plays or not (the tallest card: a quote at
-   its clamp, chips and Skip), so short items don't make the page jump. */
+   its clamp and chips), so short items don't make the page jump. */
 .now-slot { display: flex; flex-direction: column; gap: 12px; }
-.now-slot > .playing-card, .now-placeholder { box-sizing: border-box; min-height: 270px; }
-.now-slot > .playing-card form { margin-top: auto; }
+.now-slot > .playing-card, .now-placeholder { box-sizing: border-box; min-height: 214px; }
 .now-placeholder { margin: 0; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--control-border); border-radius: 16px; font-size: 15px; color: var(--muted); }
 .muted-name { font-weight: 400; color: var(--muted); }
 .others { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
@@ -399,7 +397,6 @@ form.inline-form { display: contents; }
 .quote.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .show-all { align-self: flex-start; min-height: 32px; padding: 0; border: 0; background: none; font: 500 14px Inter, sans-serif; color: var(--accent); cursor: pointer; }
 .now-from { margin: 0; font-size: 14px; color: var(--muted); }
-.btn.skip { min-height: 44px; padding: 0 16px; gap: 8px; }
 
 /* Lists */
 .list-box { margin: 0; padding: 0; list-style: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }

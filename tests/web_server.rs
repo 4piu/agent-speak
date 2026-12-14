@@ -1254,10 +1254,6 @@ fn the_web_ui_pages_and_their_actions() {
         "",
     );
     assert_eq!(status, 204);
-    assert_eq!(
-        post("/items/00000000-0000-0000-0000-000000000000/skip", "").0,
-        303
-    );
 
     // Connecting an agent shows each tool's command once, with the key.
     let (status, head, page) = post("/agents", "name=laptop-claude");
