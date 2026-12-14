@@ -572,16 +572,6 @@ document.addEventListener("drop", async (event) => {
 
 // Menus (wa-dropdown): an item switches workspace, opens a page or a
 // pop-up, picks files, or adds something to the workspace.
-function go(href) {
-  const main = document.getElementById("app-main");
-  const link = document.createElement("a");
-  link.href = href;
-  link.hidden = true;
-  main.append(link);
-  if (window.htmx) htmx.process(link);
-  link.click();
-  link.remove();
-}
 document.addEventListener("wa-select", (event) => {
   const item = event.detail?.item;
   if (!item) return;
@@ -592,7 +582,8 @@ document.addEventListener("wa-select", (event) => {
     const target = item.value === "/" ? rest : item.value + (rest === "/" ? "" : rest);
     location.assign(target);
   } else if (item.hasAttribute("data-href")) {
-    go(item.value);
+    // A plain load, as switching workspace does: the header changes too.
+    location.assign(item.value);
   } else if (item.dataset.dialogOpen) {
     const dialog = document.getElementById(item.dataset.dialogOpen);
     if (dialog) dialog.open = true;
