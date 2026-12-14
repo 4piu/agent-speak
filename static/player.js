@@ -153,9 +153,20 @@
     // Until the first tap the browser may refuse to play: offer Start.
     const first = wanted && need === "tap" && !playedHere;
     const stuck = wanted && need !== null && !first;
-    byId("start-step").hidden = wanted && !first;
-    byId("listening-step").hidden = !wanted || need !== null;
-    byId("paused-step").hidden = !stuck;
+    const step = !wanted || first ? "start" : stuck ? "paused" : "listening";
+    const root = byId("listen");
+    const was = root.dataset.step;
+    if (was !== step) {
+      // Measured before the change: the round button the card grows from.
+      const circle = was === "start" ? byId("start") : was === "paused" ? byId("resume") : null;
+      const from = circle ? circle.getBoundingClientRect() : null;
+      byId("start-step").hidden = step !== "start";
+      byId("listening-step").hidden = step !== "listening";
+      byId("paused-step").hidden = step !== "paused";
+      root.dataset.step = step;
+      // Drawn for the first time (a load, a page switch): no motion.
+      if (was) moveBetween(step, from);
+    }
     if (stuck) {
       const [title, why] = pausedByUser ? ["Paused", "Paused from the lock screen or headphones."]
         : lostToOtherApp ? ["Paused by your phone", "Another app took over the sound."]
@@ -173,8 +184,44 @@
     const card = document.querySelector("#listen .now-card");
     card.classList.toggle("speaking", speaking);
     if (lastLine !== null) byId("now-line").textContent = lastLine;
+    byId("now-line").classList.toggle("quiet", lastLine === null);
     byId("now-meta").textContent = lastAt === null ? "" : lastAgent + " · " + since(lastAt);
   }
+  // The round button becomes the listening card: the card starts as the
+  // circle, where the circle was, and opens to its own shape while its
+  // words fade in. Going back, the circle eases in. Nothing moves when the
+  // system asks for reduced motion.
+  const EASE = "cubic-bezier(.2, 0, 0, 1)";
+  function moveBetween(step, from) {
+    if (!window.matchMedia || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const steps = { start: "start-step", listening: "listening-step", paused: "paused-step" };
+    const shown = byId(steps[step]);
+    if (!shown.animate) return;
+    const card = shown.querySelector(".now-card");
+    if (step === "listening" && from && card) {
+      const to = card.getBoundingClientRect();
+      // A card shorter than the circle starts scaled up, so it starts as
+      // the whole circle; its words are still hidden then.
+      const scale = Math.max(1, from.height / to.height);
+      const side = Math.min(from.width, to.width) / scale;
+      const x = (to.width - side) / 2, y = Math.max(0, (to.height - side) / 2);
+      const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+      const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+      card.animate([
+        { clipPath: `inset(${y}px ${x}px ${y}px ${x}px round ${side / 2}px)`, transform: `translate(${dx}px, ${dy}px) scale(${scale})` },
+        { clipPath: "inset(0px 0px 0px 0px round 18px)", transform: "none" },
+      ], { duration: 480, easing: "cubic-bezier(.3, 0, .1, 1)" });
+      for (const part of card.children) {
+        part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: 240, easing: "ease-out", fill: "backwards" });
+      }
+      for (const part of [...shown.children].filter((part) => part !== card)) {
+        part.animate([{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], { duration: 260, delay: 200, easing: EASE, fill: "backwards" });
+      }
+      return;
+    }
+    shown.animate([{ opacity: 0, transform: "scale(.96)" }, { opacity: 1, transform: "none" }], { duration: 240, easing: EASE });
+  }
+
   function since(at) {
     const minutes = Math.floor((Date.now() - at) / 60000);
     return speaking || minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago" : "over an hour ago";

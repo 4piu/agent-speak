@@ -587,7 +587,7 @@ summary::-webkit-details-marker { display: none; }
 .shell:has(.listen-page) > .app-header { display: none; }
 /* No pull-to-refresh: a reload would stop the sound. */
 html, body { overscroll-behavior-y: none; }
-main.page.listen-page { max-width: none; padding: 0; }
+main.page.listen-page { display: block; max-width: none; padding: 0; }
 .phone { max-width: 440px; min-height: 100vh; min-height: 100dvh; margin: 0 auto; padding: 32px 24px 32px; display: flex; flex-direction: column; gap: 24px; }
 .phone-views, .phone-view, .phone-step { display: flex; flex-direction: column; gap: 20px; flex: 1 1 auto; }
 .phone-views[hidden], .phone-view[hidden], .phone-step[hidden] { display: none; }
@@ -653,6 +653,7 @@ a.wide-button:hover { color: var(--text); }
 }
 @keyframes bar { from { transform: scaleY(.45); } to { transform: scaleY(1); } }
 .bars span { transform-origin: bottom; }
+.now-line.quiet { opacity: .6; }
 .now-line { margin: 0; font-size: 17px; line-height: 25px; overflow-wrap: anywhere; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 .now-meta { margin: 0; font-size: 14px; color: rgba(255, 255, 255, .85); }
 .now-meta:empty { display: none; }
@@ -1196,6 +1197,11 @@ wa-dialog.board-dialog::part(body) { overflow: hidden; min-height: 0; }
   ::view-transition-group(page) { animation-duration: .2s; animation-timing-function: cubic-bezier(.2, 0, 0, 1); }
   ::view-transition-old(page) { animation: .1s ease-in both page-out; }
   ::view-transition-new(page) { animation: .2s cubic-bezier(.2, 0, 0, 1) both page-in; }
+  /* Between tabs, the page slides the way the tabs lie. */
+  :root[data-slide="next"]::view-transition-old(page) { animation: .14s ease-in both slide-out-left; }
+  :root[data-slide="next"]::view-transition-new(page) { animation: .22s cubic-bezier(.2, 0, 0, 1) both slide-in-right; }
+  :root[data-slide="back"]::view-transition-old(page) { animation: .14s ease-in both slide-out-right; }
+  :root[data-slide="back"]::view-transition-new(page) { animation: .22s cubic-bezier(.2, 0, 0, 1) both slide-in-left; }
   .btn, .icon-btn, .icon-button, .app-nav a, .library-item, .device-toggle, .play-btn, .ws-button, .pill, .option { transition: background-color .15s, color .15s, border-color .15s, box-shadow .15s; }
   .device-card { transition: box-shadow .15s, border-color .15s; }
   .fold-card > summary .chevron, .fold .chevron { transition: transform .2s cubic-bezier(.2, 0, 0, 1); }
@@ -1203,6 +1209,10 @@ wa-dialog.board-dialog::part(body) { overflow: hidden; min-height: 0; }
 }
 @keyframes page-out { to { opacity: 0; } }
 @keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes slide-out-left { to { opacity: 0; transform: translateX(-32px); } }
+@keyframes slide-out-right { to { opacity: 0; transform: translateX(32px); } }
+@keyframes slide-in-right { from { opacity: 0; transform: translateX(32px); } }
+@keyframes slide-in-left { from { opacity: 0; transform: translateX(-32px); } }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px); } }
 
 /* Phone: tighter everywhere, so more fits on the screen. */

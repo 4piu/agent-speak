@@ -59,6 +59,60 @@ function markTab(path = location.pathname) {
     else link.removeAttribute("aria-current");
   }
 }
+// Moving between tabs, the page slides the way the tabs lie: from the
+// right for a tab further along. Set before the swap's view transition,
+// cleared once it has run.
+function slideToward(link) {
+  const links = [...document.querySelectorAll(".app-nav a")];
+  const from = links.findIndex((each) => each.getAttribute("aria-current") === "page");
+  const to = links.indexOf(link);
+  if (from < 0 || to < 0 || from === to) return;
+  document.documentElement.dataset.slide = to > from ? "next" : "back";
+  setTimeout(() => delete document.documentElement.dataset.slide, 600);
+}
+document.addEventListener("click", (event) => {
+  const link = event.target.closest?.(".app-nav a");
+  if (link) slideToward(link);
+}, true);
+
+// Phones: a sideways swipe on the page moves to the next or previous tab.
+// Not from the screen's edges (the browser's own back and forward), in a
+// field, a slider, a drag handle or anything that scrolls sideways, or
+// while a pop-up is open.
+(function swipeTabs() {
+  const phone = matchMedia("(max-width: 899px)");
+  let start = null;
+  function holds(element) {
+    for (let node = element; node && node !== document.body; node = node.parentElement) {
+      if (node.matches("input, textarea, select, wa-slider, wa-switch, [data-grip], pre")) return true;
+      if (node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(node).overflowX)) return true;
+    }
+    return false;
+  }
+  document.addEventListener("touchstart", (event) => {
+    start = null;
+    if (!phone.matches || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const main = event.target.closest?.("#app-main");
+    if (!main || main.querySelector(".listen-page")) return;
+    if (touch.clientX < 24 || touch.clientX > innerWidth - 24 || holds(event.target)) return;
+    start = { x: touch.clientX, y: touch.clientY, at: Date.now() };
+  }, { passive: true });
+  document.addEventListener("touchend", (event) => {
+    const began = start;
+    start = null;
+    if (!began) return;
+    const touch = event.changedTouches[0];
+    const dx = touch.clientX - began.x, dy = touch.clientY - began.y;
+    if (Math.abs(dx) < 70 || Math.abs(dx) < 2 * Math.abs(dy) || Date.now() - began.at > 700) return;
+    if (document.querySelector("dialog[open], wa-dialog[open]")) return;
+    const links = [...document.querySelectorAll(".app-nav a")];
+    const at = links.findIndex((each) => each.getAttribute("aria-current") === "page");
+    const next = at < 0 ? null : links[at + (dx < 0 ? 1 : -1)];
+    if (next) next.click();
+  }, { passive: true });
+})();
+
 let keepScroll = null;
 document.addEventListener("htmx:beforeRequest", (event) => {
   const source = event.detail.elt;
