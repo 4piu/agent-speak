@@ -27,7 +27,6 @@
 <input class="tag-input" name="value" placeholder="Add tag" aria-labelledby="{{ row.anchor }}-tags" maxlength="32" autocapitalize="none" spellcheck="false" data-tag-input>
 </div>
 <div class="popup{% if !row.suggestions.is_empty() %} has-options{% endif %}" role="listbox" aria-label="Tags">
-{% if !row.suggestions.is_empty() %}<span class="heading">Existing tags</span>{% endif %}
 {% for suggestion in row.suggestions %}<button class="option" type="submit" name="pick" value="{{ suggestion.tag }}" role="option" data-tag="{{ suggestion.tag }}"><span class="mono">{{ suggestion.tag }}</span><span class="uses">{{ suggestion.uses }}</span></button>{% endfor %}
 <button class="option create" type="submit" role="option" data-create hidden>Create tag “<span class="mono" data-create-name></span>”</button>
 </div>

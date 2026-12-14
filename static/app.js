@@ -246,9 +246,13 @@ document.addEventListener("input", (event) => {
   const create = field.querySelector("[data-create]");
   create.hidden = !typed || exact;
   field.querySelector("[data-create-name]").textContent = typed;
-  const heading = popup.querySelector(".heading");
-  if (heading) heading.hidden = shown === 0;
   popup.classList.toggle("has-options", shown > 0 || !create.hidden);
+});
+
+// Pressing a suggestion keeps focus in the field (Safari doesn't focus a
+// pressed button), so the list stays open and the click picks the tag.
+document.addEventListener("pointerdown", (event) => {
+  if (event.target.closest?.(".tag-field .option")) event.preventDefault();
 });
 
 // Devices stays live: the feed says "devices" within a second of a change,
