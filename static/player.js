@@ -131,7 +131,7 @@
     if (!paused) pausedSince = null;
     const on = listening();
     if (listenLink) {
-      const label = on ? "Listen page: listening" : "Listen page";
+      const label = say(on ? "listen-page-on" : "listen-page");
       listenLink.classList.toggle("on", on);
       listenLink.setAttribute("aria-label", label);
       listenLink.title = label;
@@ -169,17 +169,17 @@
       if (was) moveBetween(step, from);
     }
     if (stuck) {
-      const [title, why] = pausedByUser ? ["Paused", "Paused from the lock screen or headphones."]
-        : lostToOtherApp ? ["Paused by your phone", "Another app took over the sound."]
-        : playRefused ? ["Paused", "The browser stopped the sound until you tap."]
-        : ["Paused by your phone", "The sound stopped."];
-      byId("pause-title").textContent = title;
-      byId("pause-why").textContent = why;
+      const [title, why] = pausedByUser ? ["paused", "why-system-controls"]
+        : lostToOtherApp ? ["paused-by-phone", "why-other-app"]
+        : playRefused ? ["paused", "why-needs-tap"]
+        : ["paused-by-phone", "why-stopped"];
+      byId("pause-title").textContent = say(title);
+      byId("pause-why").textContent = say(why);
     }
     const connected = pc && pc.connectionState === "connected";
     const state = pc ? pc.connectionState : null;
-    byId("connection").textContent = !pc ? "Not connected" : connected ? "Good"
-      : state === "failed" ? "Lost" : state === "disconnected" ? "Reconnecting" : "Connecting";
+    byId("connection").textContent = say(!pc ? "not-connected" : connected ? "connection-good"
+      : state === "failed" ? "connection-lost" : state === "disconnected" ? "reconnecting" : "connecting");
   }
 
   // ---- This browser's card ------------------------------------------------------
@@ -191,19 +191,19 @@
     const on = listening();
     const connected = pc && pc.connectionState === "connected";
     const link = pc ? pc.connectionState : null;
-    const words = !on ? "Not listening" : !pc ? "Connecting" : connected ? "Listening"
-      : link === "disconnected" ? "Reconnecting" : "Connecting";
+    const words = say(!on ? "not-listening" : !pc ? "connecting" : connected ? "listening"
+      : link === "disconnected" ? "reconnecting" : "connecting");
     for (const card of cards) {
       card.classList.toggle("off", !on);
       card.classList.toggle("speaking", on && speaking);
       card.querySelector("[data-now-state]").textContent = words;
       card.querySelector("[data-listen-link]").hidden = on;
       const line = card.querySelector("[data-now-line]");
-      const text = on && lastLine !== null ? lastLine : "Nothing yet";
+      const text = on && lastLine !== null ? lastLine : say("nothing-yet");
       if (line.textContent !== text) {
         line.textContent = text;
         line.classList.add("clamped");
-        card.querySelector("[data-now-more]").textContent = "Show all";
+        card.querySelector("[data-now-more]").textContent = say("show-all");
       }
       line.classList.toggle("quiet", !on || lastLine === null || !speaking);
       line.hidden = !on;
@@ -230,7 +230,7 @@
     if (!more) return;
     const line = more.closest("[data-now-card]").querySelector("[data-now-line]");
     const open = line.classList.toggle("clamped") === false;
-    more.textContent = open ? "Show less" : "Show all";
+    more.textContent = say(open ? "show-less" : "show-all");
   });
   // The round button becomes the listening card: the card starts as the
   // circle, where the circle was, and opens to its own shape while its
@@ -332,7 +332,13 @@
 
   function since(at) {
     const minutes = Math.floor((Date.now() - at) / 60000);
-    return speaking || minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago" : "over an hour ago";
+    if (speaking || minutes < 1) return say("just-now");
+    if (minutes >= 60) return say("over-an-hour-ago");
+    try {
+      return new Intl.RelativeTimeFormat(document.documentElement.lang || undefined, { style: "short" }).format(-minutes, "minute");
+    } catch (_) {
+      return say("minutes-ago", { minutes });
+    }
   }
 
   // What this device is playing, while the view is showing and listening.
@@ -363,7 +369,7 @@
 
   function showLog() {
     const dialog = byId("log-dialog");
-    if (dialog && dialog.open) byId("listen-log").textContent = log.length ? log.join("\n") : "Nothing yet.";
+    if (dialog && dialog.open) byId("listen-log").textContent = log.length ? log.join("\n") : say("log-empty");
   }
 
   // Start here: the tap unlocks sound; a device switched off is switched

@@ -1,23 +1,23 @@
 {% extends "app.html" %}
-{% block title %}History · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("history") }} · Agent Speak{% endblock %}
 {% block main %}
 <main class="page">
-<a class="link-back" href="{{ shell.href("") }}">{{ crate::web::pages::icon("chevron-left", 16)|safe }}Activity</a>
-<h1 class="visually-hidden">History</h1>
-<div class="pills" role="group" aria-label="Show">
-<a class="pill" href="{{ shell.href("history") }}" aria-current="{% if only_problems %}false{% else %}true{% endif %}">Everything</a>
-<a class="pill" href="{{ shell.href("history") }}?show=not-played" aria-current="{% if only_problems %}true{% else %}false{% endif %}">Didn't play</a>
+<a class="link-back" href="{{ shell.href("") }}">{{ crate::web::pages::icon("chevron-left", 16)|safe }}{{ crate::t("nav-activity") }}</a>
+<h1 class="visually-hidden">{{ crate::t("history") }}</h1>
+<div class="pills" role="group" aria-label="{{ crate::t("history-show") }}">
+<a class="pill" href="{{ shell.href("history") }}" aria-current="{% if only_problems %}false{% else %}true{% endif %}">{{ crate::t("history-everything") }}</a>
+<a class="pill" href="{{ shell.href("history") }}?show=not-played" aria-current="{% if only_problems %}true{% else %}false{% endif %}">{{ crate::t("history-not-played") }}</a>
 </div>
-{% if items.is_empty() %}<p class="empty">Nothing here.</p>{% else %}
+{% if items.is_empty() %}<p class="empty">{{ crate::t("history-empty") }}</p>{% else %}
 <ol class="list-box history-list">
 {% for item in items %}
 <li><details>
 <summary><span class="time">{{ crate::web::pages::time_tag(item.at, "clock")|safe }}</span><span class="line">{{ item.line() }}</span><span class="result{% if item.problem %} problem{% endif %}">{{ item.result }}</span></summary>
 <dl class="facts">
-{% if item.speech %}{% if let Some(text) = item.text %}<dt>Said</dt><dd>{{ text }}</dd>{% endif %}{% endif %}
-<dt>From</dt><dd>{{ item.agent }}</dd>
-<dt>Sent to</dt><dd>{{ item.sent_to }}</dd>
-{% if let Some(reason) = item.reason %}<dt>Why</dt><dd>{{ reason|capitalize }}.{% if let Some(error) = item.error %}<span class="detail">{{ error }}</span>{% endif %}</dd>{% endif %}
+{% if item.speech %}{% if let Some(text) = item.text %}<dt>{{ crate::t("history-said") }}</dt><dd>{{ text }}</dd>{% endif %}{% endif %}
+<dt>{{ crate::t("history-from") }}</dt><dd>{{ item.agent }}</dd>
+<dt>{{ crate::t("history-sent-to") }}</dt><dd>{{ item.sent_to }}</dd>
+{% if let Some(reason) = item.reason_sentence %}<dt>{{ crate::t("history-why") }}</dt><dd>{{ reason }}{% if let Some(error) = item.error %}<span class="detail">{{ error }}</span>{% endif %}</dd>{% endif %}
 </dl>
 </details></li>
 {% endfor %}

@@ -1,49 +1,49 @@
 {% extends "app.html" %}
 {% import "macros.html" as macros %}
 {% import "dialogs.html" as dialogs %}
-{% block title %}Agents · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("nav-agents") }} · Agent Speak{% endblock %}
 {% block main %}
 <main class="page agents">
-<h1 class="visually-hidden">Agents</h1>
+<h1 class="visually-hidden">{{ crate::t("nav-agents") }}</h1>
 
-<ul class="device-cards" aria-label="Agents in {{ shell.name }}">
+<ul class="device-cards" aria-label="{{ crate::t1("agents-in", "workspace", shell.name.clone()) }}">
 {% for agent in agents %}
 <li class="device-card">
 <div class="device-row">
 <button class="device-toggle" type="button" data-dialog="open dlg-{{ agent.anchor }}" aria-haspopup="dialog">
 <span class="tile large">{{ crate::web::pages::icon("key", 20)|safe }}</span>
-<span class="device-text"><span class="device-title"><span class="name">{{ agent.name }}</span>{% if agent.locked %}<span class="lock" title="Limited to {{ shell.name }}" aria-label="Limited to {{ shell.name }}">{{ crate::web::pages::icon("lock", 14)|safe }}</span>{% endif %}</span><span class="device-sub">{{ agent.last }}</span></span>
+<span class="device-text"><span class="device-title"><span class="name">{{ agent.name }}</span>{% if agent.locked %}<span class="lock" title="{{ crate::t1("agents-limited", "workspace", shell.name.clone()) }}" aria-label="{{ crate::t1("agents-limited", "workspace", shell.name.clone()) }}">{{ crate::web::pages::icon("lock", 14)|safe }}</span>{% endif %}</span><span class="device-sub">{{ agent.last }}</span></span>
 </button>
-{% if agent.locked %}<span class="icon-btn" aria-hidden="true"></span>{% else %}<form method="post" action="{{ shell.action("agent") }}"><input type="hidden" name="item" value="{{ agent.name }}"><input type="hidden" name="on" value="0"><button class="icon-btn" type="submit" aria-label="Remove {{ agent.name }} from {{ shell.name }}" title="Remove from workspace">{{ crate::web::pages::icon("x", 18)|safe }}</button></form>{% endif %}
+{% if agent.locked %}<span class="icon-btn" aria-hidden="true"></span>{% else %}<form method="post" action="{{ shell.action("agent") }}"><input type="hidden" name="item" value="{{ agent.name }}"><input type="hidden" name="on" value="0"><button class="icon-btn" type="submit" aria-label="{{ crate::t2("devices-remove-from", "device", agent.name.clone(), "workspace", shell.name.clone()) }}" title="{{ crate::t("devices-remove-tip") }}">{{ crate::web::pages::icon("x", 18)|safe }}</button></form>{% endif %}
 </div>
 </li>
 {% endfor %}
 <li class="device-card" id="guests">
 <div class="device-row">
 <span class="device-toggle static"><span class="tile large">{{ crate::web::pages::icon("user", 20)|safe }}</span>
-<span class="device-text"><span class="device-title"><span class="name" id="guests-label">Anonymous agents</span><span class="info" title="MCP clients that send no authentication header." aria-label="About anonymous agents" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><span class="device-sub">No key</span></span></span>
+<span class="device-text"><span class="device-title"><span class="name" id="guests-label">{{ crate::t("agents-anonymous") }}</span><span class="info" title="{{ crate::t("agents-anonymous-info") }}" aria-label="{{ crate::t("agents-anonymous-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><span class="device-sub">{{ crate::t("agents-no-key") }}</span></span></span>
 <form method="post" action="{{ shell.action("guests") }}"><input type="hidden" name="on" value="{% if guests %}1{% else %}0{% endif %}"><wa-switch data-bind="on" aria-labelledby="guests-label"{% if guests %} checked{% endif %}></wa-switch></form>
 </div>
 </li>
 </ul>
 
 <div class="list-actions">
-{% if others.is_empty() %}<button class="btn" type="button" data-dialog-open="connect-agent" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}Add agent</button>{% else %}
+{% if others.is_empty() %}<button class="btn" type="button" data-dialog-open="connect-agent" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("agents-add") }}</button>{% else %}
 <wa-dropdown class="add-menu" placement="bottom-start">
-<button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}Add agent</button>
+<button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("agents-add") }}</button>
 {% for agent in others %}<wa-dropdown-item value="{{ agent.name }}" data-post="{{ shell.action("agent") }}" data-field="item">{{ agent.name }}<span class="menu-detail" slot="details">{{ agent.last }}</span></wa-dropdown-item>
 {% endfor %}<div class="menu-separator" role="separator"></div>
-<wa-dropdown-item value="connect" data-dialog-open="connect-agent">{{ crate::web::pages::icon("key", 16)|safe }}Connect agent…</wa-dropdown-item>
+<wa-dropdown-item value="connect" data-dialog-open="connect-agent">{{ crate::web::pages::icon("key", 16)|safe }}{{ crate::t("agents-connect-menu") }}</wa-dropdown-item>
 </wa-dropdown>{% endif %}
 </div>
 
 {% for agent in agents %}{% call dialogs::agent(agent, "agents", shell.base, rename_error) %}{% endcall %}{% endfor %}
 {% call dialogs::connect_agent(shell.base, asking, error) %}{% endcall %}
 {% if let Some(name) = connected %}
-<wa-dialog light-dismiss id="agent-connected" class="item-dialog wide" label="Connect “{{ name }}”" open>
-<p>Run on the agent's machine:</p>
-{% call macros::command_set(commands, "Agent tool") %}{% endcall %}
-<p class="note">Includes a secret key, shown once.</p>
+<wa-dialog light-dismiss id="agent-connected" class="item-dialog wide" label="{{ crate::t1("agents-connect-named", "name", name.clone()) }}" open>
+<p>{{ crate::t("agents-run-on-machine") }}</p>
+{% call macros::command_set(commands, crate::t("agent-tool")) %}{% endcall %}
+<p class="note">{{ crate::t("agents-secret-once") }}</p>
 </wa-dialog>
 {% endif %}
 </main>

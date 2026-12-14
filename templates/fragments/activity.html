@@ -3,9 +3,9 @@
 <article class="playing-card">
 <p class="from"><span class="dot{% if item.playing %} playing{% else %} offline{% endif %}"></span>{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% endif %}</p>
 <p class="quote clamped" data-clamp>{{ item.quote }}</p>
-<button class="show-all" type="button" data-show-all hidden>Show all</button>
+<button class="show-all" type="button" data-show-all hidden>{{ crate::t("js-show-all") }}</button>
 {% if item.targets.len() > 1 || skip_device.is_empty() && !item.targets.is_empty() %}
-<ul class="chips" aria-label="{% if skip_device.is_empty() %}Playing on{% else %}Also on{% endif %}">
+<ul class="chips" aria-label="{% if skip_device.is_empty() %}{{ crate::t("activity-playing-on") }}{% else %}{{ crate::t("activity-also-on") }}{% endif %}">
 {% for target in item.targets %}{% if target.id != skip_device %}<li class="chip">{{ target.label }}</li>{% endif %}{% endfor %}
 </ul>
 {% endif %}
@@ -20,40 +20,40 @@
 {% endmacro %}
 {% if let Some(here) = view.here %}
 <section class="section" aria-labelledby="here-heading">
-<h2 id="here-heading" title="{{ here.label }}"><span>This browser</span><span class="muted-name">· {{ here.label }}</span></h2>
+<h2 id="here-heading" title="{{ here.label }}"><span>{{ crate::t("this-browser") }}</span><span class="muted-name">· {{ here.label }}</span></h2>
 {% call now::card() %}{% endcall %}
-{% if !here.waiting.is_empty() %}{% call waiting_list(here.waiting, "Waiting here") %}{% endcall %}{% endif %}
+{% if !here.waiting.is_empty() %}{% call waiting_list(here.waiting, crate::t("activity-waiting-here")) %}{% endcall %}{% endif %}
 </section>
 <details class="others" id="others" data-remember-open>
-<summary><span class="chevron">{{ crate::web::pages::icon("chevron-right", 18)|safe }}</span><span>Other devices <span class="muted-name">· {{ view.others_summary() }}</span></span></summary>
-{% if view.playing.is_empty() && view.waiting.is_empty() %}<p class="empty">Nothing playing.</p>{% endif %}
+<summary><span class="chevron">{{ crate::web::pages::icon("chevron-right", 18)|safe }}</span><span>{{ crate::t("activity-other-devices") }} <span class="muted-name">· {{ view.others_summary() }}</span></span></summary>
+{% if view.playing.is_empty() && view.waiting.is_empty() %}<p class="empty">{{ crate::t("nothing-playing") }}</p>{% endif %}
 {% let all_others = view.playing.iter().chain(view.waiting.iter()).collect::<Vec<_>>() %}
-{% if !all_others.is_empty() %}{% call waiting_list(all_others, "Other devices") %}{% endcall %}{% endif %}
+{% if !all_others.is_empty() %}{% call waiting_list(all_others, crate::t("activity-other-devices")) %}{% endcall %}{% endif %}
 </details>
 {% else %}
 <section class="section" aria-labelledby="now-heading">
-<h2 id="now-heading">Playing</h2>
+<h2 id="now-heading">{{ crate::t("activity-playing") }}</h2>
 <div class="now-slot">
 {% for item in view.playing %}{% call card(item, "") %}{% endcall %}{% endfor %}
-{% if view.playing.is_empty() %}<p class="now-placeholder">Nothing playing.</p>{% endif %}
+{% if view.playing.is_empty() %}<p class="now-placeholder">{{ crate::t("nothing-playing") }}</p>{% endif %}
 </div>
-{% if !view.waiting.is_empty() %}{% call waiting_list(view.waiting, "Waiting") %}{% endcall %}{% endif %}
+{% if !view.waiting.is_empty() %}{% call waiting_list(view.waiting, crate::t("activity-waiting")) %}{% endcall %}{% endif %}
 </section>
 {% endif %}
 {% if !view.attention.is_empty() %}
 <section class="section" aria-labelledby="attention-heading">
-<h2 id="attention-heading">Needs attention</h2>
+<h2 id="attention-heading">{{ crate::t("activity-attention") }}</h2>
 {% for row in view.attention %}
-<div class="attention-line"><span class="dot attention"></span><span class="what">{{ row.label }} is paused</span><a href="{{ view.base }}/devices?open={{ row.anchor }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">See device</a></div>
+<div class="attention-line"><span class="dot attention"></span><span class="what">{{ crate::t1("activity-device-paused", "device", row.label.clone()) }}</span><a href="{{ view.base }}/devices?open={{ row.anchor }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("activity-see-device") }}</a></div>
 {% endfor %}
 </section>
 {% endif %}
 <section class="section" aria-labelledby="recent-heading">
-<div class="section-head"><h2 id="recent-heading">Recent</h2><a class="link-more" href="{{ view.base }}/history" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">See all{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
-{% if view.recent.is_empty() %}<p class="empty">Nothing yet.</p>{% else %}
+<div class="section-head"><h2 id="recent-heading">{{ crate::t("activity-recent") }}</h2><a class="link-more" href="{{ view.base }}/history" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("see-all") }}{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a></div>
+{% if view.recent.is_empty() %}<p class="empty">{{ crate::t("js-log-empty") }}</p>{% else %}
 <ul class="timeline">
 {% for item in view.recent %}
-<li><span class="time">{{ crate::web::pages::time_tag(item.at, "clock")|safe }}</span><span>{{ item.summary() }}{% if !item.devices.is_empty() %} · {{ item.devices }}{% endif %}{% if item.problem %} · <span class="amber"{% if let Some(error) = item.error %} title="{{ error }}"{% endif %}><strong>{{ item.result }}</strong>{% if let Some(reason) = item.reason %}: {{ reason }}{% endif %}</span>{% else if item.result == "Stopped" %} · {{ item.result }}{% endif %}</span></li>
+<li><span class="time">{{ crate::web::pages::time_tag(item.at, "clock")|safe }}</span><span>{{ item.summary() }}{% if !item.devices.is_empty() %} · {{ item.devices }}{% endif %}{% if item.problem %} · <span class="amber"{% if let Some(error) = item.error %} title="{{ error }}"{% endif %}><strong>{{ item.result }}</strong>{% if let Some(reason) = item.reason %}{{ crate::t1("reason-joined", "reason", reason.clone()) }}{% endif %}</span>{% else if item.stopped %} · {{ item.result }}{% endif %}</span></li>
 {% endfor %}
 </ul>
 {% endif %}

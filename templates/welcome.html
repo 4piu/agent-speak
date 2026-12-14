@@ -1,31 +1,31 @@
 {% extends "app.html" %}
 {% import "macros.html" as macros %}
-{% block title %}Activity · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("nav-activity") }} · Agent Speak{% endblock %}
 {% block main %}
 <main class="page welcome">
-<h1>Let's get your agents talking</h1>
+<h1>{{ crate::t("welcome-title") }}</h1>
 <ol class="steps">
 {% for step in steps %}
 <li class="step{% if step.active %} active{% endif %}{% if step.done %} done{% endif %}">
 <span class="step-number" aria-hidden="true">{% if step.done %}{{ crate::web::pages::icon("check", 18)|safe }}{% else %}{{ step.number }}{% endif %}</span>
 <div class="step-body">
-<h2>{{ step.title }}{% if step.done %} <span class="visually-hidden">(done)</span>{% endif %}</h2>
+<h2>{{ step.title }}{% if step.done %} <span class="visually-hidden">({{ crate::t("welcome-done") }})</span>{% endif %}</h2>
 {% if step.number == 1 %}
 <div class="actions">
-<button class="btn tall{% if step.active %} primary{% endif %}" type="button" data-this-browser-on hidden>Listen in this browser</button>
-<form method="post" action="/devices/add" hx-boost="false"><button class="btn tall" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}Connect device</button></form>
+<button class="btn tall{% if step.active %} primary{% endif %}" type="button" data-this-browser-on hidden>{{ crate::t("listen-in-browser") }}</button>
+<form method="post" action="/devices/add" hx-boost="false"><button class="btn tall" type="submit">{{ crate::web::pages::icon("qr", 16)|safe }}{{ crate::t("welcome-connect-device") }}</button></form>
 </div>
 {% else %}
 <div class="actions">
-<a class="btn tall{% if step.active %} primary{% endif %}" href="/agents?connect=1">{{ crate::web::pages::icon("key", 16)|safe }}With a key</a>
-<form method="post" action="/agents/guests"><input type="hidden" name="on" value="1"><input type="hidden" name="from" value="setup"><button class="btn tall" type="submit">Without a key</button></form>
-{% if !reachable_from_network %}<span class="info" title="Any agent on this computer can then make it speak." aria-label="About agents without a key" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>{% endif %}
+<a class="btn tall{% if step.active %} primary{% endif %}" href="/agents?connect=1">{{ crate::web::pages::icon("key", 16)|safe }}{{ crate::t("welcome-with-key") }}</a>
+<form method="post" action="/agents/guests"><input type="hidden" name="on" value="1"><input type="hidden" name="from" value="setup"><button class="btn tall" type="submit">{{ crate::t("welcome-without-key") }}</button></form>
+{% if !reachable_from_network %}<span class="info" title="{{ crate::t("welcome-keyless-info") }}" aria-label="{{ crate::t("welcome-keyless-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>{% endif %}
 </div>
-{% if reachable_from_network %}<p class="note">Without a key, anyone on your network can make this server speak.</p>{% endif %}
+{% if reachable_from_network %}<p class="note">{{ crate::t("welcome-keyless-network") }}</p>{% endif %}
 {% if !keyless.is_empty() %}
 <div class="keyless">
-<p>Run on the agent's machine:</p>
-{% call macros::command_set(keyless, "Agent tool") %}{% endcall %}
+<p>{{ crate::t("agents-run-on-machine") }}</p>
+{% call macros::command_set(keyless, crate::t("agent-tool")) %}{% endcall %}
 </div>
 {% endif %}
 {% endif %}
@@ -34,9 +34,9 @@
 {% endfor %}
 </ol>
 <div class="welcome-test">
-<form method="post" action="{{ shell.base }}/test" hx-post="{{ shell.base }}/test" hx-target="#test-result" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="btn tall" type="submit">{{ crate::web::pages::icon("play", 16)|safe }}Play test</button></form>
+<form method="post" action="{{ shell.base }}/test" hx-post="{{ shell.base }}/test" hx-target="#test-result" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="btn tall" type="submit">{{ crate::web::pages::icon("play", 16)|safe }}{{ crate::t("play-test") }}</button></form>
 <span class="test-result" id="test-result" role="status"></span>
-<form class="skip-setup" method="post" action="/setup/skip"><button class="btn quiet" type="submit">Skip setup</button></form>
+<form class="skip-setup" method="post" action="/setup/skip"><button class="btn quiet" type="submit">{{ crate::t("welcome-skip") }}</button></form>
 </div>
 </main>
 {% endblock %}

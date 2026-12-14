@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "listen_view.html" as lv %}
-{% block title %}Listen · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("listen-title") }} · Agent Speak{% endblock %}
 {% block body %}
 <div class="phone">
 {% if let Some(device) = device %}
@@ -11,66 +11,66 @@
 
 {% else if signed_in %}
 <header class="phone-head">{% include "brand.html" %}{% call lv::head_actions(can_manage, "/activity") %}{% endcall %}</header>
-<h1 class="phone-title">Listen on this device</h1>
+<h1 class="phone-title">{{ crate::t("listen-here-title") }}</h1>
 <form class="phone-form" method="post" action="/listen/device">
 <div class="phone-card fields">
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <div class="field">
-<label class="field-label" for="name">Name</label>
+<label class="field-label" for="name">{{ crate::t("field-name") }}</label>
 <input class="phone-input mono" id="name" name="name" autocapitalize="none" spellcheck="false" required maxlength="64" placeholder="kitchen-ipad" value="{{ name }}">
-<p class="hint">Agents see this name.</p>
+<p class="hint">{{ crate::t("listen-name-hint") }}</p>
 </div>
 {% if !known_tags.is_empty() %}
 <details class="add-tags">
-<summary>Add tags{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
+<summary>{{ crate::t("listen-add-tags") }}{{ crate::web::pages::icon("chevron-down", 16)|safe }}</summary>
 <div class="chips">{% for tag in known_tags %}<label class="tag-pick"><input class="visually-hidden" type="checkbox" name="tags" value="{{ tag }}"><span>{{ crate::web::pages::icon("plus", 14)|safe }}{{ tag }}{{ crate::web::pages::icon("x", 14)|safe }}</span></label>{% endfor %}</div>
 </details>
 {% endif %}
 </div>
-<button class="wide-button primary" type="submit">Listen</button>
+<button class="wide-button primary" type="submit">{{ crate::t("listen-start") }}</button>
 </form>
 
 {% else if with_code %}
 <header class="phone-head">{% include "brand.html" %}{% call lv::head_actions(false, "/activity") %}{% endcall %}</header>
-<h1 class="phone-title">Use a code</h1>
+<h1 class="phone-title">{{ crate::t("listen-use-code") }}</h1>
 <form class="phone-form" method="post" action="/listen/code">
 <div class="phone-card fields">
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <div class="field">
-<label class="field-label" for="code">Code</label>
+<label class="field-label" for="code">{{ crate::t("listen-code") }}</label>
 <input class="phone-input mono" id="code" name="code" autocapitalize="characters" autocomplete="one-time-code" spellcheck="false" required placeholder="XXXXX-XXXXX">
-<p class="hint">From "Add device" on a signed-in screen.</p>
+<p class="hint">{{ crate::t("listen-code-hint") }}</p>
 </div>
 <div class="field">
-<label class="field-label" for="name">Name</label>
+<label class="field-label" for="name">{{ crate::t("field-name") }}</label>
 <input class="phone-input mono" id="name" name="name" autocapitalize="none" spellcheck="false" required maxlength="64" placeholder="kitchen-ipad" value="{{ name }}">
-<p class="hint">Agents see this name.</p>
+<p class="hint">{{ crate::t("listen-name-hint") }}</p>
 </div>
 </div>
-<button class="wide-button primary" type="submit">Listen</button>
+<button class="wide-button primary" type="submit">{{ crate::t("listen-start") }}</button>
 </form>
-<a class="text-link" href="/listen">Sign in instead</a>
+<a class="text-link" href="/listen">{{ crate::t("listen-sign-in-instead") }}</a>
 
 {% else %}
 <header class="phone-head">{% include "brand.html" %}{% call lv::head_actions(false, "/activity") %}{% endcall %}</header>
-<h1 class="phone-title">Sign in</h1>
+<h1 class="phone-title">{{ crate::t("sign-in") }}</h1>
 <form class="phone-form" method="post" action="/login">
 <input type="hidden" name="next" value="/listen">
 <div class="phone-card fields">
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 {% if let Some(account) = account %}<input type="text" name="name" value="{{ account }}" autocomplete="username" hidden>{% else %}<div class="field">
-<label class="field-label" for="username">Username</label>
+<label class="field-label" for="username">{{ crate::t("field-username") }}</label>
 <input class="phone-input" id="username" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required>
 </div>{% endif %}
 <div class="field">
-<label class="field-label" for="password">Password</label>
+<label class="field-label" for="password">{{ crate::t("field-password") }}</label>
 <input class="phone-input" id="password" name="password" type="password" autocomplete="current-password" required>
 </div>
 </div>
-<button class="wide-button primary" type="submit">Sign in</button>
+<button class="wide-button primary" type="submit">{{ crate::t("sign-in") }}</button>
 </form>
-<div class="or" aria-hidden="true"><span></span>or<span></span></div>
-<a class="wide-button" href="/listen?with=code">{{ crate::web::pages::icon("qr", 20)|safe }}Use a code</a>
+<div class="or" aria-hidden="true"><span></span>{{ crate::t("listen-or") }}<span></span></div>
+<a class="wide-button" href="/listen?with=code">{{ crate::web::pages::icon("qr", 20)|safe }}{{ crate::t("listen-use-code") }}</a>
 {% endif %}
 </div>
 <script src="{{ crate::web::asset("listen.js") }}"></script>

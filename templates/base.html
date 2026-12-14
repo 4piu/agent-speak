@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{ crate::web::i18n::current() }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{% block title %}Agent Speak{% endblock %}</title>
+<script type="application/json" id="messages">{{ crate::web::i18n::script_messages()|safe }}</script>
 <script src="{{ crate::web::asset("theme.js") }}"></script>
 <link rel="icon" href="{{ crate::web::asset("icon.svg") }}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">

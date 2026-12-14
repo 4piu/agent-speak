@@ -1,21 +1,21 @@
 {% extends "base.html" %}
-{% block title %}Sign in · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("sign-in") }} · Agent Speak{% endblock %}
 {% block body %}
 <div class="center">
 {% include "brand.html" %}
 <form class="card" method="post" action="/login">
-<h1>Sign in</h1>
+<h1>{{ crate::t("sign-in") }}</h1>
 {% if let Some(message) = error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 {% if let Some(account) = account %}<input type="text" name="name" value="{{ account }}" autocomplete="username" hidden>{% else %}<div class="field">
-<label for="name">Username</label>
+<label for="name">{{ crate::t("field-username") }}</label>
 <input class="input" id="name" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{{ name }}">
 </div>{% endif %}
 <div class="field">
-<label for="password">Password</label>
+<label for="password">{{ crate::t("field-password") }}</label>
 <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
 </div>
-<button class="button primary" type="submit">Sign in</button>
-<p class="note">Forgot the password? Run <code>agent-speak user password</code> on the server.</p>
+<button class="button primary" type="submit">{{ crate::t("sign-in") }}</button>
+<p class="note">{{ crate::t("signin-forgot-before") }} <code>agent-speak user password</code> {{ crate::t("signin-forgot-after") }}</p>
 </form>
 {% include "theme_switch.html" %}
 </div>

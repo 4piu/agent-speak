@@ -379,7 +379,7 @@ pub async fn login(
             LoginPage {
                 name: &form.name,
                 account: account.clone(),
-                error: Some(format!("Too many attempts. Try again in {seconds} s.")),
+                error: Some(crate::t1("error-too-many", "seconds", seconds)),
             },
         );
         response
@@ -444,9 +444,9 @@ pub async fn login(
                     name: &form.name,
                     account: account.clone(),
                     error: Some(if account.is_some() {
-                        "Wrong password.".into()
+                        crate::t("error-wrong-password-only")
                     } else {
-                        "Wrong username or password.".into()
+                        crate::t("error-wrong-user-or-password")
                     }),
                 },
             )

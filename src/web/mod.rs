@@ -11,6 +11,7 @@
 //! 4. **security headers** on every response, and no CORS.
 
 pub mod auth;
+pub mod i18n;
 pub mod listen;
 pub mod pages;
 pub mod scope;
@@ -502,6 +503,7 @@ pub fn router(
         .fallback(not_found);
     Router::new()
         .fallback_service(app)
+        .layer(middleware::from_fn(i18n::scope))
         .layer(middleware::from_fn(versioned))
         .layer(DefaultBodyLimit::max(MAXIMUM_BODY_BYTES))
         .layer(middleware::from_fn_with_state(

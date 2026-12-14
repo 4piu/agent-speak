@@ -7,8 +7,10 @@ function localTimes(root) {
   const now = new Date();
   const sameDay = (a, b) => a.toDateString() === b.toDateString();
   const yesterday = new Date(now.getTime() - 86400000);
-  const clock = (date) => date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }).replace(/\s/g, "\u00a0");
-  const day = (date) => date.toLocaleDateString([], { day: "numeric", month: "short" });
+  // In the page's language, as its words are.
+  const language = document.documentElement.lang || undefined;
+  const clock = (date) => date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" }).replace(/\s/g, "\u00a0");
+  const day = (date) => date.toLocaleDateString(language, { day: "numeric", month: "short" });
   for (const element of root.querySelectorAll("time[data-format]")) {
     const date = new Date(element.getAttribute("datetime"));
     if (isNaN(date)) continue;
@@ -17,11 +19,11 @@ function localTimes(root) {
     if (format === "date") text = day(date);
     else if (format === "day") {
       // A log line: always the time too ("Yesterday" alone says little).
-      text = (sameDay(date, now) ? "Today" : sameDay(date, yesterday) ? "Yesterday" : day(date))
+      text = (sameDay(date, now) ? say("today") : sameDay(date, yesterday) ? say("yesterday") : day(date))
         + "\u00a0" + clock(date);
     } else text = sameDay(date, now) ? clock(date) : day(date) + " " + clock(date);
     element.textContent = text;
-    element.title = date.toLocaleString();
+    element.title = date.toLocaleString(language);
   }
 }
 
@@ -266,8 +268,8 @@ document.addEventListener("click", (event) => {
     const copied = () => {
       copy.querySelector("[data-copy-icon]").hidden = true;
       copy.querySelector("[data-copied-icon]").hidden = false;
-      copy.setAttribute("aria-label", "Copied");
-      set.querySelector("[data-copy-status]").textContent = "Copied";
+      copy.setAttribute("aria-label", say("copied"));
+      set.querySelector("[data-copy-status]").textContent = say("copied");
     };
     // The Clipboard API exists only on https and localhost; a server
     // reached over plain http on the LAN gets the older copy command.
@@ -277,7 +279,7 @@ document.addEventListener("click", (event) => {
       range.selectNodeContents(shown);
       getSelection().removeAllRanges();
       getSelection().addRange(range);
-      set.querySelector("[data-copy-status]").textContent = "Press Ctrl+C to copy";
+      set.querySelector("[data-copy-status]").textContent = say("press-to-copy");
     };
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(shown.textContent).then(copied, fallback);
@@ -291,7 +293,7 @@ document.addEventListener("click", (event) => {
   if (showAll) {
     const quote = showAll.parentElement.querySelector("[data-clamp]");
     const open = quote.classList.toggle("clamped") === false;
-    showAll.textContent = open ? "Show less" : "Show all";
+    showAll.textContent = say(open ? "show-less" : "show-all");
     return;
   }
 
@@ -329,7 +331,7 @@ function resetCopy(set) {
   if (!copy) return;
   copy.querySelector("[data-copy-icon]").hidden = false;
   copy.querySelector("[data-copied-icon]").hidden = true;
-  copy.setAttribute("aria-label", "Copy command");
+  copy.setAttribute("aria-label", say("copy-command"));
   set.querySelector("[data-copy-status]").textContent = "";
 }
 
@@ -569,7 +571,7 @@ document.addEventListener("click", async (event) => {
     await audio.play();
   } catch (error) {
     if (preview?.audio === audio) stopPreview();
-    say(error.message || "That didn't play.");
+    say(error.message || window.say("didnt-play"));
   } finally {
     clearTimeout(slow);
     button.removeAttribute("aria-busy");
@@ -598,7 +600,7 @@ async function uploadSounds(upload, files, emptyFolder) {
   upload.setAttribute("aria-busy", "true");
   try {
     for (const [index, { file, shown }] of files.entries()) {
-      if (status && files.length > 1) status.textContent = `Uploading ${index + 1} of ${files.length}…`;
+      if (status && files.length > 1) status.textContent = say("uploading", { index: index + 1, total: files.length });
       const response = await sendSound(url, file);
       const code = new URL(response.url || location.href, location.href).searchParams.get("error");
       if (code) skipped.push({ name: shown.replaceAll(",", " "), code });
@@ -612,7 +614,7 @@ async function uploadSounds(upload, files, emptyFolder) {
       const listed = [];
       for (const code of new Set(skipped.map((item) => item.code))) {
         const names = skipped.filter((item) => item.code === code).map((item) => item.name);
-        const shown = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names;
+        const shown = names.length > 6 ? [...names.slice(0, 5), say("more-count", { count: names.length - 5 })] : names;
         listed.push(...shown.map((name) => `${name}:${code}`));
       }
       next.set("skipped", listed.join(","));
@@ -634,7 +636,7 @@ document.addEventListener("change", (event) => {
     .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name))
     // In a folder, the path inside it tells same-named files apart.
     .map((file) => ({ file, shown: folder ? file.webkitRelativePath.split("/").slice(1).join("/") || file.name : file.name }));
-  const empty = folder && !files.length ? (chosen[0].webkitRelativePath || "").split("/")[0] || "That folder" : null;
+  const empty = folder && !files.length ? (chosen[0].webkitRelativePath || "").split("/")[0] || say("that-folder") : null;
   uploadSounds(upload, files, empty);
 });
 // Dropped on a board's editor: files, or folders and what's in them.
@@ -683,7 +685,7 @@ document.addEventListener("drop", async (event) => {
   zone.classList.remove("dropping");
   const files = await droppedFiles(event.dataTransfer.items);
   const upload = zone.closest("wa-dialog")?.querySelector("[data-upload]") ?? zone.querySelector("[data-upload]");
-  if (upload) uploadSounds(upload, files, files.length ? null : "Those files");
+  if (upload) uploadSounds(upload, files, files.length ? null : say("those-files"));
 });
 
 // Menus (wa-dropdown): an item switches workspace, opens a page or a

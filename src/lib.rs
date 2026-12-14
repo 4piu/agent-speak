@@ -21,3 +21,7 @@ pub mod store;
 #[cfg(test)]
 mod test_support;
 pub mod web;
+
+/// Web page messages in the request's language (`web::i18n`); short, as
+/// templates call them.
+pub use web::i18n::{t, t1, t2};

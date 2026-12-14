@@ -89,13 +89,13 @@ impl ServerSettings {
 
     pub fn check(&self) -> Result<(), String> {
         if matches!(self.longest_sound_seconds, Some(3601..)) {
-            return Err("Longest sound is at most 3600 s.".into());
+            return Err(crate::t("error-longest-sound"));
         }
         if matches!(self.upload_seconds, Some(0 | 601..)) {
-            return Err("Longest upload is 1 to 600 s.".into());
+            return Err(crate::t("error-longest-upload"));
         }
         if matches!(self.upload_megabytes, Some(0 | 101..)) {
-            return Err("Largest upload is 1 to 100 MB.".into());
+            return Err(crate::t("error-largest-upload"));
         }
         Ok(())
     }

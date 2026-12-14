@@ -1,5 +1,38 @@
 // Applies the saved theme before first paint (loaded in <head>, not deferred),
 // then wires any theme switch on the page. Auto follows the system setting.
+// Also the pages' words for scripts (say) and the language menu.
+
+// The page's messages for scripts, in its language (from the server's
+// message files: the `js-` ones). `{$name}` takes values[name].
+window.say = function (key, values) {
+  var messages = window.say.messages;
+  if (!messages) {
+    try {
+      var element = document.getElementById("messages");
+      messages = window.say.messages = element ? JSON.parse(element.textContent) : {};
+    } catch (_) {
+      messages = window.say.messages = {};
+    }
+  }
+  var text = Object.prototype.hasOwnProperty.call(messages, key) ? messages[key] : key;
+  return text.replace(/\{\$(\w+)\}/g, function (all, name) {
+    return values && name in values ? String(values[name]) : all;
+  });
+};
+
+// The language menu: saved in a cookie the server reads; empty follows the
+// browser. The page loads again in the new language.
+document.addEventListener("change", function (event) {
+  var menu = event.target;
+  if (!menu.matches || !menu.matches("[data-language]")) return;
+  var chosen = menu.value && menu.value !== "auto" ? menu.value : "";
+  var secure = location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = chosen
+    ? "lang=" + encodeURIComponent(chosen) + "; Path=/; SameSite=Lax; Max-Age=31536000" + secure
+    : "lang=; Path=/; SameSite=Lax; Max-Age=0" + secure;
+  location.reload();
+});
+
 (function () {
   "use strict";
   var KEY = "agent-speak-theme";
@@ -32,7 +65,7 @@
 
   apply(saved());
 
-  var NAMES = { auto: "Auto", light: "Light", dark: "Dark" };
+  function name(choice) { return window.say("theme-" + choice); }
   var NEXT = { auto: "light", light: "dark", dark: "auto" };
 
   function choose(choice) {
@@ -51,7 +84,7 @@
       button.setAttribute("aria-pressed", String(button.dataset.themeChoice === choice));
     });
     document.querySelectorAll("[data-theme-cycle]").forEach(function (button) {
-      var label = "Theme: " + NAMES[choice];
+      var label = window.say("theme-label", { name: name(choice) });
       button.setAttribute("aria-label", label);
       button.title = label;
     });

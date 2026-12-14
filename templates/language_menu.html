@@ -1,0 +1,4 @@
+{# The language menu, in both headers: the page's languages by their own
+   names, or the browser's. A native select over the icon, so phones show
+   their own picker; theme.js saves the choice and reloads. #}
+{% macro menu() %}<label class="icon-button language-menu" title="{{ crate::t("language-menu") }}">{{ crate::web::pages::icon("languages", 20)|safe }}<select data-language aria-label="{{ crate::t("language-menu") }}"><option value="">{{ crate::t("language-browser") }}</option>{% for language in crate::web::i18n::LANGUAGES %}<option value="{{ language.0 }}" lang="{{ language.0 }}"{% if crate::web::i18n::is_chosen(language.0) %} selected{% endif %}>{{ language.1 }}</option>{% endfor %}</select></label>{% endmacro %}

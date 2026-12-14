@@ -363,18 +363,15 @@ async fn listen_page(
     let Some(session) = session else {
         // Sign in, or use a code (ListenSignIn board).
         let error = match query.error.as_str() {
-            "signin" => Some("Wrong password.".to_owned()),
-            "wait" => Some(format!(
-                "Too many attempts. Try again in {} s.",
-                query.seconds.max(1)
-            )),
+            "signin" => Some(crate::t("error-wrong-password-only")),
+            "wait" => Some(crate::t1("error-too-many", "seconds", query.seconds.max(1))),
             _ => None,
         };
         let mut view = ListenPage::form(false, "", error);
         view.with_code = query.with == "code";
         view.account = state.auth.only_user().await;
-        if view.account.is_none() && view.error.as_deref() == Some("Wrong password.") {
-            view.error = Some("Wrong username or password.".into());
+        if view.account.is_none() && query.error == "signin" {
+            view.error = Some(crate::t("error-wrong-user-or-password"));
         }
         return page(StatusCode::OK, view);
     };
@@ -420,9 +417,10 @@ async fn use_code(
         )
     };
     if let Some(wait) = state.codes.wait(&keys) {
-        return failed(format!(
-            "Too many tries. Wait {} s and try again.",
-            wait.as_secs().max(1)
+        return failed(crate::t1(
+            "error-code-wait",
+            "seconds",
+            wait.as_secs().max(1),
         ));
     }
     // Check the name before spending the code on it.
@@ -438,10 +436,7 @@ async fn use_code(
         .flatten();
     let Some(user) = user else {
         state.codes.fail(&keys);
-        return failed(format!(
-            "That code didn't work. A code works once, for {} minutes.",
-            SETUP_CODE_LIFETIME / 60
-        ));
+        return failed(crate::t1("error-code", "minutes", SETUP_CODE_LIFETIME / 60));
     };
     // A code doesn't choose tags; that's done on Devices.
     let untagged = DeviceForm {
@@ -679,11 +674,15 @@ fn now_line(item: &crate::activity::ActivityItem, with_text: bool) -> String {
     use crate::activity::ActivityKind;
     match item.kind {
         ActivityKind::Speech => match item.text.as_deref().filter(|_| with_text) {
-            Some(text) => format!("“{text}”"),
-            None => "Speech".into(),
+            Some(text) => crate::t1("quote-text", "text", text.to_owned()),
+            None => crate::t("quote-speech"),
         },
-        ActivityKind::Cue => format!("Sound “{}”", item.text.as_deref().unwrap_or("cue")),
-        ActivityKind::Audio => "Audio file".into(),
+        ActivityKind::Cue => crate::t1(
+            "quote-sound",
+            "name",
+            item.text.as_deref().unwrap_or("cue").to_owned(),
+        ),
+        ActivityKind::Audio => crate::t("quote-audio"),
     }
 }
 
@@ -705,10 +704,10 @@ async fn agent_name(store: &Arc<Store>, user: UserId, agent: &crate::activity::A
             .await
             .ok()
             .flatten()
-            .unwrap_or_else(|| "removed agent".into())
+            .unwrap_or_else(|| crate::t("agent-removed"))
         }
-        AgentRef::Client(Some(name)) => format!("{name} (no key)"),
-        AgentRef::Client(None) => "agent without a key".into(),
+        AgentRef::Client(Some(name)) => crate::t1("agent-no-key", "name", name.to_string()),
+        AgentRef::Client(None) => crate::t("agent-without-key"),
     }
 }
 

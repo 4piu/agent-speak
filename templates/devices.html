@@ -1,30 +1,30 @@
 {% extends "app.html" %}
 {% import "dialogs.html" as dialogs %}
-{% block title %}Devices · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("nav-devices") }} · Agent Speak{% endblock %}
 {% macro title(row) %}
-<span class="device-title" id="{{ row.anchor }}-title" data-live><span class="name">{{ row.label }}</span>{% if row.label != row.name %}<span class="device-id">{{ row.name }}</span>{% endif %}{% if row.system_default %}<span class="badge-pill green">System default</span>{% endif %}{% if !row.server %}<span class="badge-pill blue this-browser-note" hidden>This browser</span>{% endif %}{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
+<span class="device-title" id="{{ row.anchor }}-title" data-live><span class="name">{{ row.label }}</span>{% if row.label != row.name %}<span class="device-id">{{ row.name }}</span>{% endif %}{% if row.system_default %}<span class="badge-pill green">{{ crate::t("badge-system-default") }}</span>{% endif %}{% if !row.server %}<span class="badge-pill blue this-browser-note" hidden>{{ crate::t("this-browser") }}</span>{% endif %}{% for tag in row.tags %}<span class="tag">{{ tag }}</span>{% endfor %}</span>
 <span class="device-sub" id="{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.server && !row.hardware.is_empty() %}<span class="sep">·</span><span class="hw">{{ row.hardware }}</span>{% endif %}</span>
 {% endmacro %}
 {% block main %}
 <main class="page devices">
 <div hidden data-devices-live hx-get="{{ shell.href("devices") }}" hx-trigger="sse:devices" hx-swap="none"></div>
-<h1 class="visually-hidden">Devices</h1>
+<h1 class="visually-hidden">{{ crate::t("nav-devices") }}</h1>
 {% if let Some(message) = top_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 
-{% if cards.is_empty() %}<p class="empty">No devices in this workspace.</p>{% else %}
+{% if cards.is_empty() %}<p class="empty">{{ crate::t("devices-empty") }}</p>{% else %}
 <form class="reorder" method="post" action="{{ shell.action("order") }}" data-reorder>
 <input type="hidden" name="devices" value="">
-<ol class="device-cards" aria-label="Devices in {{ shell.name }}, in the order agents use">
+<ol class="device-cards" aria-label="{{ crate::t1("devices-order-label", "workspace", shell.name.clone()) }}">
 {% for row in cards %}
 <li class="device-card" id="{{ row.anchor }}" data-live-shape="{{ row.anchor }}" data-name="{{ row.name }}"{% if !row.server %} data-device-id="{{ row.name }}"{% endif %}>
 <div class="device-row">
-<button class="grip" type="button" data-grip aria-label="Move {{ row.label }}: arrow keys" title="Drag to reorder">{{ crate::web::pages::icon("grip", 16)|safe }}</button>
+<button class="grip" type="button" data-grip aria-label="{{ crate::t1("devices-move", "device", row.label.clone()) }}" title="{{ crate::t("devices-drag") }}">{{ crate::web::pages::icon("grip", 16)|safe }}</button>
 <span class="order-number" aria-hidden="true">{{ row.number }}</span>
 <button class="device-toggle" type="button" data-dialog="open dlg-{{ row.anchor }}" aria-haspopup="dialog">
 <span class="tile large">{{ crate::web::pages::icon(row.icon, 20)|safe }}</span>
 <span class="device-text">{% call title(row) %}{% endcall %}</span>
 </button>
-<button class="icon-btn" type="submit" form="leave-{{ row.anchor }}" aria-label="Remove {{ row.label }} from {{ shell.name }}" title="Remove from workspace">{{ crate::web::pages::icon("x", 18)|safe }}</button>
+<button class="icon-btn" type="submit" form="leave-{{ row.anchor }}" aria-label="{{ crate::t2("devices-remove-from", "device", row.label.clone(), "workspace", shell.name.clone()) }}" title="{{ crate::t("devices-remove-tip") }}">{{ crate::web::pages::icon("x", 18)|safe }}</button>
 </div>
 </li>
 {% endfor %}
@@ -35,12 +35,12 @@
 
 {% if !others.is_empty() %}<div class="list-actions">
 <wa-dropdown class="add-menu" placement="bottom-start">
-<button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}Add device</button>
+<button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("devices-add") }}</button>
 {% for row in others %}<wa-dropdown-item value="{{ row.name }}" data-post="{{ shell.action("device") }}" data-field="item">{{ row.label }}<span class="menu-detail" slot="details">{{ row.status.word() }}</span></wa-dropdown-item>
 {% endfor %}{% if can_connect %}<div class="menu-separator" role="separator"></div>
-<wa-dropdown-item value="connect" data-dialog-open="connect-device">{{ crate::web::pages::icon("qr", 16)|safe }}Connect device…</wa-dropdown-item>{% endif %}
+<wa-dropdown-item value="connect" data-dialog-open="connect-device">{{ crate::web::pages::icon("qr", 16)|safe }}{{ crate::t("devices-connect-menu") }}</wa-dropdown-item>{% endif %}
 </wa-dropdown>
-</div>{% else if can_connect %}<div class="list-actions"><button class="btn" type="button" data-dialog-open="connect-device" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}Add device</button></div>{% endif %}
+</div>{% else if can_connect %}<div class="list-actions"><button class="btn" type="button" data-dialog-open="connect-device" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("devices-add") }}</button></div>{% endif %}
 
 {% for row in cards %}{% call dialogs::device(row, "devices", shell.base, error) %}{% endcall %}{% endfor %}
 {% if can_connect %}{% call dialogs::connect_device(shell.action("device")) %}{% endcall %}{% endif %}

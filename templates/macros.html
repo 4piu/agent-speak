@@ -6,7 +6,7 @@
 <div class="command">
 {% for command in commands %}<pre data-command="{{ command.tool }}"{% if !loop.first %} hidden{% endif %}>{{ command.text }}</pre>{% endfor %}
 <div class="copy">
-<button class="icon-btn" type="button" data-copy-command aria-label="Copy command" title="Copy command"><span data-copy-icon>{{ crate::web::pages::icon("copy", 20)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 20)|safe }}</span></button>
+<button class="icon-btn" type="button" data-copy-command aria-label="{{ crate::t("copy-command") }}" title="{{ crate::t("copy-command") }}"><span data-copy-icon>{{ crate::web::pages::icon("copy", 20)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 20)|safe }}</span></button>
 <span role="status" data-copy-status></span>
 </div>
 </div>

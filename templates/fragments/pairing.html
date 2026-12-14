@@ -1,4 +1,4 @@
-<p class="note">Scan with the phone's camera. The code works once, for {{ minutes }} minutes.</p>
+<p class="note">{{ crate::t1("pair-scan-phone", "minutes", *minutes) }}</p>
 <div class="qr">{{ qr|safe }}</div>
-<p class="note">No camera? Open <code>{{ base }}</code> on the phone and enter</p>
+<p class="note">{{ crate::t("pair-no-camera-phone-before") }} <code>{{ base }}</code> {{ crate::t("pair-no-camera-phone-after") }}</p>
 <p class="code">{{ code }}</p>

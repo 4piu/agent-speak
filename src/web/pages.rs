@@ -558,6 +558,10 @@ pub fn icon(name: &str, size: u32) -> String {
         "headphones" => {
             r#"<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>"#
         }
+        // The language menu (Lucide "languages").
+        "languages" => {
+            r#"<path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/>"#
+        }
         "plus" => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
         "message" => r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>"#,
         "sliders" => {
@@ -660,32 +664,28 @@ fn now() -> i64 {
 fn ago(at: i64) -> String {
     let seconds = (now() - at).max(0);
     match seconds {
-        0..=59 => "Just now".into(),
-        60..=3_599 => format!("{} min ago", seconds / 60),
-        3_600..=86_399 => format!("{} h ago", seconds / 3_600),
-        86_400..=172_799 => "Yesterday".into(),
-        _ => format!("{} days ago", seconds / 86_400),
+        0..=59 => crate::t("ago-just-now"),
+        60..=3_599 => crate::t1("ago-minutes", "count", seconds / 60),
+        3_600..=86_399 => crate::t1("ago-hours", "count", seconds / 3_600),
+        86_400..=172_799 => crate::t("ago-yesterday"),
+        _ => crate::t1("ago-days", "count", seconds / 86_400),
     }
 }
 
 fn span(seconds: i64) -> String {
     match seconds.max(0) {
-        0..=59 => "less than a minute".into(),
-        60..=3_599 => format!("{} min", seconds / 60),
-        3_600..=86_399 => format!("{} h", seconds / 3_600),
-        86_400..=172_799 => "1 day".into(),
-        _ => format!("{} days", seconds / 86_400),
+        0..=59 => crate::t("span-under-minute"),
+        60..=3_599 => crate::t1("span-minutes", "count", seconds / 60),
+        3_600..=86_399 => crate::t1("span-hours", "count", seconds / 3_600),
+        _ => crate::t1("span-days", "count", seconds / 86_400),
     }
 }
 
 fn retention_label(seconds: i64) -> String {
-    match seconds {
-        3_600 => "1 hour".into(),
-        86_400 => "24 hours".into(),
-        604_800 => "7 days".into(),
-        2_592_000 => "30 days".into(),
-        _ if seconds % 86_400 == 0 => format!("{} days", seconds / 86_400),
-        _ => format!("{} hours", (seconds / 3_600).max(1)),
+    if seconds % 86_400 == 0 && seconds != 86_400 {
+        crate::t1("retention-days", "count", seconds / 86_400)
+    } else {
+        crate::t1("retention-hours", "count", (seconds / 3_600).max(1))
     }
 }
 
@@ -713,15 +713,14 @@ pub enum Status {
 }
 
 impl Status {
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Playing => "Playing",
-            Self::Ready => "Ready",
-            Self::NeedsTap => "Paused",
-            Self::Paused => "Paused",
-            Self::Offline => "Offline",
-            Self::Off => "Off",
-        }
+    pub fn word(self) -> String {
+        crate::t(match self {
+            Self::Playing => "status-playing",
+            Self::Ready => "status-ready",
+            Self::NeedsTap | Self::Paused => "status-paused",
+            Self::Offline => "status-offline",
+            Self::Off => "status-off",
+        })
     }
 
     pub fn class(self) -> &'static str {
@@ -840,34 +839,41 @@ pub struct ItemRow {
     /// "tag phones" when sent to a tag.
     pub target: String,
     pub sent_to: String,
-    pub result: &'static str,
+    pub result: String,
     pub problem: bool,
-    /// Why it wasn't played, in plain words, and the server's own message.
-    pub reason: Option<&'static str>,
+    /// Stopped by someone (Activity says so; other ends go unsaid).
+    pub stopped: bool,
+    /// A sound from a soundboard, not speech or a file.
+    pub cue: bool,
+    /// Why it wasn't played: in a line ("nothing was listening"), and as a
+    /// sentence ("Nothing was listening."); then the server's own message.
+    pub reason: Option<String>,
+    pub reason_sentence: Option<String>,
     pub error: Option<String>,
     pub playing: bool,
 }
 
-/// A failure message, said plainly.
+/// A failure message, said plainly: the message key of its reason
+/// (`reason-…`, and `reason-…-sentence`).
 fn failure_reason(error: &str) -> &'static str {
     let error = error.to_ascii_lowercase();
     if error.contains("nothing listening") {
-        "nothing was listening"
+        "reason-nothing-listening"
     } else if error.contains("output") {
-        "the speaker couldn't be used"
+        "reason-speaker"
     } else if error.contains("timed out") {
-        "it took too long"
+        "reason-timed-out"
     } else if error.contains("duration") || error.contains("too long") {
-        "the sound is too long"
+        "reason-too-long"
     } else if error.contains("format") || error.contains("invalid") {
-        "the audio couldn't be read"
+        "reason-unreadable"
     } else if error.contains("provider")
         || error.contains("utterpipe")
         || error.contains("synthesis")
     {
-        "the speech engine failed"
+        "reason-engine"
     } else {
-        "something went wrong"
+        "reason-other"
     }
 }
 
@@ -883,12 +889,16 @@ impl ItemRow {
     /// Home's "Earlier" line.
     pub fn summary(&self) -> String {
         match (&self.text, self.speech) {
-            (Some(cue), false) if self.kind.starts_with("sound") => {
+            (Some(cue), false) if self.cue => {
                 let mut chars = cue.chars();
                 let name: String = chars.next().map_or_else(String::new, |first| {
                     first.to_uppercase().chain(chars).collect()
                 });
-                format!("{name} sound · {}", self.agent)
+                format!(
+                    "{} · {}",
+                    crate::t1("summary-sound", "name", name),
+                    self.agent
+                )
             }
             _ => format!("{} · {}", self.agent, self.kind),
         }
@@ -900,9 +910,9 @@ fn agent_label(agent: &AgentRef, tokens: &HashMap<i64, String>) -> String {
         AgentRef::Token(id) => tokens
             .get(id)
             .cloned()
-            .unwrap_or_else(|| "removed agent".into()),
-        AgentRef::Client(Some(name)) => format!("{name} (no key)"),
-        AgentRef::Client(None) => "agent without a key".into(),
+            .unwrap_or_else(|| crate::t("agent-removed")),
+        AgentRef::Client(Some(name)) => crate::t1("agent-no-key", "name", name.to_string()),
+        AgentRef::Client(None) => crate::t("agent-without-key"),
     }
 }
 
@@ -912,24 +922,28 @@ fn item_row(
     labels: &HashMap<String, String>,
 ) -> ItemRow {
     let (result, problem) = match item.state {
-        PlaybackState::Accepted => ("Waiting", false),
-        PlaybackState::Playing => ("Playing", false),
-        PlaybackState::Completed => ("Played", false),
-        PlaybackState::Interrupted => ("Stopped", false),
-        PlaybackState::Failed => ("Not played", true),
+        PlaybackState::Accepted => ("result-waiting", false),
+        PlaybackState::Playing => ("result-playing", false),
+        PlaybackState::Completed => ("result-played", false),
+        PlaybackState::Interrupted => ("result-stopped", false),
+        PlaybackState::Failed => ("result-not-played", true),
     };
     let (kind, quote) = match item.kind {
         ActivityKind::Speech => (
-            "speech".to_owned(),
-            item.text
-                .as_deref()
-                .map_or_else(|| "Speech".to_owned(), |text| format!("“{text}”")),
+            crate::t("kind-speech"),
+            item.text.as_deref().map_or_else(
+                || crate::t("quote-speech"),
+                |text| crate::t1("quote-text", "text", text.to_owned()),
+            ),
         ),
         ActivityKind::Cue => {
-            let cue = item.text.as_deref().unwrap_or("cue");
-            (format!("sound “{cue}”"), format!("Sound “{cue}”"))
+            let cue = item.text.as_deref().unwrap_or("cue").to_owned();
+            (
+                crate::t1("kind-sound", "name", cue.clone()),
+                crate::t1("quote-sound", "name", cue),
+            )
         }
-        ActivityKind::Audio => ("audio file".to_owned(), "Audio file".to_owned()),
+        ActivityKind::Audio => (crate::t("kind-audio"), crate::t("quote-audio")),
     };
     let names: Vec<String> = item
         .devices
@@ -943,14 +957,16 @@ fn item_row(
         .collect();
     let devices = names.join(", ");
     let reached = if devices.is_empty() {
-        "nothing listening".to_owned()
+        crate::t("sent-nothing-listening")
     } else {
         devices.clone()
     };
     let sent_to = match &item.tag {
-        Some(tag) => format!("tag {tag} · {reached}"),
+        Some(tag) => format!("{} · {reached}", crate::t1("sent-tag", "tag", tag.clone())),
         None => reached,
     };
+    let reason = (item.state == PlaybackState::Failed)
+        .then(|| failure_reason(item.error.as_deref().unwrap_or_default()));
     ItemRow {
         id: item.id.to_string(),
         at: item.created_at,
@@ -970,14 +986,16 @@ fn item_row(
             })
             .collect(),
         target: match &item.tag {
-            Some(tag) => format!("tag {tag}"),
+            Some(tag) => crate::t1("sent-tag", "tag", tag.clone()),
             None => String::new(),
         },
         sent_to,
-        result,
+        result: crate::t(result),
         problem,
-        reason: (item.state == PlaybackState::Failed)
-            .then(|| failure_reason(item.error.as_deref().unwrap_or_default())),
+        stopped: item.state == PlaybackState::Interrupted,
+        cue: item.kind == ActivityKind::Cue,
+        reason: reason.map(crate::t),
+        reason_sentence: reason.map(|key| crate::t(&format!("{key}-sentence"))),
         error: item.error.clone(),
         playing: item.state == PlaybackState::Playing,
     }
@@ -1113,10 +1131,10 @@ impl AppState {
                     };
                     let connection = match (status, client.route) {
                         (Status::Offline | Status::Off, _) => "—".to_owned(),
-                        (Status::NeedsTap, _) => "Paused by the browser".to_owned(),
-                        (Status::Paused, _) => "Paused on the device".to_owned(),
-                        (_, Some("tcp")) => "Connected (backup route, TCP)".to_owned(),
-                        _ => "Connected".to_owned(),
+                        (Status::NeedsTap, _) => crate::t("connection-paused-browser"),
+                        (Status::Paused, _) => crate::t("connection-paused-device"),
+                        (_, Some("tcp")) => crate::t("connection-tcp"),
+                        _ => crate::t("connection-connected"),
                     };
                     DeviceRow {
                         key: device.id.to_string(),
@@ -1133,15 +1151,17 @@ impl AppState {
                         output: if connected {
                             report
                                 .and_then(|report| report.output)
-                                .unwrap_or_else(|| "Chosen on the device".into())
+                                .unwrap_or_else(|| crate::t("listen-default-output"))
                         } else {
                             "—".into()
                         },
                         connection,
                         seen: if connected {
-                            "Now".into()
+                            crate::t("seen-now")
                         } else {
-                            device.last_seen_at.map_or_else(|| "Never".into(), ago)
+                            device
+                                .last_seen_at
+                                .map_or_else(|| crate::t("seen-never"), ago)
                         },
                         label: device.label.unwrap_or_else(|| device.name.clone()),
                         name: device.name,
@@ -1322,13 +1342,13 @@ impl ActivityView {
     pub fn others_summary(&self) -> String {
         let mut parts = Vec::new();
         if !self.playing.is_empty() {
-            parts.push(format!("{} playing", self.playing.len()));
+            parts.push(crate::t1("queue-playing", "count", self.playing.len()));
         }
         if !self.waiting.is_empty() {
-            parts.push(format!("{} waiting", self.waiting.len()));
+            parts.push(crate::t1("queue-waiting", "count", self.waiting.len()));
         }
         if parts.is_empty() {
-            "nothing playing".to_owned()
+            crate::t("queue-nothing")
         } else {
             parts.join(", ")
         }
@@ -1369,7 +1389,7 @@ struct ActivityFragment {
 
 pub struct Step {
     pub number: u8,
-    pub title: &'static str,
+    pub title: String,
     pub done: bool,
     pub active: bool,
 }
@@ -1507,13 +1527,13 @@ async fn activity(
         let steps = vec![
             Step {
                 number: 1,
-                title: "Choose where to hear it",
+                title: crate::t("step-hear"),
                 done: has_device,
                 active: !has_device,
             },
             Step {
                 number: 2,
-                title: "Connect an agent",
+                title: crate::t("step-agent"),
                 done: has_agent,
                 active: has_device && !has_agent,
             },
@@ -1715,7 +1735,7 @@ where
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     let (sender, receiver) = tokio::sync::mpsc::channel(8);
-    tokio::spawn(produce(sender));
+    tokio::spawn(super::i18n::carry(produce(sender)));
     futures::stream::unfold(receiver, |mut receiver| async move {
         receiver.recv().await.map(|event| (Ok(event), receiver))
     })
@@ -1816,18 +1836,12 @@ struct DevicesQuery {
 fn device_error(code: &str) -> Option<String> {
     match code {
         "" => None,
-        "name" => Some(
-            "That ID can't be used: IDs are unique and use letters, digits, “.”, “_” or “-”."
-                .to_owned(),
-        ),
-        "tag" => Some("Tags use lowercase letters, digits and hyphens.".to_owned()),
-        "label" => Some(
-            "That name can't be used: it's another device's name or ID, or longer than 64 characters."
-                .to_owned(),
-        ),
-        "save" => Some("Changed, but not saved: it resets when the server restarts.".to_owned()),
-        "playback" => Some("Queue is 1 to 256 items; sounds at once, 1 to 8.".to_owned()),
-        _ => Some("That didn't work.".to_owned()),
+        "name" => Some(crate::t("error-device-id")),
+        "tag" => Some(crate::t("error-tag")),
+        "label" => Some(crate::t("error-device-name")),
+        "save" => Some(crate::t("error-not-saved")),
+        "playback" => Some(crate::t("error-playback")),
+        _ => Some(crate::t("error-generic")),
     }
 }
 
@@ -2444,7 +2458,7 @@ pub struct AgentRow {
 
 pub struct Command {
     pub tool: &'static str,
-    pub label: &'static str,
+    pub label: String,
     pub text: String,
 }
 
@@ -2478,17 +2492,17 @@ fn connect_commands(url: &str, key: Option<&str>) -> Vec<Command> {
         return vec![
             Command {
                 tool: "claude",
-                label: "Claude Code",
+                label: "Claude Code".into(),
                 text: format!("claude mcp add --scope user --transport http agent-speak {url}"),
             },
             Command {
                 tool: "codex",
-                label: "Codex",
+                label: "Codex".into(),
                 text: format!("codex mcp add agent-speak --url {url}"),
             },
             Command {
                 tool: "other",
-                label: "Other",
+                label: crate::t("command-other"),
                 text: format!("MCP server URL:  {url}"),
             },
         ];
@@ -2496,21 +2510,21 @@ fn connect_commands(url: &str, key: Option<&str>) -> Vec<Command> {
     vec![
         Command {
             tool: "claude",
-            label: "Claude Code",
+            label: "Claude Code".into(),
             text: format!(
                 "claude mcp add --scope user --transport http agent-speak {url} \\\n  --header \"Authorization: Bearer {key}\""
             ),
         },
         Command {
             tool: "codex",
-            label: "Codex",
+            label: "Codex".into(),
             text: format!(
                 "codex mcp add agent-speak --url {url} \\\n  --bearer-token-env-var AGENT_SPEAK_TOKEN\n# where Codex runs, for example in ~/.profile:\nexport AGENT_SPEAK_TOKEN={key}"
             ),
         },
         Command {
             tool: "other",
-            label: "Other",
+            label: crate::t("command-other"),
             text: format!("MCP server URL:  {url}\nHeader:          Authorization: Bearer {key}"),
         },
     ]
@@ -2546,8 +2560,8 @@ fn agent_rows(
                 open: anchor == open,
                 anchor,
                 last: match token.last_used_at {
-                    None => "Not used yet".into(),
-                    Some(at) if now() - at < 120 => "Active now".into(),
+                    None => crate::t("agent-not-used"),
+                    Some(at) if now() - at < 120 => crate::t("active-now"),
                     Some(at) => ago(at),
                 },
                 created_at: token.created_at,
@@ -2556,8 +2570,8 @@ fn agent_rows(
                 locked: token.limited_to.is_some(),
                 workspace_names: token.workspaces.iter().map(|slug| name(slug)).collect(),
                 workspaces: match &token.limited_to {
-                    Some(slug) => format!("Limited to {}", name(slug)),
-                    None if token.workspaces.is_empty() => "No workspace".into(),
+                    Some(slug) => crate::t1("agents-limited", "workspace", name(slug)),
+                    None if token.workspaces.is_empty() => crate::t("no-workspace"),
                     None => token
                         .workspaces
                         .iter()
@@ -2811,8 +2825,9 @@ impl InstalledVoices {
     }
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
+/// "1 device", "3 devices": the message `key` for `count`.
+fn plural(count: usize, key: &str) -> String {
+    crate::t1(key, "count", count)
 }
 
 /// The old Workspaces page: its cards are in Settings now.
@@ -2946,7 +2961,7 @@ async fn workspace_cards(
             tags.dedup();
             order_choices.extend(tags.into_iter().map(|tag| Choice {
                 value: format!("tag:{tag}"),
-                label: format!("Tag: {tag}"),
+                label: crate::t1("choice-tag", "tag", tag.clone()),
                 current: false,
                 disabled: false,
             }));
@@ -2981,8 +2996,8 @@ async fn workspace_cards(
                 },
                 summary: format!(
                     "{} · {} · {engine}",
-                    plural(devices_on, "device", "devices"),
-                    plural(agents_on, "agent", "agents")
+                    plural(devices_on, "count-devices"),
+                    plural(agents_on, "count-agents")
                 ),
                 slug: workspace.slug,
                 name: workspace.name,
@@ -3119,11 +3134,12 @@ async fn workspace_policy(
                 let limit: u32 = text
                     .trim()
                     .parse()
-                    .map_err(|_| StoreError::Refused("Use a whole number.".into()))?;
+                    .map_err(|_| StoreError::Refused(crate::t("error-whole-number")))?;
                 if limit == 0 || limit > crate::mcp::WORKSPACE_TEXT_CEILING {
-                    return Err(StoreError::Refused(format!(
-                        "Longest text is 1 to {} characters.",
-                        crate::mcp::WORKSPACE_TEXT_CEILING
+                    return Err(StoreError::Refused(crate::t1(
+                        "error-text-limit",
+                        "maximum",
+                        crate::mcp::WORKSPACE_TEXT_CEILING,
                     )));
                 }
                 policy.maximum_characters = Some(limit);
@@ -3481,8 +3497,8 @@ fn group_on(row: &DeviceRow, groups: &crate::devices::DeviceGroups) -> bool {
 fn agent_error(code: &str) -> Option<String> {
     match code {
         "" => None,
-        "exists" => Some("Another agent has that name.".to_owned()),
-        _ => Some("Use 1 to 64 characters.".to_owned()),
+        "exists" => Some(crate::t("error-agent-exists")),
+        _ => Some(crate::t("error-name-length")),
     }
 }
 
@@ -3553,9 +3569,9 @@ async fn connect_agent(
         Ok(secret) => secret,
         Err(_) => {
             let message = if crate::store::clean_label(&name).is_ok() {
-                format!("An agent named “{name}” already exists.")
+                crate::t1("error-agent-named-exists", "name", name.clone())
             } else {
-                "Use 1 to 64 characters.".to_owned()
+                crate::t("error-name-length")
             };
             return agents_page(
                 &state,
@@ -3773,11 +3789,11 @@ impl SettingsPage {
     pub fn speech_summary(&self) -> String {
         let card = &self.workspace;
         if !card.allow_text {
-            "Soundboards only".into()
+            crate::t("speech-boards-only")
         } else if card.limit_text {
-            format!("Any text, up to {} characters", card.maximum_characters)
+            crate::t1("speech-text-up-to", "count", card.maximum_characters)
         } else {
-            "Any text".into()
+            crate::t("speech-any-text")
         }
     }
 
@@ -3790,26 +3806,22 @@ impl SettingsPage {
 
     pub fn history_summary(&self) -> String {
         if self.workspace.keep_text {
-            format!("Speech text kept {}", self.workspace.retention)
+            crate::t1("history-kept", "time", self.workspace.retention.clone())
         } else {
-            "Speech text not kept".into()
+            crate::t("history-not-kept")
         }
     }
 
     pub fn devices_summary(&self) -> String {
-        plural(
-            self.devices.len() - self.hidden_devices,
-            "device",
-            "devices",
-        )
+        plural(self.devices.len() - self.hidden_devices, "count-devices")
     }
 
     pub fn agents_summary(&self) -> String {
-        plural(self.agents.len(), "agent key", "agent keys")
+        plural(self.agents.len(), "count-agent-keys")
     }
 
     pub fn boards_summary(&self) -> String {
-        plural(self.boards.len(), "board", "boards")
+        plural(self.boards.len(), "count-boards")
     }
 
     pub fn network_summary(&self) -> String {
@@ -3821,8 +3833,8 @@ impl SettingsPage {
             .collect();
         protocols.dedup();
         format!(
-            "{count} {} · {}",
-            if count == 1 { "address" } else { "addresses" },
+            "{} · {}",
+            plural(count, "count-addresses"),
             protocols.join(", ")
         )
     }
@@ -3867,64 +3879,84 @@ fn reachable(bound: &[SocketAddr]) -> Vec<Address> {
 fn audit_text(entry: &AuditEntry) -> String {
     let detail = entry.detail.as_str();
     match entry.action.as_str() {
-        "user.create" => "Created the owner".into(),
-        "password.set" => "Set a password".into(),
-        "password.clear" => "Removed the password".into(),
-        "session.start" => "Signed in".into(),
-        "session.end" => "Signed out".into(),
-        "device.add" => format!("Added device {detail}"),
-        "device.remove" => format!("Removed device {detail}"),
+        "user.create" => crate::t("log-user-create"),
+        "password.set" => crate::t("log-password-set"),
+        "password.clear" => crate::t("log-password-clear"),
+        "session.start" => crate::t("log-session-start"),
+        "session.end" => crate::t("log-session-end"),
+        "device.add" => crate::t1("log-device-add", "detail", detail.to_owned()),
+        "device.remove" => crate::t1("log-device-remove", "detail", detail.to_owned()),
         "device.rename" => match detail.split_once(" -> ") {
-            Some((old, new)) => format!("Renamed device {old} to {new}"),
-            None => format!("Renamed device {detail}"),
+            Some((old, new)) => crate::t2(
+                "log-device-rename",
+                "old",
+                old.to_owned(),
+                "new",
+                new.to_owned(),
+            ),
+            None => crate::t1("log-device-label", "detail", detail.to_owned()),
         },
-        "device.tags" => format!("Changed the tags of {detail}"),
-        "device.label" => format!("Renamed device {detail}"),
-        "device.on" => format!("Switched on {detail}"),
-        "device.off" => format!("Switched off {detail}"),
-        "output.save" => format!("Changed output {detail}"),
-        "token.create" => format!("Connected agent {detail}"),
-        "token.revoke" => format!("Removed agent {detail}"),
-        "token.rename" => format!("Renamed agent {detail}"),
-        "guest.enable" => "Allowed agents without a key".into(),
-        "guest.disable" => "Refused agents without a key".into(),
-        "reach.set" => format!("Agents can reach: {detail}"),
-        "workspace.create" => format!("Created workspace {detail}"),
-        "workspace.rename" => format!("Renamed a workspace to {detail}"),
-        "workspace.default" => "Changed the default workspace".into(),
-        "workspace.delete" => format!("Deleted workspace {detail}"),
-        "workspace.device.add" => format!("Added device {detail} to a workspace"),
-        "workspace.device.remove" => format!("Took device {detail} out of a workspace"),
-        "workspace.agent.add" => format!("Added agent {detail} to a workspace"),
-        "workspace.agent.remove" => format!("Took agent {detail} out of a workspace"),
-        "workspace.history" => "Changed a workspace's history".into(),
-        "workspace.voice" if detail == "profile" => {
-            "Set a workspace to speak with the profile file's engine".into()
+        "device.tags" => crate::t1("log-device-tags", "detail", detail.to_owned()),
+        "device.label" => crate::t1("log-device-label", "detail", detail.to_owned()),
+        "device.on" => crate::t1("log-device-on", "detail", detail.to_owned()),
+        "device.off" => crate::t1("log-device-off", "detail", detail.to_owned()),
+        "output.save" => crate::t1("log-output-save", "detail", detail.to_owned()),
+        "token.create" => crate::t1("log-token-create", "detail", detail.to_owned()),
+        "token.revoke" => crate::t1("log-token-revoke", "detail", detail.to_owned()),
+        "token.rename" => crate::t1("log-token-rename", "detail", detail.to_owned()),
+        "guest.enable" => crate::t("log-guest-enable"),
+        "guest.disable" => crate::t("log-guest-disable"),
+        "reach.set" => crate::t1("log-reach-set", "detail", detail.to_owned()),
+        "workspace.create" => crate::t1("log-workspace-create", "detail", detail.to_owned()),
+        "workspace.rename" => crate::t1("log-workspace-rename", "detail", detail.to_owned()),
+        "workspace.default" => crate::t("log-workspace-default"),
+        "workspace.delete" => crate::t1("log-workspace-delete", "detail", detail.to_owned()),
+        "workspace.device.add" => {
+            crate::t1("log-workspace-device-add", "detail", detail.to_owned())
         }
-        "workspace.voice" => format!("Changed a workspace's voice to {detail}"),
+        "workspace.device.remove" => {
+            crate::t1("log-workspace-device-remove", "detail", detail.to_owned())
+        }
+        "workspace.agent.add" => crate::t1("log-workspace-agent-add", "detail", detail.to_owned()),
+        "workspace.agent.remove" => {
+            crate::t1("log-workspace-agent-remove", "detail", detail.to_owned())
+        }
+        "workspace.history" => crate::t("log-workspace-history"),
+        "workspace.voice" if detail == "profile" => crate::t("log-workspace-voice-profile"),
+        "workspace.voice" => crate::t1("log-workspace-voice", "detail", detail.to_owned()),
         "workspace.default_order" if detail == "none" => {
-            "Cleared a workspace's default order".into()
+            crate::t("log-workspace-default-order-none")
         }
-        "workspace.default_order" => format!("Set a workspace's default order: {detail}"),
-        "workspace.policy" => "Changed a workspace's speech control or soundboards".into(),
-        "device.playback" => format!("Changed the volume or queue of {detail}"),
-        "settings.change" => format!("Changed server settings: {detail}"),
-        "soundboard.create" => format!("Created soundboard {detail}"),
-        "soundboard.rename" => format!("Renamed a soundboard to {detail}"),
-        "soundboard.delete" => format!("Deleted soundboard {detail}"),
-        "soundboard.edit" => format!("Edited soundboard {detail}"),
-        "soundboard.item.add" => format!("Added {detail}"),
-        "soundboard.item.edit" => format!("Edited soundboard item {detail}"),
-        "soundboard.item.remove" => format!("Removed soundboard item {detail}"),
-        "engine.install" => format!("Started installing {detail}"),
-        "engine.install.failed" => format!("Couldn't install {detail}"),
-        "engine.remove" => format!("Removed {detail}"),
-        "engine.endpoint" => format!("Set the OpenAI-compatible endpoint to {detail}"),
-        "engine.setup" => format!("Started downloading {detail}"),
-        "session.revoke" => format!("Signed out {detail}"),
-        "engine.voice.remove" => format!("Removed the Pocket TTS voice {detail}"),
-        "engine.setup.failed" => format!("Couldn't download {detail}"),
-        "engine.setup.stopped" => format!("Stopped downloading {detail}"),
+        "workspace.default_order" => {
+            crate::t1("log-workspace-default-order", "detail", detail.to_owned())
+        }
+        "workspace.policy" => crate::t("log-workspace-policy"),
+        "device.playback" => crate::t1("log-device-playback", "detail", detail.to_owned()),
+        "settings.change" => crate::t1("log-settings-change", "detail", detail.to_owned()),
+        "soundboard.create" => crate::t1("log-soundboard-create", "detail", detail.to_owned()),
+        "soundboard.rename" => crate::t1("log-soundboard-rename", "detail", detail.to_owned()),
+        "soundboard.delete" => crate::t1("log-soundboard-delete", "detail", detail.to_owned()),
+        "soundboard.edit" => crate::t1("log-soundboard-edit", "detail", detail.to_owned()),
+        "soundboard.item.add" => crate::t1("log-soundboard-item-add", "detail", detail.to_owned()),
+        "soundboard.item.edit" => {
+            crate::t1("log-soundboard-item-edit", "detail", detail.to_owned())
+        }
+        "soundboard.item.remove" => {
+            crate::t1("log-soundboard-item-remove", "detail", detail.to_owned())
+        }
+        "engine.install" => crate::t1("log-engine-install", "detail", detail.to_owned()),
+        "engine.install.failed" => {
+            crate::t1("log-engine-install-failed", "detail", detail.to_owned())
+        }
+        "engine.remove" => crate::t1("log-engine-remove", "detail", detail.to_owned()),
+        "engine.endpoint" => crate::t1("log-engine-endpoint", "detail", detail.to_owned()),
+        "engine.setup" => crate::t1("log-engine-setup", "detail", detail.to_owned()),
+        "session.revoke" => crate::t1("log-session-revoke", "detail", detail.to_owned()),
+        "engine.voice.remove" => crate::t1("log-engine-voice-remove", "detail", detail.to_owned()),
+        "engine.setup.failed" => crate::t1("log-engine-setup-failed", "detail", detail.to_owned()),
+        "engine.setup.stopped" => {
+            crate::t1("log-engine-setup-stopped", "detail", detail.to_owned())
+        }
         other if detail.is_empty() => other.to_owned(),
         other => format!("{other} {detail}"),
     }
@@ -3966,7 +3998,7 @@ pub struct EngineRow {
     /// Pocket TTS's Set up form is open.
     pub setup: Option<PocketForm>,
     /// "Edit", or Pocket TTS's "Set up" / "Voices".
-    pub edit_label: &'static str,
+    pub edit_label: String,
     /// Running: the progress line and percentage.
     pub progress: Option<(String, u64)>,
     /// Pocket TTS's download is running and may be stopped.
@@ -4023,7 +4055,7 @@ fn license_label(id: &str) -> String {
         "cc0-1.0" => "CC0".into(),
         "cc-by-4.0" => "CC BY 4.0".into(),
         "cc-by-nc-4.0" => "CC BY-NC 4.0".into(),
-        "user-provided-reference" => "Your recording".into(),
+        "user-provided-reference" => crate::t("license-your-recording"),
         other => other.into(),
     }
 }
@@ -4140,26 +4172,31 @@ impl AppState {
                             Some(endpoint) => {
                                 format!("{version} · {} · {}", endpoint.host(), endpoint.model)
                             }
-                            None => format!("{version} · No endpoint"),
+                            None => format!("{version} · {}", crate::t("engine-no-endpoint")),
                         },
                         (Some(version), _) if release.slug == "pocket-tts" => match &pocket {
                             Some(status) if status.model_installed => format!(
                                 "{version} · {}",
                                 plural(
                                     status.voices.iter().filter(|voice| voice.installed).count(),
-                                    "voice",
-                                    "voices"
+                                    "count-voices"
                                 )
                             ),
-                            Some(_) => format!("{version} · No model"),
+                            Some(_) => format!("{version} · {}", crate::t("engine-no-model")),
                             None => version.clone(),
                         },
                         (Some(version), _) => version.clone(),
                         (None, _) if os_slug.as_deref() == Some(release.slug) => {
-                            "On this computer".into()
+                            crate::t("engine-on-computer")
                         }
-                        (None, Some(asset)) => format!("Not installed · {}", megabytes(asset.size)),
-                        (None, None) => "Not built for this computer".into(),
+                        (None, Some(asset)) => {
+                            format!(
+                                "{} · {}",
+                                crate::t("engine-not-installed"),
+                                megabytes(asset.size)
+                            )
+                        }
+                        (None, None) => crate::t("engine-not-built"),
                     },
                     installed: version.is_some(),
                     can_install: installed.is_some() && asset.is_some() && running.is_none(),
@@ -4179,10 +4216,10 @@ impl AppState {
                         .flatten(),
                     edit_label: match &pocket {
                         Some(status) if release.slug == "pocket-tts" && status.model_installed => {
-                            "Voices"
+                            crate::t("voices")
                         }
-                        Some(_) if release.slug == "pocket-tts" => "Set up",
-                        _ => "Edit",
+                        Some(_) if release.slug == "pocket-tts" => crate::t("set-up"),
+                        _ => crate::t("edit"),
                     },
                     setup: match (&pocket, &pocket_edit) {
                         (Some(status), Some(error))
@@ -4220,28 +4257,42 @@ impl AppState {
                     progress: running.map(|job| {
                         if job.setup {
                             let text = if job.stop.load(std::sync::atomic::Ordering::Relaxed) {
-                                "Stopping…".to_owned()
+                                crate::t("job-stopping")
                             } else if job.done == 0 {
-                                "Downloading…".to_owned()
+                                crate::t("job-downloading")
                             } else {
-                                format!("Downloading · {} of {}", job.done, job.total)
+                                crate::t2(
+                                    "job-downloading-count",
+                                    "done",
+                                    job.done,
+                                    "total",
+                                    job.total,
+                                )
                             };
                             return (text, (job.done * 100).checked_div(job.total).unwrap_or(0));
                         }
-                        let verb = if job.updating {
-                            "Updating to"
-                        } else {
-                            "Installing"
-                        };
+                        let verb = crate::t1(
+                            if job.updating {
+                                "job-updating"
+                            } else {
+                                "job-installing"
+                            },
+                            "version",
+                            job.version,
+                        );
                         let text = if job.done < job.total {
                             format!(
-                                "{verb} {} · {} of {}",
-                                job.version,
-                                megabytes(job.done),
-                                megabytes(job.total)
+                                "{verb} · {}",
+                                crate::t2(
+                                    "job-of",
+                                    "done",
+                                    megabytes(job.done),
+                                    "total",
+                                    megabytes(job.total)
+                                )
                             )
                         } else {
-                            format!("{verb} {} · checking", job.version)
+                            format!("{verb} · {}", crate::t("job-checking"))
                         };
                         (text, (job.done * 100).checked_div(job.total).unwrap_or(0))
                     }),
@@ -4255,8 +4306,8 @@ impl AppState {
             .count();
         let busy = rows.iter().filter(|row| row.progress.is_some()).count();
         let mut summary = match count {
-            0 => "None installed".to_owned(),
-            count => format!("{count} installed"),
+            0 => crate::t("engines-none-installed"),
+            count => crate::t1("engines-installed", "count", count),
         };
         if busy > 0 {
             summary.push_str(&format!(" · {} in progress", busy));
@@ -4500,11 +4551,11 @@ async fn pocket_setup(
         return (StatusCode::NOT_FOUND, "Pocket TTS isn't installed\n").into_response();
     };
     let Ok(Ok(status)) = tokio::task::spawn_blocking(crate::engines::pocket_status).await else {
-        return refuse("Pocket TTS didn't answer.").await;
+        return refuse(&crate::t("error-pocket-no-answer")).await;
     };
     let token = form.get("hf_token").map_or("", |token| token.trim());
     if token.len() > 512 || token.chars().any(char::is_control) {
-        return refuse("That token isn't usable.").await;
+        return refuse(&crate::t("error-token")).await;
     }
     let voices: Vec<String> = form
         .iter()
@@ -4519,10 +4570,10 @@ async fn pocket_setup(
         .map(str::to_owned)
         .collect();
     if status.model_installed && voices.is_empty() {
-        return refuse("Choose a voice to download.").await;
+        return refuse(&crate::t("error-choose-voice")).await;
     }
     if form.get("accept").map(String::as_str) != Some("1") {
-        return refuse("Accept the licenses to download.").await;
+        return refuse(&crate::t("error-accept-licenses")).await;
     }
     if !token.is_empty() {
         let mut settings = crate::engines::settings();
@@ -4574,10 +4625,13 @@ async fn pocket_setup(
             },
         );
     }
+    // Recorded in the activity log as it is, so in one language.
+    let voices_named =
+        |count: usize| format!("{count} {}", if count == 1 { "voice" } else { "voices" });
     let detail = match (status.model_installed, voices.len()) {
         (false, 0) => "Pocket TTS model".to_owned(),
-        (false, count) => format!("Pocket TTS model and {}", plural(count, "voice", "voices")),
-        (true, count) => format!("Pocket TTS {}", plural(count, "voice", "voices")),
+        (false, count) => format!("Pocket TTS model and {}", voices_named(count)),
+        (true, count) => format!("Pocket TTS {}", voices_named(count)),
     };
     let jobs = state.engine_jobs.clone();
     let store = state.store.clone();
@@ -4663,7 +4717,11 @@ async fn pocket_remove_voice(
             &state,
             &Who::of(&session, &headers),
             "engines".into(),
-            Some(EngineEdit::Pocket(Some(format!("Couldn't remove {name}.")))),
+            Some(EngineEdit::Pocket(Some(crate::t1(
+                "error-couldnt-remove",
+                "name",
+                name.clone(),
+            )))),
             StatusCode::INTERNAL_SERVER_ERROR,
         )
         .await;
@@ -4723,7 +4781,7 @@ async fn save_server_settings(
         Ok(())
     })();
     let refused = match parsed {
-        Err(()) => Some("Use whole numbers.".to_owned()),
+        Err(()) => Some(crate::t("error-whole-numbers")),
         Ok(()) => settings.server.check().err(),
     };
     if let Some(message) = refused {
@@ -4787,18 +4845,15 @@ async fn change_password(
             .await
         {
             Ok(true) => {}
-            Ok(false) => refuse(&mut who, "Wrong current password.".into()),
+            Ok(false) => refuse(&mut who, crate::t("error-wrong-password")),
             Err(wait) => refuse(
                 &mut who,
-                format!(
-                    "Too many attempts. Try again in {} s.",
-                    wait.as_secs().max(1)
-                ),
+                crate::t1("error-too-many", "seconds", wait.as_secs().max(1)),
             ),
         }
     }
     if who.password_error.is_none() && form.password != form.confirm {
-        refuse(&mut who, "The new passwords don't match.".into());
+        refuse(&mut who, crate::t("error-password-mismatch"));
     }
     if who.password_error.is_none()
         && let Err(error) = crate::accounts::validate_password(&form.password)
@@ -5012,7 +5067,7 @@ pub struct ServerFold {
     pub upload_seconds: u64,
     pub upload_megabytes: u64,
     pub log_levels: Vec<Choice>,
-    pub log_label: &'static str,
+    pub log_label: String,
     pub data_dir: String,
     pub audio_dir: String,
     pub error: Option<String>,
@@ -5021,23 +5076,26 @@ pub struct ServerFold {
 impl ServerFold {
     pub fn summary(&self) -> String {
         let sound = if self.longest_sound == 0 {
-            "Sounds of any length".to_owned()
+            crate::t("server-sounds-any-length")
         } else {
-            format!("Sounds up to {} s", self.longest_sound)
+            crate::t1("server-sounds-up-to", "seconds", self.longest_sound)
         };
-        format!("{sound} · uploads up to {} MB", self.upload_megabytes)
+        format!(
+            "{sound} · {}",
+            crate::t1("server-uploads-up-to", "megabytes", self.upload_megabytes)
+        )
     }
 }
 
-fn log_label(level: crate::config::LogLevel) -> &'static str {
+fn log_label(level: crate::config::LogLevel) -> String {
     use crate::config::LogLevel;
-    match level {
-        LogLevel::Error => "Errors",
-        LogLevel::Warning => "Warnings",
-        LogLevel::Info => "Info",
-        LogLevel::Debug => "Debug",
-        LogLevel::Trace => "Trace",
-    }
+    crate::t(match level {
+        LogLevel::Error => "log-level-errors",
+        LogLevel::Warning => "log-level-warnings",
+        LogLevel::Info => "log-level-info",
+        LogLevel::Debug => "log-level-debug",
+        LogLevel::Trace => "log-level-trace",
+    })
 }
 
 impl AppState {
@@ -5060,7 +5118,7 @@ impl AppState {
             .into_iter()
             .map(|choice| Choice {
                 value: format!("{choice:?}").to_lowercase(),
-                label: log_label(choice).to_owned(),
+                label: log_label(choice),
                 current: choice == level,
                 disabled: false,
             })
@@ -5093,13 +5151,13 @@ impl AccountFold {
         // Without a password every browser is signed in as it arrives, so
         // the list (and signing one out) means nothing until one is set.
         if !self.has_password {
-            return "No password".into();
+            return crate::t("account-no-password");
         }
-        let password = "Password set";
         let count = self.sign_ins.len();
         format!(
-            "{password} · {} signed in",
-            plural(count, "browser", "browsers")
+            "{} · {}",
+            crate::t("account-password-set"),
+            plural(count, "count-signed-in")
         )
     }
 }
@@ -5135,13 +5193,10 @@ async fn settings_page_with(
     };
     shell.new_error = match query.new.as_str() {
         "" => None,
-        "exists" => Some("That ID is taken.".to_owned()),
-        "id" => Some(
-            "IDs use lowercase letters, digits and single hyphens, starting with a letter."
-                .to_owned(),
-        ),
-        "name" => Some("A name is 1 to 64 characters.".to_owned()),
-        _ => Some("That didn't work.".to_owned()),
+        "exists" => Some(crate::t("error-id-taken")),
+        "id" => Some(crate::t("error-workspace-id")),
+        "name" => Some(crate::t("error-name-is-length")),
+        _ => Some(crate::t("error-generic")),
     };
     shell.creating = shell.new_error.is_some();
     let groups = state.setup.server.devices().groups();
@@ -5262,9 +5317,11 @@ async fn settings_page_with(
                     .into_iter()
                     .map(|sign_in| SignInRow {
                         id: sign_in.id,
-                        browser: sign_in.browser.unwrap_or_else(|| "Unknown browser".into()),
+                        browser: sign_in
+                            .browser
+                            .unwrap_or_else(|| crate::t("unknown-browser")),
                         last: if sign_in.current || now() - sign_in.last_seen_at < 120 {
-                            "Active now".into()
+                            crate::t("active-now")
                         } else {
                             ago(sign_in.last_seen_at)
                         },
@@ -5399,12 +5456,16 @@ struct SoundsQuery {
 fn skipped_error(skipped: &str) -> Option<String> {
     let server = crate::web::settings::server();
     let reason = |code: &str| match code {
-        "big" => format!("over {} MB", server.upload_bytes() / (1024 * 1024)),
-        "long" => format!("over {} s", server.upload_seconds()),
-        "format" => "not WAV, MP3, FLAC or Ogg".to_owned(),
-        "decode" => "audio can't be decoded: damaged or an unsupported encoding".to_owned(),
-        "length" => "length can't be read: may be damaged".to_owned(),
-        _ => "couldn't be saved".to_owned(),
+        "big" => crate::t1(
+            "skipped-big",
+            "megabytes",
+            server.upload_bytes() / (1024 * 1024),
+        ),
+        "long" => crate::t1("skipped-long", "seconds", server.upload_seconds()),
+        "format" => crate::t("skipped-format"),
+        "decode" => crate::t("skipped-decode"),
+        "length" => crate::t("skipped-length"),
+        _ => crate::t("skipped-other"),
     };
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     for entry in skipped.split(',').take(64) {
@@ -5424,14 +5485,14 @@ fn skipped_error(skipped: &str) -> Option<String> {
     }
     let parts: Vec<String> = groups
         .into_iter()
-        .map(|(why, names)| format!("{} ({why})", names.join(", ")))
+        .map(|(why, names)| crate::t2("skipped-group", "names", names.join(", "), "reason", why))
         .collect();
-    Some(format!("Not added: {}.", parts.join("; ")))
+    Some(crate::t1("skipped", "groups", parts.join("; ")))
 }
 
 fn sound_detail(kind: &crate::store::SoundKind) -> String {
     match kind {
-        crate::store::SoundKind::Phrase(text) => format!("Phrase · “{text}”"),
+        crate::store::SoundKind::Phrase(text) => crate::t1("sound-phrase", "text", text.clone()),
         crate::store::SoundKind::Sound {
             duration_ms, bytes, ..
         } => {
@@ -5441,39 +5502,39 @@ fn sound_detail(kind: &crate::store::SoundKind) -> String {
             } else {
                 format!("{} KB", bytes.div_ceil(1024))
             };
-            format!("Sound · {}:{:02} · {size}", seconds / 60, seconds % 60)
+            format!(
+                "{} · {}:{:02} · {size}",
+                crate::t("sound-file"),
+                seconds / 60,
+                seconds % 60
+            )
         }
     }
 }
 
 fn sounds_error(code: &str) -> Option<String> {
-    Some(
-        match code {
-            "" => return None,
-            "name" => "Names are 1 to 64 characters.",
-            "phrase" => "A phrase is 1 to 1000 characters.",
-            "id" => "Another item already has that ID.",
-            "big" | "long" | "format" | "decode" | "length" => return Some(upload_error(code)),
-            _ => "That didn't work.",
-        }
-        .to_owned(),
-    )
+    Some(crate::t(match code {
+        "" => return None,
+        "name" => "error-names-length",
+        "phrase" => "error-phrase-length",
+        "id" => "error-item-id",
+        "big" | "long" | "format" | "decode" | "length" => return Some(upload_error(code)),
+        _ => "error-generic",
+    }))
 }
 
 fn upload_error(code: &str) -> String {
     let server = crate::web::settings::server();
     match code {
-        "big" => format!(
-            "That file is larger than {} MB.",
-            server.upload_bytes() / (1024 * 1024)
+        "big" => crate::t1(
+            "error-file-big",
+            "megabytes",
+            server.upload_bytes() / (1024 * 1024),
         ),
-        "long" => format!("That sound is longer than {} s.", server.upload_seconds()),
-        "decode" => {
-            "That file's audio can't be decoded: it's damaged or uses an unsupported encoding."
-                .to_owned()
-        }
-        "length" => "That file's length can't be read; it may be damaged.".to_owned(),
-        _ => "That isn't a WAV, MP3, FLAC or Ogg file.".to_owned(),
+        "long" => crate::t1("error-file-long", "seconds", server.upload_seconds()),
+        "decode" => crate::t("error-file-decode"),
+        "length" => crate::t("error-file-length"),
+        _ => crate::t("error-file-format"),
     }
 }
 
@@ -5492,7 +5553,7 @@ fn board_cards(boards: Vec<crate::store::Soundboard>, query: &SoundsQuery) -> Ve
                 pager,
                 confirm_delete: query.delete == board.slug,
                 count,
-                summary: plural(count, "item", "items"),
+                summary: plural(count, "count-items"),
                 open,
                 items: board.items[shown]
                     .iter()

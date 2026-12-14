@@ -1291,3 +1291,10 @@ wa-dialog.board-dialog::part(body) { overflow: hidden; min-height: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .log-dialog[open] { animation: .16s cubic-bezier(.2, 0, 0, 1) pop-in; }
 }
+
+/* The language menu: an icon button with the native list over it, so the
+   phone's own picker opens. */
+.language-menu { position: relative; }
+.language-menu select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; cursor: pointer; appearance: none; }
+.language-menu:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.setting-row wa-select[data-language] { flex: 0 1 240px; min-width: 0; }

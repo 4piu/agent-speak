@@ -3,11 +3,11 @@
    device's own feed, so the two never differ. #}
 {% macro card() %}
 <div class="now-card" data-now-card role="status">
-<div class="now-head"><span class="now-dot" aria-hidden="true"></span><span data-now-state>Listening</span><a class="now-listen" href="/listen" data-listen-link hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML" hidden>Listen</a></div>
+<div class="now-head"><span class="now-dot" aria-hidden="true"></span><span data-now-state>{{ crate::t("js-listening") }}</span><a class="now-listen" href="/listen" data-listen-link hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML" hidden>{{ crate::t("listen-start") }}</a></div>
 <div class="bars" data-bars aria-hidden="true">{% for _ in 0..28 %}<span></span>{% endfor %}</div>
-<p class="now-line quiet clamped" data-now-line>Nothing yet</p>
-<button class="now-more" type="button" data-now-more hidden>Show all</button>
+<p class="now-line quiet clamped" data-now-line>{{ crate::t("js-nothing-yet") }}</p>
+<button class="now-more" type="button" data-now-more hidden>{{ crate::t("js-show-all") }}</button>
 <p class="now-meta" data-now-meta></p>
-<ul class="now-also" data-now-also aria-label="Also playing on" hidden></ul>
+<ul class="now-also" data-now-also aria-label="{{ crate::t("now-also-on") }}" hidden></ul>
 </div>
 {% endmacro %}

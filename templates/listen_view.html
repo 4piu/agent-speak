@@ -1,7 +1,8 @@
 {% import "now_card.html" as now %}
+{% import "language_menu.html" as language %}
 {# The listening view: on its own page for a device that isn't signed in,
    and inside the app's shell (listen_app.html) when it is. #}
-{% macro head_actions(can_manage, back) %}<span class="head-actions"><button class="icon-button" type="button" data-theme-cycle aria-label="Theme: Auto" title="Theme: Auto"><span data-show="auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</span><span data-show="light">{{ crate::web::pages::icon("sun", 20)|safe }}</span><span data-show="dark">{{ crate::web::pages::icon("moon", 20)|safe }}</span></button>{% if can_manage %}<a class="icon-button" href="{{ back }}" aria-label="Advanced" title="Advanced">{{ crate::web::pages::icon("settings", 20)|safe }}</a>{% endif %}</span>{% endmacro %}
+{% macro head_actions(can_manage, back) %}<span class="head-actions">{% call language::menu() %}{% endcall %}<button class="icon-button" type="button" data-theme-cycle aria-label="{{ crate::t("theme-auto-label") }}" title="{{ crate::t("theme-auto-label") }}"><span data-show="auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</span><span data-show="light">{{ crate::web::pages::icon("sun", 20)|safe }}</span><span data-show="dark">{{ crate::web::pages::icon("moon", 20)|safe }}</span></button>{% if can_manage %}<a class="icon-button" href="{{ back }}" aria-label="{{ crate::t("listen-advanced") }}" title="{{ crate::t("listen-advanced") }}">{{ crate::web::pages::icon("settings", 20)|safe }}</a>{% endif %}</span>{% endmacro %}
 {% macro view(device, can_manage, back) %}
 <div class="phone-views" id="listen" data-device="{{ device.label }}">
 
@@ -14,42 +15,42 @@
 {# Every step starts hidden; player.js shows the one that fits, so a
    page switch never paints the wrong one first. #}
 <div class="phone-step" id="start-step" hidden>
-<div class="stage"><button class="big-circle" type="button" id="start">{{ crate::web::pages::icon("volume", 44)|safe }}<span>Listen</span></button></div>
+<div class="stage"><button class="big-circle" type="button" id="start">{{ crate::web::pages::icon("volume", 44)|safe }}<span>{{ crate::t("listen-start") }}</span></button></div>
 </div>
 
 <div class="phone-step" id="listening-step" hidden>
 {% call now::card() %}{% endcall %}
 <details class="phone-card fold">
-<summary><span>Details</span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<summary><span>{{ crate::t("listen-details") }}</span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 <div class="fold-body">
 <div class="reach">
-<p class="fold-title">Agents reach this device as</p>
-<div class="chips"><span class="chip">{{ device.id }}</span>{% if device.label != device.id %}<span class="chip">{{ device.label }}</span>{% endif %}{% for tag in device.tags %}<span class="chip">tag: {{ tag }}</span>{% endfor %}</div>
+<p class="fold-title">{{ crate::t("listen-reach") }}</p>
+<div class="chips"><span class="chip">{{ device.id }}</span>{% if device.label != device.id %}<span class="chip">{{ device.label }}</span>{% endif %}{% for tag in device.tags %}<span class="chip">{{ crate::t1("listen-tag-chip", "tag", tag.clone()) }}</span>{% endfor %}</div>
 </div>
 <dl class="facts">
-<div><dt>Connection</dt><dd><span class="fact-icon" id="connection-icon">{{ crate::web::pages::icon("signal", 16)|safe }}</span><span id="connection">Connecting</span></dd></div>
-<div><dt>Data today</dt><dd id="data" data-data-today>0 KB</dd></div>
-<div><dt>Sound goes to</dt><dd>Default output</dd></div>
+<div><dt>{{ crate::t("listen-connection") }}</dt><dd><span class="fact-icon" id="connection-icon">{{ crate::web::pages::icon("signal", 16)|safe }}</span><span id="connection">{{ crate::t("js-connecting") }}</span></dd></div>
+<div><dt>{{ crate::t("listen-data-today") }}</dt><dd id="data" data-data-today>0 KB</dd></div>
+<div><dt>{{ crate::t("listen-sound-goes-to") }}</dt><dd>{{ crate::t("listen-default-output") }}</dd></div>
 </dl>
-<button class="btn log-button" type="button" id="open-log" aria-haspopup="dialog">{{ crate::web::pages::icon("activity", 16)|safe }}Connection log</button>
+<button class="btn log-button" type="button" id="open-log" aria-haspopup="dialog">{{ crate::web::pages::icon("activity", 16)|safe }}{{ crate::t("listen-connection-log") }}</button>
 </div>
 </details>
-<div class="phone-bottom"><button class="wide-button" type="button" id="listen-stop">Stop listening</button></div>
+<div class="phone-bottom"><button class="wide-button" type="button" id="listen-stop">{{ crate::t("listen-stop") }}</button></div>
 </div>
 
 <div class="phone-step" id="paused-step" hidden>
 <div class="pause-card" role="alert">
-<div class="pause-head">{{ crate::web::pages::icon("pause", 22)|safe }}<span id="pause-title">Paused by your phone</span></div>
-<p id="pause-why">Another app took over the sound.</p>
+<div class="pause-head">{{ crate::web::pages::icon("pause", 22)|safe }}<span id="pause-title">{{ crate::t("js-paused-by-phone") }}</span></div>
+<p id="pause-why">{{ crate::t("js-why-other-app") }}</p>
 </div>
-<div class="stage"><button class="big-circle smaller" type="button" id="resume">{{ crate::web::pages::icon("play", 40)|safe }}<span>Resume</span></button></div>
-<p class="phone-note">Missed messages are listed in History.</p>
+<div class="stage"><button class="big-circle smaller" type="button" id="resume">{{ crate::web::pages::icon("play", 40)|safe }}<span>{{ crate::t("listen-resume") }}</span></button></div>
+<p class="phone-note">{{ crate::t("listen-missed") }}</p>
 </div>
 </section>
 
 <dialog class="log-dialog" id="log-dialog" aria-labelledby="log-title">
-<header><h2 id="log-title">Connection log</h2><button class="icon-button" type="button" id="close-log" aria-label="Close">{{ crate::web::pages::icon("x", 20)|safe }}</button></header>
-<pre class="log" id="listen-log">Nothing yet.</pre>
+<header><h2 id="log-title">{{ crate::t("listen-connection-log") }}</h2><button class="icon-button" type="button" id="close-log" aria-label="{{ crate::t("close") }}">{{ crate::web::pages::icon("x", 20)|safe }}</button></header>
+<pre class="log" id="listen-log">{{ crate::t("js-log-empty") }}</pre>
 </dialog>
 </div>
 {% endmacro %}

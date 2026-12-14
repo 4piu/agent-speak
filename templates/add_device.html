@@ -1,18 +1,18 @@
 {% extends "base.html" %}
-{% block title %}Add a device · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("pair-title") }} · Agent Speak{% endblock %}
 {% block body %}
 <div class="center">
 {% include "brand.html" %}
 <section class="card">
-<h1>Add a device</h1>
-<p class="note">Scan with the device's camera. The code works once, for {{ minutes }} minutes.</p>
+<h1>{{ crate::t("pair-title") }}</h1>
+<p class="note">{{ crate::t1("pair-scan-device", "minutes", *minutes) }}</p>
 <div class="qr">{{ qr|safe }}</div>
 <details class="details">
-<summary>No camera?</summary>
-<p class="note">Open <code>{{ base }}</code> on the device and enter</p>
+<summary>{{ crate::t("pair-no-camera") }}</summary>
+<p class="note">{{ crate::t("pair-open-before") }} <code>{{ base }}</code> {{ crate::t("pair-open-device-after") }}</p>
 <p class="code">{{ code }}</p>
 </details>
-<a class="button" href="{{ done }}">Done</a>
+<a class="button" href="{{ done }}">{{ crate::t("done") }}</a>
 </section>
 </div>
 {% endblock %}

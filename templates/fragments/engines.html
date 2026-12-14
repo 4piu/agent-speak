@@ -2,27 +2,27 @@
 {% for row in engines.rows %}
 <div class="engine{% if row.editing.is_some() || row.setup.is_some() %} open{% endif %}">
 <div class="engine-row">
-<span class="two"><strong>{{ row.name }}</strong><span>{{ row.detail }}{% if !row.users.is_empty() %} · In use{% endif %}</span></span>
+<span class="two"><strong>{{ row.name }}</strong><span>{{ row.detail }}{% if !row.users.is_empty() %} · {{ crate::t("in-use") }}{% endif %}</span></span>
 {% if let Some((text, percent)) = row.progress %}
-<span class="engine-progress"><progress max="100" value="{{ percent }}" aria-label="{{ text }}"></progress><span class="note">{{ text }}</span>{% if row.can_stop %}<form method="post" action="/settings/engines/{{ row.slug }}/stop" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="icon-btn small" type="submit" aria-label="Stop downloading" title="Stop">{{ crate::web::pages::icon("x", 15)|safe }}</button></form>{% endif %}</span>
+<span class="engine-progress"><progress max="100" value="{{ percent }}" aria-label="{{ text }}"></progress><span class="note">{{ text }}</span>{% if row.can_stop %}<form method="post" action="/settings/engines/{{ row.slug }}/stop" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="icon-btn small" type="submit" aria-label="{{ crate::t("stop-downloading") }}" title="{{ crate::t("stop") }}">{{ crate::web::pages::icon("x", 15)|safe }}</button></form>{% endif %}</span>
 {% else %}
 <span class="actions">
-{% if row.can_update %}<form method="post" action="/settings/engines/{{ row.slug }}/update" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn primary" type="submit">Update</button></form>{% endif %}
-{% if !row.installed && row.can_install %}<form method="post" action="/settings/engines/{{ row.slug }}/install" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn primary" type="submit">Install</button></form>{% endif %}
-{% if row.editable %}{% if row.editing.is_some() || row.setup.is_some() %}<a class="icon-btn tool on" href="/settings?open=engines#engines" aria-label="Close {{ row.edit_label }}" aria-expanded="true" title="Close" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::web::pages::icon("settings", 18)|safe }}</a>{% else %}<a class="icon-btn tool{% if row.edit_label == "Set up" %} attention{% endif %}" href="/settings?open=engines&amp;edit={{ row.slug }}#engines" aria-label="{{ row.edit_label }}" aria-expanded="false" title="{{ row.edit_label }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::web::pages::icon("settings", 18)|safe }}</a>{% endif %}{% endif %}
-{% if row.installed %}<a class="icon-btn tool danger" href="/settings?open=engines&amp;remove={{ row.slug }}#engines" aria-label="Remove {{ row.name }}" title="Remove" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::web::pages::icon("trash", 18)|safe }}</a>{% endif %}
+{% if row.can_update %}<form method="post" action="/settings/engines/{{ row.slug }}/update" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn primary" type="submit">{{ crate::t("update") }}</button></form>{% endif %}
+{% if !row.installed && row.can_install %}<form method="post" action="/settings/engines/{{ row.slug }}/install" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="btn primary" type="submit">{{ crate::t("install") }}</button></form>{% endif %}
+{% if row.editable %}{% if row.editing.is_some() || row.setup.is_some() %}<a class="icon-btn tool on" href="/settings?open=engines#engines" aria-label="{{ crate::t1("close-named", "name", row.edit_label.clone()) }}" aria-expanded="true" title="{{ crate::t("close") }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::web::pages::icon("settings", 18)|safe }}</a>{% else %}<a class="icon-btn tool{% if row.edit_label == "Set up" %} attention{% endif %}" href="/settings?open=engines&amp;edit={{ row.slug }}#engines" aria-label="{{ row.edit_label }}" aria-expanded="false" title="{{ row.edit_label }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::web::pages::icon("settings", 18)|safe }}</a>{% endif %}{% endif %}
+{% if row.installed %}<a class="icon-btn tool danger" href="/settings?open=engines&amp;remove={{ row.slug }}#engines" aria-label="{{ crate::t1("remove-named", "name", row.name.clone()) }}" title="{{ crate::t("remove") }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::web::pages::icon("trash", 18)|safe }}</a>{% endif %}
 </span>
 {% endif %}
 </div>
 {% if let Some(form) = row.editing %}
 <div class="engine-config">
 <form class="endpoint-form" method="post" action="/settings/engines/openai-http/endpoint" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">
-<h3 class="config-head">Endpoint</h3>
+<h3 class="config-head">{{ crate::t("endpoint") }}</h3>
 {% if let Some(error) = form.error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
-<label class="panel-field"><span class="label">URL</span><input class="text-field" name="base_url" type="url" value="{{ form.base_url }}" placeholder="https://api.example.com/v1" required autocomplete="off" spellcheck="false"></label>
-<label class="panel-field"><span class="label">Model</span><input class="text-field" name="model" value="{{ form.model }}" placeholder="tts-1" required autocomplete="off" spellcheck="false"></label>
-<label class="panel-field"><span class="label">API key</span><input class="text-field" name="api_key" type="password" placeholder="{% if form.has_key %}Saved{% endif %}" autocomplete="off"></label>
-<div class="form-actions"><button class="btn primary" type="submit">Save</button><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Cancel</a></div>
+<label class="panel-field"><span class="label">{{ crate::t("url") }}</span><input class="text-field" name="base_url" type="url" value="{{ form.base_url }}" placeholder="https://api.example.com/v1" required autocomplete="off" spellcheck="false"></label>
+<label class="panel-field"><span class="label">{{ crate::t("model") }}</span><input class="text-field" name="model" value="{{ form.model }}" placeholder="tts-1" required autocomplete="off" spellcheck="false"></label>
+<label class="panel-field"><span class="label">{{ crate::t("api-key") }}</span><input class="text-field" name="api_key" type="password" placeholder="{% if form.has_key %}{{ crate::t("saved") }}{% endif %}" autocomplete="off"></label>
+<div class="form-actions"><button class="btn primary" type="submit">{{ crate::t("save") }}</button><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("cancel") }}</a></div>
 </form>
 </div>
 {% endif %}
@@ -31,25 +31,25 @@
 {% if let Some(error) = form.error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
 {% if !form.needs_model %}
 <section class="config-section">
-<h3 class="config-head">Installed voices</h3>
+<h3 class="config-head">{{ crate::t("installed-voices") }}</h3>
 <ul class="voice-list">
-{% for voice in form.voices %}{% if voice.installed %}<li><span>{{ voice.name }}</span><a class="note" href="{{ voice.license_url }}" target="_blank" rel="noopener">{{ voice.license }}</a>{% if voice.users.is_empty() %}<form method="post" action="/settings/engines/pocket-tts/voices/{{ voice.id }}/remove" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="icon-btn small" type="submit" aria-label="Remove {{ voice.name }}" title="Remove">{{ crate::web::pages::icon("trash", 15)|safe }}</button></form>{% else %}<span class="icon-btn small locked" role="img" aria-label="Used by {{ voice.users.join(", ") }}" title="Used by {{ voice.users.join(", ") }}">{{ crate::web::pages::icon("trash", 15)|safe }}</span>{% endif %}</li>
+{% for voice in form.voices %}{% if voice.installed %}<li><span>{{ voice.name }}</span><a class="note" href="{{ voice.license_url }}" target="_blank" rel="noopener">{{ voice.license }}</a>{% if voice.users.is_empty() %}<form method="post" action="/settings/engines/pocket-tts/voices/{{ voice.id }}/remove" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="icon-btn small" type="submit" aria-label="{{ crate::t1("remove-named", "name", voice.name.clone()) }}" title="{{ crate::t("remove") }}">{{ crate::web::pages::icon("trash", 15)|safe }}</button></form>{% else %}<span class="icon-btn small locked" role="img" aria-label="{{ crate::t1("used-by", "names", voice.users.join(", ")) }}" title="{{ crate::t1("used-by", "names", voice.users.join(", ")) }}">{{ crate::web::pages::icon("trash", 15)|safe }}</span>{% endif %}</li>
 {% endif %}{% endfor %}</ul>
 </section>
 {% endif %}
 <form class="config-section" method="post" action="/settings/engines/pocket-tts/setup" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">
 {% if form.needs_model %}
-<h3 class="config-head">Model</h3>
-<p class="model-line">{{ form.model_size }} · CC BY 4.0 and Kyutai's terms · <a href="{{ form.agreement }}" target="_blank" rel="noopener">Accept on Hugging Face</a></p>
-<label class="panel-field"><span class="label">Hugging Face token <span class="info" title="Read access is enough. Without one, the token saved by the hf command on this computer is used." aria-label="About the token" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field" name="hf_token" type="password" placeholder="{% if form.token_saved %}Saved{% endif %}" autocomplete="off"></label>
+<h3 class="config-head">{{ crate::t("model") }}</h3>
+<p class="model-line">{{ form.model_size }} · {{ crate::t("model-terms") }} · <a href="{{ form.agreement }}" target="_blank" rel="noopener">{{ crate::t("hf-accept") }}</a></p>
+<label class="panel-field"><span class="label">{{ crate::t("hf-token") }} <span class="info" title="{{ crate::t("hf-token-info") }}" aria-label="{{ crate::t("hf-token-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field" name="hf_token" type="password" placeholder="{% if form.token_saved %}{{ crate::t("saved") }}{% endif %}" autocomplete="off"></label>
 {% endif %}
-<h3 class="config-head">{% if form.needs_model %}Voices{% else %}Add voices{% endif %}</h3>
+<h3 class="config-head">{% if form.needs_model %}{{ crate::t("voices") }}{% else %}{{ crate::t("add-voices") }}{% endif %}</h3>
 <div class="voice-picks">
 {% for voice in form.voices %}{% if !voice.installed %}<label class="check-line voice-pick"><input type="checkbox" name="voice:{{ voice.id }}" value="1"><span class="voice-name">{{ voice.name }}</span><span class="voice-facts"><a class="note" href="{{ voice.license_url }}" target="_blank" rel="noopener">{{ voice.license }}</a><span class="note">{{ voice.size }}</span></span></label>
 {% endif %}{% endfor %}</div>
 <div class="config-footer">
-<label class="check-line"><input type="checkbox" name="accept" value="1" required><span>I accept licenses</span></label>
-<div class="form-actions"><button class="btn primary" type="submit">Download</button><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Cancel</a></div>
+<label class="check-line"><input type="checkbox" name="accept" value="1" required><span>{{ crate::t("accept-licenses") }}</span></label>
+<div class="form-actions"><button class="btn primary" type="submit">{{ crate::t("download") }}</button><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("cancel") }}</a></div>
 </div>
 </form>
 </div>
@@ -58,19 +58,19 @@
 <dialog class="modal" data-open autofocus aria-labelledby="remove-{{ row.slug }}">
 {% if row.users.is_empty() %}
 <form method="post" action="/settings/engines/{{ row.slug }}/remove" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">
-<h3 id="remove-{{ row.slug }}">Remove {{ row.name }}?</h3>
-<p>It stops, and its files are deleted.</p>
-<div class="form-actions"><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Cancel</a><button class="btn danger solid" type="submit">Remove</button></div>
+<h3 id="remove-{{ row.slug }}">{{ crate::t1("remove-named-question", "name", row.name.clone()) }}</h3>
+<p>{{ crate::t("engine-remove-note") }}</p>
+<div class="form-actions"><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("cancel") }}</a><button class="btn danger solid" type="submit">{{ crate::t("remove") }}</button></div>
 </form>
 {% else %}
-<h3 id="remove-{{ row.slug }}">{{ row.name }} is in use</h3>
-<p>Switch these workspaces first: {{ row.users.join(", ") }}.</p>
-<div class="form-actions"><a class="btn" href="/settings?open=voice" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Voice</a><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">Close</a></div>
+<h3 id="remove-{{ row.slug }}">{{ crate::t1("engine-in-use", "name", row.name.clone()) }}</h3>
+<p>{{ crate::t1("engine-switch-first", "names", row.users.join(", ")) }}</p>
+<div class="form-actions"><a class="btn" href="/settings?open=voice" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("voice") }}</a><a class="btn" href="/settings?open=engines#engines" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("close") }}</a></div>
 {% endif %}
 </dialog>
 {% endif %}
-{% if let Some(error) = row.error %}<div class="alert" role="alert">{{ error }}<form method="post" action="/settings/engines/{{ row.slug }}/dismiss" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="icon-btn small" type="submit" aria-label="Dismiss" title="Dismiss">{{ crate::web::pages::icon("x", 15)|safe }}</button></form></div>{% endif %}
+{% if let Some(error) = row.error %}<div class="alert" role="alert">{{ error }}<form method="post" action="/settings/engines/{{ row.slug }}/dismiss" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML"><button class="icon-btn small" type="submit" aria-label="{{ crate::t("dismiss") }}" title="{{ crate::t("dismiss") }}">{{ crate::web::pages::icon("x", 15)|safe }}</button></form></div>{% endif %}
 </div>
 {% endfor %}
-<p class="note">Only versions this Agent Speak knows, checked before use.</p>
+<p class="note">{{ crate::t("engine-versions-note") }}</p>
 </div>

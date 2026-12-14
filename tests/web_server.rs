@@ -1201,7 +1201,7 @@ fn the_web_ui_pages_and_their_actions() {
     // guide shows.
     let guide = get("/activity").2;
     assert!(
-        guide.contains("Let's get your agents talking") && guide.contains("Without a key"),
+        guide.contains("Let&#39;s get your agents talking") && guide.contains("Without a key"),
         "{guide}"
     );
     // "Without a key" turns guests on and shows the command for an agent
@@ -1238,21 +1238,27 @@ fn the_web_ui_pages_and_their_actions() {
         "",
     )
     .2;
-    assert!(!skipped.contains("Let's get your agents talking"));
+    assert!(!skipped.contains("Let&#39;s get your agents talking"));
     assert!(
-        get("/activity").2.contains("Let's get your agents talking"),
+        get("/activity")
+            .2
+            .contains("Let&#39;s get your agents talking"),
         "other browsers still see it"
     );
     // Once an agent without a key has called, the guide is done.
     let _agent = mcp_session(port, "/mcp", None);
-    assert!(!get("/activity").2.contains("Let's get your agents talking"));
+    assert!(
+        !get("/activity")
+            .2
+            .contains("Let&#39;s get your agents talking")
+    );
 
     // Every page renders, with no inline script or style (the CSP forbids
     // them).
     for (path, expected) in [
         ("/activity", r#"id="activity""#),
         ("/w/default", r#"id="activity""#),
-        ("/history", "Didn't play"),
+        ("/history", "Didn&#39;t play"),
         ("/devices", "Add device"),
         ("/agents", "Anonymous agents"),
         ("/sounds", "Add soundboard"),
@@ -1267,6 +1273,41 @@ fn the_web_ui_pages_and_their_actions() {
         assert!(!page.contains("<script>"), "{path} has inline script");
         assert!(!page.contains(" style="), "{path} has inline style");
     }
+    // Pages speak the browser's language when they have it, and the
+    // language menu's choice (the `lang` cookie) over that; either way the
+    // page says which, and its scripts get their words in it.
+    let chinese = exchange(
+        port,
+        "GET",
+        "/devices",
+        &[
+            ("Cookie", session.as_str()),
+            ("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8"),
+        ],
+        "",
+    );
+    assert!(
+        chinese.1.contains("content-language: zh-cn"),
+        "{}",
+        chinese.1
+    );
+    assert!(chinese.2.contains(r#"<html lang="zh-CN">"#) && chinese.2.contains(">设备<"));
+    assert!(
+        chinese.2.contains(r#""show-all":"#),
+        "the scripts' messages"
+    );
+    let chosen = exchange(
+        port,
+        "GET",
+        "/devices",
+        &[
+            ("Cookie", &format!("{session}; lang=en")),
+            ("Accept-Language", "zh-CN"),
+        ],
+        "",
+    );
+    assert!(chosen.2.contains(r#"<html lang="en">"#) && chosen.2.contains(">Devices<"));
+
     // One app: every page has the shell (boosted navigation that swaps only
     // #app-main, the player and its audio elements, Stop all); the phone
     // page still links back.

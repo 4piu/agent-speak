@@ -51,6 +51,7 @@ flate2 = "1.1.11"
 tar = "0.4.46"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+fluent-templates = { version = "0.15.1", default-features = false, features = ["macros", "walkdir"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }

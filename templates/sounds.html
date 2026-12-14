@@ -1,13 +1,13 @@
 {% extends "app.html" %}
 {% import "dialogs.html" as dialogs %}
-{% block title %}Sounds · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("nav-sounds") }} · Agent Speak{% endblock %}
 {% block main %}
 <main class="page sounds">
-<h1 class="visually-hidden">Sounds</h1>
+<h1 class="visually-hidden">{{ crate::t("nav-sounds") }}</h1>
 {% if let Some(message) = top_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 
-{% if boards.is_empty() %}<p class="empty">No soundboards in this workspace.</p>{% else %}
-<ul class="device-cards" aria-label="Soundboards in {{ shell.name }}">
+{% if boards.is_empty() %}<p class="empty">{{ crate::t("sounds-empty") }}</p>{% else %}
+<ul class="device-cards" aria-label="{{ crate::t1("sounds-in", "workspace", shell.name.clone()) }}">
 {% for board in boards %}
 <li class="device-card" id="board-{{ board.slug }}">
 <div class="device-row">
@@ -15,19 +15,19 @@
 <span class="tile large">{{ crate::web::pages::icon("audio-lines", 20)|safe }}</span>
 <span class="device-text"><span class="device-title"><span class="name">{{ board.name }}</span></span><span class="device-sub">{{ board.summary }}</span></span>
 </button>
-<form method="post" action="{{ shell.action("policy") }}"><input type="hidden" name="board" value="{{ board.slug }}"><input type="hidden" name="on" value="0"><button class="icon-btn" type="submit" aria-label="Remove {{ board.name }} from {{ shell.name }}" title="Remove from workspace">{{ crate::web::pages::icon("x", 18)|safe }}</button></form>
+<form method="post" action="{{ shell.action("policy") }}"><input type="hidden" name="board" value="{{ board.slug }}"><input type="hidden" name="on" value="0"><button class="icon-btn" type="submit" aria-label="{{ crate::t2("devices-remove-from", "device", board.name.clone(), "workspace", shell.name.clone()) }}" title="{{ crate::t("devices-remove-tip") }}">{{ crate::web::pages::icon("x", 18)|safe }}</button></form>
 </div>
 </li>
 {% endfor %}
 </ul>{% endif %}
 
 <div class="list-actions">
-{% if others.is_empty() %}<button class="btn" type="button" data-dialog-open="new-board" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}Add soundboard</button>{% else %}
+{% if others.is_empty() %}<button class="btn" type="button" data-dialog-open="new-board" aria-haspopup="dialog">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("sounds-add") }}</button>{% else %}
 <wa-dropdown class="add-menu" placement="bottom-start">
-<button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}Add soundboard</button>
+<button class="btn" slot="trigger" type="button">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("sounds-add") }}</button>
 {% for board in others %}<wa-dropdown-item value="{{ board.slug }}" data-post="{{ shell.action("policy") }}" data-field="board">{{ board.name }}<span class="menu-detail" slot="details">{{ board.summary }}</span></wa-dropdown-item>
 {% endfor %}<div class="menu-separator" role="separator"></div>
-<wa-dropdown-item value="new" data-dialog-open="new-board">{{ crate::web::pages::icon("plus", 16)|safe }}New soundboard…</wa-dropdown-item>
+<wa-dropdown-item value="new" data-dialog-open="new-board">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("sounds-new-menu") }}</wa-dropdown-item>
 </wa-dropdown>{% endif %}
 </div>
 

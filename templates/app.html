@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "language_menu.html" as language %}
 {% block head %}
 <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"scrollIntoViewOnBoost":false,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
 <link rel="stylesheet" href="{{ crate::web::asset("vendor/webawesome/styles/layers.css") }}">
@@ -15,39 +16,40 @@
 <div class="shell" hx-ext="sse" sse-connect="/events" hx-boost="true" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">
 <header class="app-header">
 <div class="app-header-inner">
-<a class="app-brand" href="{{ shell.href("") }}" aria-label="Agent Speak, Activity">{{ crate::web::pages::icon("logo", 26)|safe }}<span class="app-name">Agent Speak</span></a>
+<a class="app-brand" href="{{ shell.href("") }}" aria-label="Agent Speak, {{ crate::t("nav-activity") }}">{{ crate::web::pages::icon("logo", 26)|safe }}<span class="app-name">Agent Speak</span></a>
 <wa-dropdown class="ws-menu" placement="bottom-start" data-base="{{ shell.base }}">
-<button class="ws-button" slot="trigger" type="button" aria-label="Workspace: {{ shell.name }}">{{ crate::web::pages::icon("grid", 16)|safe }}<span class="ws-name">{{ shell.name }}</span>{{ crate::web::pages::icon("chevron-down", 16)|safe }}</button>
-<h3 class="menu-heading">Workspaces</h3>
-{% for entry in shell.menu %}<wa-dropdown-item type="checkbox" value="{{ entry.href }}" data-workspace{% if entry.current %} checked{% endif %}>{{ entry.name }}{% if entry.is_default %}<span class="badge-pill blue" slot="details">Default</span>{% endif %}</wa-dropdown-item>
+<button class="ws-button" slot="trigger" type="button" aria-label="{{ crate::t1("workspace-menu-label", "name", shell.name.clone()) }}">{{ crate::web::pages::icon("grid", 16)|safe }}<span class="ws-name">{{ shell.name }}</span>{{ crate::web::pages::icon("chevron-down", 16)|safe }}</button>
+<h3 class="menu-heading">{{ crate::t("workspaces") }}</h3>
+{% for entry in shell.menu %}<wa-dropdown-item type="checkbox" value="{{ entry.href }}" data-workspace{% if entry.current %} checked{% endif %}>{{ entry.name }}{% if entry.is_default %}<span class="badge-pill blue" slot="details">{{ crate::t("badge-default") }}</span>{% endif %}</wa-dropdown-item>
 {% endfor %}<div class="menu-separator" role="separator"></div>
-<wa-dropdown-item value="new" data-dialog-open="new-workspace">{{ crate::web::pages::icon("plus", 16)|safe }}New workspace…</wa-dropdown-item>
-<wa-dropdown-item value="{{ shell.href("settings") }}" data-href>{{ crate::web::pages::icon("sliders", 16)|safe }}Workspace settings</wa-dropdown-item>
+<wa-dropdown-item value="new" data-dialog-open="new-workspace">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("workspace-new-menu") }}</wa-dropdown-item>
+<wa-dropdown-item value="{{ shell.href("settings") }}" data-href>{{ crate::web::pages::icon("sliders", 16)|safe }}{{ crate::t("workspace-settings") }}</wa-dropdown-item>
 </wa-dropdown>
-<nav class="app-nav" aria-label="Main" hx-swap="outerHTML transition:true">
-<a href="{{ shell.href("") }}"{% if nav == "activity" %} aria-current="page"{% endif %}>Activity</a>
-<a href="{{ shell.href("devices") }}"{% if nav == "devices" %} aria-current="page"{% endif %}>Devices</a>
-<a href="{{ shell.href("agents") }}"{% if nav == "agents" %} aria-current="page"{% endif %}>Agents</a>
-<a href="{{ shell.href("sounds") }}"{% if nav == "sounds" %} aria-current="page"{% endif %}>Sounds</a>
-<a href="{{ shell.href("settings") }}"{% if nav == "settings" %} aria-current="page"{% endif %}>Settings</a>
+<nav class="app-nav" aria-label="{{ crate::t("nav-main") }}" hx-swap="outerHTML transition:true">
+<a href="{{ shell.href("") }}"{% if nav == "activity" %} aria-current="page"{% endif %}>{{ crate::t("nav-activity") }}</a>
+<a href="{{ shell.href("devices") }}"{% if nav == "devices" %} aria-current="page"{% endif %}>{{ crate::t("nav-devices") }}</a>
+<a href="{{ shell.href("agents") }}"{% if nav == "agents" %} aria-current="page"{% endif %}>{{ crate::t("nav-agents") }}</a>
+<a href="{{ shell.href("sounds") }}"{% if nav == "sounds" %} aria-current="page"{% endif %}>{{ crate::t("nav-sounds") }}</a>
+<a href="{{ shell.href("settings") }}"{% if nav == "settings" %} aria-current="page"{% endif %}>{{ crate::t("nav-settings") }}</a>
 </nav>
 <div class="app-actions">
 <div id="stop" hx-get="/fragments/stop" hx-trigger="sse:activity" hx-target="this" hx-select="unset" hx-swap="innerHTML">{% include "fragments/stop.html" %}</div>
-<a class="icon-button listen-link" id="listen-link" href="/listen" aria-label="Listen page" title="Listen page">{{ crate::web::pages::icon("headphones", 20)|safe }}<span class="listen-dot" aria-hidden="true"></span></a>
-<button class="icon-button" type="button" data-theme-cycle aria-label="Theme: Auto" title="Theme: Auto"><span data-show="auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</span><span data-show="light">{{ crate::web::pages::icon("sun", 20)|safe }}</span><span data-show="dark">{{ crate::web::pages::icon("moon", 20)|safe }}</span></button>
-{% if can_sign_out %}<form method="post" action="/logout" hx-boost="false"><button class="icon-button" type="submit" aria-label="Sign out" title="Sign out">{{ crate::web::pages::icon("log-out", 20)|safe }}</button></form>{% endif %}
+<a class="icon-button listen-link" id="listen-link" href="/listen" aria-label="{{ crate::t("js-listen-page") }}" title="{{ crate::t("js-listen-page") }}">{{ crate::web::pages::icon("headphones", 20)|safe }}<span class="listen-dot" aria-hidden="true"></span></a>
+{% call language::menu() %}{% endcall %}
+<button class="icon-button" type="button" data-theme-cycle aria-label="{{ crate::t("theme-auto-label") }}" title="{{ crate::t("theme-auto-label") }}"><span data-show="auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</span><span data-show="light">{{ crate::web::pages::icon("sun", 20)|safe }}</span><span data-show="dark">{{ crate::web::pages::icon("moon", 20)|safe }}</span></button>
+{% if can_sign_out %}<form method="post" action="/logout" hx-boost="false"><button class="icon-button" type="submit" aria-label="{{ crate::t("sign-out") }}" title="{{ crate::t("sign-out") }}">{{ crate::web::pages::icon("log-out", 20)|safe }}</button></form>{% endif %}
 </div>
 </div>
 </header>
 <div id="app-main" hx-history-elt>
 {% block main %}{% endblock %}
-<wa-dialog light-dismiss id="new-workspace" class="item-dialog" label="New workspace"{% if shell.creating %} open{% endif %}>
+<wa-dialog light-dismiss id="new-workspace" class="item-dialog" label="{{ crate::t("workspace-new") }}"{% if shell.creating %} open{% endif %}>
 <form class="field-grid" id="new-workspace-form" method="post" action="/workspaces" hx-boost="false" autocomplete="off" data-slug-form data-taken="{{ shell.taken_slugs }}">
 {% if let Some(message) = shell.new_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<div class="field-row"><label class="label" for="new-workspace-name">Name</label><input class="text-field" id="new-workspace-name" name="name" required maxlength="64" placeholder="e.g. Client work" data-autofocus></div>
-<div class="field-row"><span class="label"><label for="new-workspace-slug">ID</label><span class="info" title="Agents use it in the address. It can't change later." aria-label="About the ID" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field mono" id="new-workspace-slug" name="slug" maxlength="32" placeholder="From the name" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></div>
+<div class="field-row"><label class="label" for="new-workspace-name">{{ crate::t("field-name") }}</label><input class="text-field" id="new-workspace-name" name="name" required maxlength="64" placeholder="{{ crate::t("workspace-name-placeholder") }}" data-autofocus></div>
+<div class="field-row"><span class="label"><label for="new-workspace-slug">{{ crate::t("field-id") }}</label><span class="info" title="{{ crate::t("workspace-id-info") }}" aria-label="{{ crate::t("about-id") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field mono" id="new-workspace-slug" name="slug" maxlength="32" placeholder="{{ crate::t("id-from-name") }}" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></div>
 </form>
-<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn primary" type="submit" form="new-workspace-form">Create</button></div>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">{{ crate::t("cancel") }}</button><button class="btn primary" type="submit" form="new-workspace-form">{{ crate::t("create") }}</button></div>
 </wa-dialog>
 </div>
 <audio id="speech" playsinline></audio>

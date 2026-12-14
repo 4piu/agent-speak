@@ -1,187 +1,187 @@
 {% extends "app.html" %}
 {% import "dialogs.html" as dialogs %}
-{% block title %}Settings · Agent Speak{% endblock %}
+{% block title %}{{ crate::t("nav-settings") }} · Agent Speak{% endblock %}
 {% macro head(icon, title, summary) %}
 <summary><span class="tile large">{{ crate::web::pages::icon(icon, 20)|safe }}</span><span class="two"><strong>{{ title }}</strong><span>{{ summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 {% endmacro %}
 {% block main %}
 <main class="page settings">
-<h1 class="visually-hidden">Settings</h1>
+<h1 class="visually-hidden">{{ crate::t("nav-settings") }}</h1>
 <div hidden data-devices-live hx-get="{{ shell.href("settings") }}" hx-trigger="sse:devices" hx-swap="none"></div>
 
-<div class="group-heading-row"><h2 class="group-heading">Workspace</h2></div>
+<div class="group-heading-row"><h2 class="group-heading">{{ crate::t("workspace") }}</h2></div>
 
 <details class="fold-card" id="general"{% if is_open("general") %} open{% endif %}>
-{% call head("grid", "General", workspace.url) %}{% endcall %}
+{% call head("grid", crate::t("settings-general"), workspace.url) %}{% endcall %}
 <div class="fold-body">
 <div class="field-grid">
 <form class="field-row" method="post" action="{{ shell.action("rename") }}" hx-boost="false">
-<label class="label" for="ws-name">Name</label>
+<label class="label" for="ws-name">{{ crate::t("field-name") }}</label>
 <input class="text-field" id="ws-name" name="name" required maxlength="64" value="{{ workspace.name }}" data-submit-on-change>
 </form>
 <div class="field-row">
-<span class="label">Address <span class="info" title="Agents connect here.{% if !workspace.is_default %} ID: {{ workspace.slug }}.{% endif %}" aria-label="About the address" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
-<div class="address" data-commands><pre data-command="url">{{ workspace.url }}</pre><div class="copy"><button class="icon-btn" type="button" data-copy-command aria-label="Copy address" title="Copy"><span data-copy-icon>{{ crate::web::pages::icon("copy", 18)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 18)|safe }}</span></button><span role="status" class="visually-hidden" data-copy-status></span></div></div>
+<span class="label">{{ crate::t("address") }} <span class="info" title="{{ crate::t("address-info") }}{% if !workspace.is_default %} {{ crate::t1("address-info-id", "id", workspace.slug.clone()) }}{% endif %}" aria-label="{{ crate::t("address-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<div class="address" data-commands><pre data-command="url">{{ workspace.url }}</pre><div class="copy"><button class="icon-btn" type="button" data-copy-command aria-label="{{ crate::t("copy-address") }}" title="{{ crate::t("copy") }}"><span data-copy-icon>{{ crate::web::pages::icon("copy", 18)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 18)|safe }}</span></button><span role="status" class="visually-hidden" data-copy-status></span></div></div>
 </div>
 <div class="field-row">
-<span class="label">Default <span class="info" title="Agents on the plain address use the default." aria-label="About the default" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
-{% if workspace.is_default %}<span class="field-value">This workspace</span>{% else %}<form method="post" action="{{ shell.action("default") }}" hx-boost="false"><button class="btn" type="submit">Make default</button></form>{% endif %}
+<span class="label">{{ crate::t("badge-default") }} <span class="info" title="{{ crate::t("default-workspace-info") }}" aria-label="{{ crate::t("default-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+{% if workspace.is_default %}<span class="field-value">{{ crate::t("this-workspace") }}</span>{% else %}<form method="post" action="{{ shell.action("default") }}" hx-boost="false"><button class="btn" type="submit">{{ crate::t("make-default") }}</button></form>{% endif %}
 </div>
 </div>
 {% if !workspace.is_default %}
 <div class="card-actions">
-<button class="btn danger" type="button" data-dialog="open delete-workspace">{{ crate::web::pages::icon("trash", 16)|safe }}Delete workspace</button>
+<button class="btn danger" type="button" data-dialog="open delete-workspace">{{ crate::web::pages::icon("trash", 16)|safe }}{{ crate::t("workspace-delete") }}</button>
 </div>
-<wa-dialog light-dismiss id="delete-workspace" class="item-dialog" label="Delete {{ workspace.name }}?">
-<p>Its devices, agents and soundboards stay; they just leave it.</p>
+<wa-dialog light-dismiss id="delete-workspace" class="item-dialog" label="{{ crate::t1("delete-named-question", "name", workspace.name.clone()) }}">
+<p>{{ crate::t("workspace-delete-note") }}</p>
 <form id="delete-workspace-form" method="post" action="{{ shell.action("delete") }}" hx-boost="false"></form>
-<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn danger solid" type="submit" form="delete-workspace-form">Delete</button></div>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">{{ crate::t("cancel") }}</button><button class="btn danger solid" type="submit" form="delete-workspace-form">{{ crate::t("delete") }}</button></div>
 </wa-dialog>
 {% endif %}
 </div>
 </details>
 
 <details class="fold-card" id="speech-control"{% if is_open("speech-control") %} open{% endif %}>
-{% call head("message", "Speech control", speech_summary()) %}{% endcall %}
+{% call head("message", crate::t("settings-speech"), speech_summary()) %}{% endcall %}
 <div class="fold-body">
 <form class="setting-row" method="post" action="{{ shell.action("policy") }}"><input type="hidden" name="allow_text" value="{% if workspace.allow_text %}1{% else %}0{% endif %}">
-<span class="text" id="allow-text">Allow any text <span class="info" title="Off: agents may only play soundboard items." aria-label="About any text" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<span class="text" id="allow-text">{{ crate::t("allow-any-text") }} <span class="info" title="{{ crate::t("any-text-off") }}" aria-label="{{ crate::t("any-text-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
 <wa-switch data-bind="allow_text" aria-labelledby="allow-text"{% if workspace.allow_text %} checked{% endif %}></wa-switch></form>
 {% if workspace.allow_text %}
 <form class="setting-row" method="post" action="{{ shell.action("policy") }}"><input type="hidden" name="limit_text" value="{% if workspace.limit_text %}1{% else %}0{% endif %}">
-<span class="text" id="limit-text">Limit text length <span class="info" title="Off: default engine limit." aria-label="About the text limit" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<span class="text" id="limit-text">{{ crate::t("limit-text") }} <span class="info" title="{{ crate::t("longest-sound-off") }}" aria-label="{{ crate::t("text-limit-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
 <wa-switch data-bind="limit_text" aria-labelledby="limit-text"{% if workspace.limit_text %} checked{% endif %}></wa-switch></form>
-{% if workspace.limit_text %}<form class="setting-row indented" method="post" action="{{ shell.action("policy") }}"><label class="text" for="text-len">Longest text</label><span class="with-unit"><wa-number-input class="number" id="text-len" name="maximum_characters" without-steppers min="1" max="{{ crate::mcp::WORKSPACE_TEXT_CEILING }}" value="{{ workspace.maximum_characters }}" data-submit-on-change></wa-number-input><span class="unit">characters</span></span></form>{% endif %}
+{% if workspace.limit_text %}<form class="setting-row indented" method="post" action="{{ shell.action("policy") }}"><label class="text" for="text-len">{{ crate::t("longest-text") }}</label><span class="with-unit"><wa-number-input class="number" id="text-len" name="maximum_characters" without-steppers min="1" max="{{ crate::mcp::WORKSPACE_TEXT_CEILING }}" value="{{ workspace.maximum_characters }}" data-submit-on-change></wa-number-input><span class="unit">{{ crate::t("unit-characters") }}</span></span></form>{% endif %}
 {% endif %}
 </div>
 </details>
 
 <details class="fold-card" id="voice"{% if is_open("voice") %} open{% endif %}>
-{% call head("voice", "Voice", voice_summary()) %}{% endcall %}
+{% call head("voice", crate::t("voice"), voice_summary()) %}{% endcall %}
 <div class="fold-body">
 <div class="setting-row">
-<span class="text">Engine</span>
+<span class="text">{{ crate::t("engine") }}</span>
 <form method="post" action="{{ shell.action("voice") }}"><input type="hidden" name="engine" value="{% for choice in workspace.engine_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
-<wa-select data-bind="engine" aria-label="Engine" value="{% for choice in workspace.engine_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+<wa-select data-bind="engine" aria-label="{{ crate::t("engine") }}" value="{% for choice in workspace.engine_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
 {% for choice in workspace.engine_choices %}<wa-option value="{{ choice.value }}"{% if choice.disabled %} disabled{% endif %}>{{ choice.label }}</wa-option>{% endfor %}
 </wa-select></form>
 </div>
 {% if !workspace.voice_choices.is_empty() %}<div class="setting-row">
-<span class="text">Voice</span>
+<span class="text">{{ crate::t("voice") }}</span>
 <form method="post" action="{{ shell.action("voice") }}"><input type="hidden" name="voice" value="{% for choice in workspace.voice_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
-<wa-select data-bind="voice" aria-label="Voice" value="{% for choice in workspace.voice_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+<wa-select data-bind="voice" aria-label="{{ crate::t("voice") }}" value="{% for choice in workspace.voice_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
 {% for choice in workspace.voice_choices %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
-{% if workspace.more_voices %}<wa-option class="more" value="more-voices" data-href="{{ shell.href("settings") }}?open=engines&amp;edit=pocket-tts#engines">More voices…</wa-option>{% endif %}
+{% if workspace.more_voices %}<wa-option class="more" value="more-voices" data-href="{{ shell.href("settings") }}?open=engines&amp;edit=pocket-tts#engines">{{ crate::t("more-voices") }}</wa-option>{% endif %}
 </wa-select></form>
 </div>{% endif %}
 {% if let Some(note) = workspace.voice_note %}<p class="note">{{ note }}</p>{% endif %}
 <form class="slider-row" method="post" action="{{ shell.action("policy") }}">
-<label class="label" for="gain">Default volume <span class="info" title="When an agent sets no volume." aria-label="About default volume" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label>
-<wa-slider class="volume" id="gain" data-save="default_volume" min="0" max="100" value="{{ workspace.default_volume }}" aria-label="Default volume"></wa-slider>
+<label class="label" for="gain">{{ crate::t("default-volume") }} <span class="info" title="{{ crate::t("default-volume-info") }}" aria-label="{{ crate::t("default-volume-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></label>
+<wa-slider class="volume" id="gain" data-save="default_volume" min="0" max="100" value="{{ workspace.default_volume }}" aria-label="{{ crate::t("default-volume") }}"></wa-slider>
 <output class="slider-value" for="gain">{{ workspace.default_volume }}%</output>
 </form>
 <form class="slider-row" method="post" action="{{ shell.action("policy") }}">
-<span class="label">Allowed volume range <span class="info" title="Agents may ask for any volume in this range. Each device scales it by its master volume." aria-label="About the volume range" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
-<wa-slider class="volume" range data-save="minimum_volume maximum_volume" min="0" max="100" min-value="{{ workspace.minimum_volume }}" max-value="{{ workspace.maximum_volume }}" aria-label="Allowed volume range"></wa-slider>
+<span class="label">{{ crate::t("volume-range") }} <span class="info" title="{{ crate::t("volume-range-info") }}" aria-label="{{ crate::t("volume-range-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<wa-slider class="volume" range data-save="minimum_volume maximum_volume" min="0" max="100" min-value="{{ workspace.minimum_volume }}" max-value="{{ workspace.maximum_volume }}" aria-label="{{ crate::t("volume-range") }}"></wa-slider>
 <output class="slider-value">{{ workspace.minimum_volume }}–{{ workspace.maximum_volume }}%</output>
 </form>
 <div class="test-line">
-<form method="post" action="{{ shell.action("test") }}" hx-post="{{ shell.action("test") }}" hx-target="#test-result" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="btn" type="submit">{{ crate::web::pages::icon("play", 16)|safe }}Play test</button></form>
+<form method="post" action="{{ shell.action("test") }}" hx-post="{{ shell.action("test") }}" hx-target="#test-result" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="btn" type="submit">{{ crate::web::pages::icon("play", 16)|safe }}{{ crate::t("play-test") }}</button></form>
 <span class="test-result" id="test-result" role="status"></span>
 </div>
 </div>
 </details>
 
 <details class="fold-card" id="history"{% if is_open("history") %} open{% endif %}>
-{% call head("clock", "History", history_summary()) %}{% endcall %}
+{% call head("clock", crate::t("nav-history"), history_summary()) %}{% endcall %}
 <div class="fold-body">
 <form class="setting-row" method="post" action="{{ shell.action("history") }}"><input type="hidden" name="keep_text" value="{% if workspace.keep_text %}1{% else %}0{% endif %}">
-<span class="text" id="keep-text">Keep speech text <span class="info" title="Off keeps only who, when and where, for 24 hours." aria-label="About speech text" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<span class="text" id="keep-text">{{ crate::t("keep-speech-text") }} <span class="info" title="{{ crate::t("speech-text-off-info") }}" aria-label="{{ crate::t("speech-text-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
 <wa-switch data-bind="keep_text" aria-labelledby="keep-text"{% if workspace.keep_text %} checked{% endif %}></wa-switch></form>
 {% if workspace.keep_text %}<form class="setting-row indented" method="post" action="{{ shell.action("history") }}"><input type="hidden" name="retention" value="{% for choice in workspace.retention_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
-<span class="text">Keep for</span>
-<wa-select data-bind="retention" aria-label="Keep for" value="{% for choice in workspace.retention_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+<span class="text">{{ crate::t("keep-for") }}</span>
+<wa-select data-bind="retention" aria-label="{{ crate::t("keep-for") }}" value="{% for choice in workspace.retention_choices %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
 {% for choice in workspace.retention_choices %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
 </wa-select></form>{% endif %}
 </div>
 </details>
 
-<div class="group-heading-row"><h2 class="group-heading">Global</h2><span class="info" title="For every workspace." aria-label="About global settings" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></div>
+<div class="group-heading-row"><h2 class="group-heading">{{ crate::t("global") }}</h2><span class="info" title="{{ crate::t("for-every-workspace") }}" aria-label="{{ crate::t("global-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></div>
 
 <details class="fold-card" id="devices"{% if is_open("devices") %} open{% endif %}>
-{% call head("speaker", "Devices", devices_summary()) %}{% endcall %}
+{% call head("speaker", crate::t("nav-devices"), devices_summary()) %}{% endcall %}
 <div class="fold-body">
-<form class="setting-row" id="group-this-computer-form" method="post" action="{{ shell.base }}/devices/groups"><input type="hidden" name="group" value="this-computer"><input type="hidden" name="action" value="{% if this_computer_on %}off{% else %}on{% endif %}"><span class="text" id="group-computer">This computer's speakers</span>{% if this_computer_on %}<button class="switch small" type="button" role="switch" aria-checked="true" aria-labelledby="group-computer" data-dialog-open="group-this-computer-off"></button>{% else %}<button class="switch small" type="submit" role="switch" aria-checked="false" aria-labelledby="group-computer"></button>{% endif %}</form>
-{% if this_computer_on %}<wa-dialog light-dismiss id="group-this-computer-off" class="item-dialog" label="Turn off this computer's speakers?">
-<p>Its speakers leave every workspace, and agents can't play on them.</p>
-<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn danger solid" type="submit" form="group-this-computer-form">Turn off</button></div>
+<form class="setting-row" id="group-this-computer-form" method="post" action="{{ shell.base }}/devices/groups"><input type="hidden" name="group" value="this-computer"><input type="hidden" name="action" value="{% if this_computer_on %}off{% else %}on{% endif %}"><span class="text" id="group-computer">{{ crate::t("computer-speakers") }}</span>{% if this_computer_on %}<button class="switch small" type="button" role="switch" aria-checked="true" aria-labelledby="group-computer" data-dialog-open="group-this-computer-off"></button>{% else %}<button class="switch small" type="submit" role="switch" aria-checked="false" aria-labelledby="group-computer"></button>{% endif %}</form>
+{% if this_computer_on %}<wa-dialog light-dismiss id="group-this-computer-off" class="item-dialog" label="{{ crate::t("computer-speakers-off-question") }}">
+<p>{{ crate::t("computer-speakers-off-note") }}</p>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">{{ crate::t("cancel") }}</button><button class="btn danger solid" type="submit" form="group-this-computer-form">{{ crate::t("turn-off") }}</button></div>
 </wa-dialog>{% endif %}
-<form class="setting-row" id="group-browsers-form" method="post" action="{{ shell.base }}/devices/groups"><input type="hidden" name="group" value="browsers"><input type="hidden" name="action" value="{% if browsers_on %}off{% else %}on{% endif %}"><span class="text" id="group-browsers">Browsers and phones</span>{% if browsers_on %}<button class="switch small" type="button" role="switch" aria-checked="true" aria-labelledby="group-browsers" data-dialog-open="group-browsers-off"></button>{% else %}<button class="switch small" type="submit" role="switch" aria-checked="false" aria-labelledby="group-browsers"></button>{% endif %}</form>
-{% if browsers_on %}<wa-dialog light-dismiss id="group-browsers-off" class="item-dialog" label="Turn off browsers and phones?">
-<p>Browsers and phones leave every workspace, and agents can't play on them.</p>
-<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">Cancel</button><button class="btn danger solid" type="submit" form="group-browsers-form">Turn off</button></div>
+<form class="setting-row" id="group-browsers-form" method="post" action="{{ shell.base }}/devices/groups"><input type="hidden" name="group" value="browsers"><input type="hidden" name="action" value="{% if browsers_on %}off{% else %}on{% endif %}"><span class="text" id="group-browsers">{{ crate::t("browsers-and-phones") }}</span>{% if browsers_on %}<button class="switch small" type="button" role="switch" aria-checked="true" aria-labelledby="group-browsers" data-dialog-open="group-browsers-off"></button>{% else %}<button class="switch small" type="submit" role="switch" aria-checked="false" aria-labelledby="group-browsers"></button>{% endif %}</form>
+{% if browsers_on %}<wa-dialog light-dismiss id="group-browsers-off" class="item-dialog" label="{{ crate::t("browsers-off-question") }}">
+<p>{{ crate::t("browsers-off-note") }}</p>
+<div class="dialog-actions" slot="footer"><button class="btn" type="button" data-dialog="close">{{ crate::t("cancel") }}</button><button class="btn danger solid" type="submit" form="group-browsers-form">{{ crate::t("turn-off") }}</button></div>
 </wa-dialog>{% endif %}
-<ul class="library" aria-label="Devices">
+<ul class="library" aria-label="{{ crate::t("nav-devices") }}">
 {% for row in devices %}<li class="library-row{% if row.hidden %} hidden-output{% endif %}" id="lib-{{ row.anchor }}" data-live-shape="lib-{{ row.anchor }}"{% if !row.server %} data-device-id="{{ row.name }}"{% endif %}>
-<button class="library-item" type="button" data-dialog="open dlg-{{ row.anchor }}" aria-haspopup="dialog"><span class="tile large">{{ crate::web::pages::icon(row.icon, 18)|safe }}</span><span class="library-text"><span class="name">{{ row.label }}</span><span class="sub" id="lib-{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.hidden %}<span class="sep">·</span>Hidden{% endif %}</span></span></button>
-<span class="workspace-tags">{% for name in row.workspaces %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if row.workspaces.is_empty() %}<span class="no-workspace">No workspace</span>{% endif %}</span>
+<button class="library-item" type="button" data-dialog="open dlg-{{ row.anchor }}" aria-haspopup="dialog"><span class="tile large">{{ crate::web::pages::icon(row.icon, 18)|safe }}</span><span class="library-text"><span class="name">{{ row.label }}</span><span class="sub" id="lib-{{ row.anchor }}-status" data-live><span class="dot {{ row.status.class() }}"></span>{{ row.status.word() }}{% if row.hidden %}<span class="sep">·</span>{{ crate::t("hidden") }}{% endif %}</span></span></button>
+<span class="workspace-tags">{% for name in row.workspaces %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if row.workspaces.is_empty() %}<span class="no-workspace">{{ crate::t("no-workspace") }}</span>{% endif %}</span>
 </li>{% endfor %}
 </ul>
-{% if browsers_on %}<div class="list-actions"><button class="btn" type="button" data-dialog="open connect-device">{{ crate::web::pages::icon("qr", 16)|safe }}Connect device</button></div>{% endif %}
+{% if browsers_on %}<div class="list-actions"><button class="btn" type="button" data-dialog="open connect-device">{{ crate::web::pages::icon("qr", 16)|safe }}{{ crate::t("welcome-connect-device") }}</button></div>{% endif %}
 </div>
 </details>
 
 <details class="fold-card" id="agents"{% if is_open("agents") %} open{% endif %}>
-{% call head("key", "Agents", agents_summary()) %}{% endcall %}
+{% call head("key", crate::t("nav-agents"), agents_summary()) %}{% endcall %}
 <div class="fold-body">
-{% if agents.is_empty() %}<p class="note">No agents yet.</p>{% endif %}
-<ul class="library" aria-label="Agents">
+{% if agents.is_empty() %}<p class="note">{{ crate::t("no-agents") }}</p>{% endif %}
+<ul class="library" aria-label="{{ crate::t("nav-agents") }}">
 {% for agent in agents %}<li class="library-row">
 <button class="library-item" type="button" data-dialog="open dlg-{{ agent.anchor }}" aria-haspopup="dialog"><span class="tile large">{{ crate::web::pages::icon("key", 18)|safe }}</span><span class="library-text"><span class="name">{{ agent.name }}{% if agent.locked %} {{ crate::web::pages::icon("lock", 13)|safe }}{% endif %}</span><span class="sub">{{ agent.last }}</span></span></button>
-<span class="workspace-tags">{% for name in agent.workspace_names %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if agent.no_workspace %}<span class="no-workspace">No workspace</span>{% endif %}</span>
+<span class="workspace-tags">{% for name in agent.workspace_names %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if agent.no_workspace %}<span class="no-workspace">{{ crate::t("no-workspace") }}</span>{% endif %}</span>
 </li>{% endfor %}
 </ul>
-<div class="list-actions"><button class="btn" type="button" data-dialog="open connect-agent">{{ crate::web::pages::icon("key", 16)|safe }}Connect agent</button></div>
+<div class="list-actions"><button class="btn" type="button" data-dialog="open connect-agent">{{ crate::web::pages::icon("key", 16)|safe }}{{ crate::t("connect-agent") }}</button></div>
 </div>
 </details>
 
 <details class="fold-card" id="soundboards"{% if is_open("soundboards") %} open{% endif %}>
-{% call head("audio-lines", "Soundboards", boards_summary()) %}{% endcall %}
+{% call head("audio-lines", crate::t("soundboards"), boards_summary()) %}{% endcall %}
 <div class="fold-body">
-{% if boards.is_empty() %}<p class="note">No soundboards yet.</p>{% endif %}
-<ul class="library" aria-label="Soundboards">
+{% if boards.is_empty() %}<p class="note">{{ crate::t("no-soundboards") }}</p>{% endif %}
+<ul class="library" aria-label="{{ crate::t("soundboards") }}">
 {% for board in boards %}<li class="library-row">
 <button class="library-item" type="button" data-dialog="open dlg-board-{{ board.slug }}" aria-haspopup="dialog"><span class="tile large">{{ crate::web::pages::icon("audio-lines", 18)|safe }}</span><span class="library-text"><span class="name">{{ board.name }}</span><span class="sub">{{ board.summary }}</span></span></button>
-<span class="workspace-tags">{% for name in board.used_by %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if board.used_by.is_empty() %}<span class="no-workspace">No workspace</span>{% endif %}</span>
+<span class="workspace-tags">{% for name in board.used_by %}<span class="workspace-tag">{{ name }}</span>{% endfor %}{% if board.used_by.is_empty() %}<span class="no-workspace">{{ crate::t("no-workspace") }}</span>{% endif %}</span>
 </li>{% endfor %}
 </ul>
-<div class="list-actions"><button class="btn" type="button" data-dialog="open new-board">{{ crate::web::pages::icon("plus", 16)|safe }}New soundboard</button></div>
+<div class="list-actions"><button class="btn" type="button" data-dialog="open new-board">{{ crate::web::pages::icon("plus", 16)|safe }}{{ crate::t("board-new") }}</button></div>
 </div>
 </details>
 
 
 <details class="fold-card" id="engines"{% if is_open("engines") %} open{% endif %}>
-{% call head("package", "Engines", engines.summary) %}{% endcall %}
+{% call head("package", crate::t("settings-engines"), engines.summary) %}{% endcall %}
 {% include "fragments/engines.html" %}
 </details>
 
 <details class="fold-card" id="account"{% if is_open("account") %} open{% endif %}>
-{% call head("user", "Account", account.summary()) %}{% endcall %}
+{% call head("user", crate::t("settings-account"), account.summary()) %}{% endcall %}
 <div class="fold-body account">
-<div class="setting-line"><label>Password</label><button class="btn" type="button" data-expand="password-form" aria-controls="password-form" aria-expanded="{% if account.password_error.is_some() %}true{% else %}false{% endif %}">{% if account.has_password %}Change{% else %}Set{% endif %}</button></div>
+<div class="setting-line"><label>{{ crate::t("field-password") }}</label><button class="btn" type="button" data-expand="password-form" aria-controls="password-form" aria-expanded="{% if account.password_error.is_some() %}true{% else %}false{% endif %}">{% if account.has_password %}{{ crate::t("change") }}{% else %}{{ crate::t("set") }}{% endif %}</button></div>
 <form class="password-form" id="password-form" method="post" action="{{ shell.base }}/settings/account/password"{% if account.password_error.is_none() %} hidden{% endif %}>
 {% if let Some(error) = account.password_error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
 <input type="text" name="username" value="{{ account.name }}" autocomplete="username" hidden>
-{% if account.has_password %}<label class="panel-field"><span class="label">Current password</span><input class="text-field" name="current" type="password" required autocomplete="current-password"></label>{% endif %}
-<label class="panel-field"><span class="label">New password <span class="info" title="At least 8 characters. Other browsers are signed out." aria-label="About the password" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field" name="password" type="password" required minlength="8" autocomplete="new-password"></label>
-<label class="panel-field"><span class="label">Confirm new password</span><input class="text-field" name="confirm" type="password" required minlength="8" autocomplete="new-password"></label>
-<div class="form-actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-expand="password-form">Cancel</button></div>
+{% if account.has_password %}<label class="panel-field"><span class="label">{{ crate::t("current-password") }}</span><input class="text-field" name="current" type="password" required autocomplete="current-password"></label>{% endif %}
+<label class="panel-field"><span class="label">{{ crate::t("new-password") }} <span class="info" title="{{ crate::t("password-info") }}" aria-label="{{ crate::t("password-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field" name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+<label class="panel-field"><span class="label">{{ crate::t("confirm-password") }}</span><input class="text-field" name="confirm" type="password" required minlength="8" autocomplete="new-password"></label>
+<div class="form-actions"><button class="btn primary" type="submit">{{ crate::t("save") }}</button><button class="btn" type="button" data-expand="password-form">{{ crate::t("cancel") }}</button></div>
 </form>
 {% if account.has_password %}
 <section class="sign-ins" aria-labelledby="sign-ins-heading">
-<h3 id="sign-ins-heading">Signed in</h3>
+<h3 id="sign-ins-heading">{{ crate::t("signed-in") }}</h3>
 <ul>
-{% for sign_in in account.sign_ins %}<li><span class="two"><span>{{ sign_in.browser }}{% if sign_in.current %} <span class="badge-pill blue">This browser</span>{% endif %}</span><span class="note">{{ sign_in.last }}</span></span>{% if !sign_in.current %}<form method="post" action="{{ shell.base }}/settings/account/sign-ins/{{ sign_in.id }}/end"><button class="btn" type="submit">Sign out</button></form>{% endif %}</li>
+{% for sign_in in account.sign_ins %}<li><span class="two"><span>{{ sign_in.browser }}{% if sign_in.current %} <span class="badge-pill blue">{{ crate::t("this-browser") }}</span>{% endif %}</span><span class="note">{{ sign_in.last }}</span></span>{% if !sign_in.current %}<form method="post" action="{{ shell.base }}/settings/account/sign-ins/{{ sign_in.id }}/end"><button class="btn" type="submit">{{ crate::t("sign-out") }}</button></form>{% endif %}</li>
 {% endfor %}</ul>
 </section>
 {% endif %}
@@ -189,47 +189,47 @@
 </details>
 
 <details class="fold-card" id="server"{% if is_open("server") %} open{% endif %}>
-{% call head("server", "Server", server.summary()) %}{% endcall %}
+{% call head("server", crate::t("settings-server"), server.summary()) %}{% endcall %}
 <div class="fold-body server-fold">
 {% if let Some(error) = server.error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
 <form class="number-rows" method="post" action="{{ shell.base }}/settings/server">
-<div class="number-row"><span class="label">Longest sound <span class="info" title="Any sound or speech stops here. 0: no limit." aria-label="About longest sound" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><wa-number-input class="number" name="longest_sound" min="0" max="3600" value="{{ server.longest_sound }}" without-steppers data-submit-on-change aria-label="Longest sound in seconds"></wa-number-input><span class="unit">s</span></div>
-<div class="number-row"><span class="label">Longest upload</span><wa-number-input class="number" name="upload_seconds" min="1" max="600" value="{{ server.upload_seconds }}" without-steppers data-submit-on-change aria-label="Longest upload in seconds"></wa-number-input><span class="unit">s</span></div>
-<div class="number-row"><span class="label">Largest upload</span><wa-number-input class="number" name="upload_megabytes" min="1" max="100" value="{{ server.upload_megabytes }}" without-steppers data-submit-on-change aria-label="Largest upload in megabytes"></wa-number-input><span class="unit">MB</span></div>
+<div class="number-row"><span class="label">{{ crate::t("longest-sound") }} <span class="info" title="{{ crate::t("longest-sound-info") }}" aria-label="{{ crate::t("longest-sound-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><wa-number-input class="number" name="longest_sound" min="0" max="3600" value="{{ server.longest_sound }}" without-steppers data-submit-on-change aria-label="{{ crate::t("longest-sound-seconds") }}"></wa-number-input><span class="unit">s</span></div>
+<div class="number-row"><span class="label">{{ crate::t("longest-upload") }}</span><wa-number-input class="number" name="upload_seconds" min="1" max="600" value="{{ server.upload_seconds }}" without-steppers data-submit-on-change aria-label="{{ crate::t("longest-upload-seconds") }}"></wa-number-input><span class="unit">s</span></div>
+<div class="number-row"><span class="label">{{ crate::t("largest-upload") }}</span><wa-number-input class="number" name="upload_megabytes" min="1" max="100" value="{{ server.upload_megabytes }}" without-steppers data-submit-on-change aria-label="{{ crate::t("largest-upload-mb") }}"></wa-number-input><span class="unit">{{ crate::t("unit-mb") }}</span></div>
 </form>
-<div class="setting-row"><span class="text">Server log</span>
+<div class="setting-row"><span class="text">{{ crate::t("server-log") }}</span>
 <form method="post" action="{{ shell.base }}/settings/server"><input type="hidden" name="log_level" value="{% for choice in server.log_levels %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
-<wa-select data-bind="log_level" aria-label="Server log level" value="{% for choice in server.log_levels %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
+<wa-select data-bind="log_level" aria-label="{{ crate::t("server-log-level") }}" value="{% for choice in server.log_levels %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
 {% for choice in server.log_levels %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
 </wa-select></form>
 </div>
 <dl class="facts plain dialog-facts">
-<dt>Data folder</dt><dd class="mono">{{ server.data_dir }}</dd>
-<dt>Audio folder <span class="info" title="Set when the server starts." aria-label="About folders" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></dt><dd class="mono">{{ server.audio_dir }}</dd>
+<dt>{{ crate::t("data-folder") }}</dt><dd class="mono">{{ server.data_dir }}</dd>
+<dt>{{ crate::t("audio-folder") }} <span class="info" title="{{ crate::t("set-at-start") }}" aria-label="{{ crate::t("folders-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></dt><dd class="mono">{{ server.audio_dir }}</dd>
 </dl>
 </div>
 </details>
 
 <details class="fold-card" id="network"{% if is_open("network") %} open{% endif %}>
-{% call head("security", "Network", network_summary()) %}{% endcall %}
+{% call head("security", crate::t("settings-network"), network_summary()) %}{% endcall %}
 <div class="fold-body">
 <dl class="facts plain dialog-facts">
 {% for address in addresses %}<dt>{{ address.protocol }}</dt><dd class="mono">{{ address.address }}</dd>{% endfor %}
-<dt>Audio <span class="info" title="Always encrypted." aria-label="About audio" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></dt><dd class="mono">{{ audio }}</dd>
-<dt>Trusted proxy</dt><dd>{% if proxies.is_empty() %}None{% else %}<span class="mono">{{ proxies.join(", ") }}</span>{% endif %}</dd>
+<dt>{{ crate::t("audio") }} <span class="info" title="{{ crate::t("always-encrypted") }}" aria-label="{{ crate::t("audio-about") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></dt><dd class="mono">{{ audio }}</dd>
+<dt>{{ crate::t("trusted-proxy") }}</dt><dd>{% if proxies.is_empty() %}{{ crate::t("none") }}{% else %}<span class="mono">{{ proxies.join(", ") }}</span>{% endif %}</dd>
 </dl>
 </div>
 </details>
 
 <details class="fold-card" id="log"{% if is_open("log") %} open{% endif %}>
-<summary><span class="tile large">{{ crate::web::pages::icon("activity", 20)|safe }}</span><span class="two"><strong>Activity log</strong><span>{% if let Some(last) = log.first() %}Last change {{ crate::web::pages::time_tag(last.at, "clock")|safe }}{% else %}Nothing yet{% endif %}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<summary><span class="tile large">{{ crate::web::pages::icon("activity", 20)|safe }}</span><span class="two"><strong>{{ crate::t("activity-log") }}</strong><span>{% if let Some(last) = log.first() %}{{ crate::t("last-change") }} {{ crate::web::pages::time_tag(last.at, "clock")|safe }}{% else %}{{ crate::t("js-nothing-yet") }}{% endif %}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 <div class="fold-body">
 <ol class="timeline wide">
 {% for entry in log.iter().take(LOG_SHOWN) %}<li><span class="time">{{ crate::web::pages::time_tag(entry.at, "day")|safe }}</span><span>{{ entry.text }}</span></li>{% endfor %}
 </ol>
 {% if log.len() > LOG_SHOWN %}
 <details class="log-more">
-<summary>{{ log.len() - LOG_SHOWN }} older</summary>
+<summary>{{ crate::t1("log-older", "count", log.len() - LOG_SHOWN) }}</summary>
 <ol class="timeline wide">
 {% for entry in log.iter().skip(LOG_SHOWN) %}<li><span class="time">{{ crate::web::pages::time_tag(entry.at, "day")|safe }}</span><span>{{ entry.text }}</span></li>{% endfor %}
 </ol>
@@ -239,17 +239,23 @@
 </details>
 
 <details class="fold-card" id="appearance"{% if is_open("appearance") %} open{% endif %}>
-{% call head("sun", "Appearance", "Auto, Light or Dark, for this browser") %}{% endcall %}
+{% call head("sun", crate::t("settings-appearance"), crate::t("appearance-summary")) %}{% endcall %}
 <div class="fold-body">
-<div class="pills" role="group" aria-label="Theme">
-<button class="pill" type="button" data-theme-choice="auto" aria-pressed="true">{{ crate::web::pages::icon("sun-moon", 16)|safe }}Auto</button>
-<button class="pill" type="button" data-theme-choice="light" aria-pressed="false">{{ crate::web::pages::icon("sun", 16)|safe }}Light</button>
-<button class="pill" type="button" data-theme-choice="dark" aria-pressed="false">{{ crate::web::pages::icon("moon", 16)|safe }}Dark</button>
+<div class="pills" role="group" aria-label="{{ crate::t("theme") }}">
+<button class="pill" type="button" data-theme-choice="auto" aria-pressed="true">{{ crate::web::pages::icon("sun-moon", 16)|safe }}{{ crate::t("js-theme-auto") }}</button>
+<button class="pill" type="button" data-theme-choice="light" aria-pressed="false">{{ crate::web::pages::icon("sun", 16)|safe }}{{ crate::t("js-theme-light") }}</button>
+<button class="pill" type="button" data-theme-choice="dark" aria-pressed="false">{{ crate::web::pages::icon("moon", 16)|safe }}{{ crate::t("js-theme-dark") }}</button>
+</div>
+<div class="setting-row"><span class="text">{{ crate::t("language-menu") }}</span>
+<wa-select data-language aria-label="{{ crate::t("language-menu") }}" value="{% if crate::web::i18n::is_chosen(crate::web::i18n::current()) %}{{ crate::web::i18n::current() }}{% else %}auto{% endif %}">
+<wa-option value="auto">{{ crate::t("language-browser") }}</wa-option>
+{% for language in crate::web::i18n::LANGUAGES %}<wa-option value="{{ language.0 }}" lang="{{ language.0 }}">{{ language.1 }}</wa-option>{% endfor %}
+</wa-select>
 </div>
 </div>
 </details>
 
-<p class="footnote">Agent Speak {{ version }} · running for {{ running_for }}</p>
+<p class="footnote">{{ crate::t2("footnote-version", "version", version.clone(), "uptime", running_for.clone()) }}</p>
 
 {% for row in devices %}{% call dialogs::device(row, "settings", shell.base, device_error) %}{% endcall %}{% endfor %}
 {% if browsers_on %}{% call dialogs::connect_device(shell.action("device")) %}{% endcall %}{% endif %}
