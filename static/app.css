@@ -848,6 +848,16 @@ button.check:focus-visible .box { box-shadow: 0 0 0 3px var(--accent-ring); }
 .check-line { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 14px; flex-wrap: wrap; }
 .check-line input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .check-line .note { font-size: 13px; }
+/* A voice to add: box, name, then its license and size; rows never
+   shrink in the scrolling list, and on phones the facts go under the name. */
+.voice-picks > * { flex: none; }
+.voice-pick { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px; padding-block: 6px; }
+.voice-pick .voice-name { min-width: 0; overflow-wrap: anywhere; }
+.voice-pick .voice-facts { display: flex; gap: 10px; align-items: baseline; }
+@media (max-width: 599px) {
+  .voice-pick { grid-template-columns: 18px minmax(0, 1fr); }
+  .voice-pick .voice-facts { grid-column: 2; }
+}
 .model-line { margin: 0; font-size: 14px; }
 .voice-picks legend { padding: 0; }
 .option.disabled { color: var(--muted); cursor: default; }
