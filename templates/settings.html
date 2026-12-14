@@ -45,7 +45,7 @@
 <wa-switch data-bind="allow_text" aria-labelledby="allow-text"{% if workspace.allow_text %} checked{% endif %}></wa-switch></form>
 {% if workspace.allow_text %}
 <form class="setting-row" method="post" action="{{ shell.action("policy") }}"><input type="hidden" name="limit_text" value="{% if workspace.limit_text %}1{% else %}0{% endif %}">
-<span class="text" id="limit-text">Limit text length <span class="info" title="Off: the server's limit, {{ server_text_limit }} characters." aria-label="About the text limit" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<span class="text" id="limit-text">Limit text length <span class="info" title="Off: no limit." aria-label="About the text limit" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
 <wa-switch data-bind="limit_text" aria-labelledby="limit-text"{% if workspace.limit_text %} checked{% endif %}></wa-switch></form>
 {% if workspace.limit_text %}<form class="setting-row indented" method="post" action="{{ shell.action("policy") }}"><label class="text" for="text-len">Longest text</label><span class="with-unit"><wa-number-input class="number" id="text-len" name="maximum_characters" without-steppers min="1" max="{{ crate::mcp::WORKSPACE_TEXT_CEILING }}" value="{{ workspace.maximum_characters }}" data-submit-on-change></wa-number-input><span class="unit">characters</span></span></form>{% endif %}
 {% endif %}

@@ -1462,6 +1462,19 @@ impl AgentSpeakServer {
         }
     }
 
+    /// The longest text the speaking engine accepts: an installed engine
+    /// chosen by a workspace, or the profile file's engine.
+    fn engine_text_limit(&self, installed_engine: bool) -> usize {
+        if installed_engine {
+            self.profile
+                .tts
+                .maximum_characters
+                .max(WORKSPACE_TEXT_CEILING as usize)
+        } else {
+            self.profile.tts.maximum_characters
+        }
+    }
+
     /// The engine voice the caller's workspace chose; `None`: the profile
     /// file's engine.
     async fn workspace_voice(
@@ -1564,9 +1577,12 @@ impl AgentSpeakServer {
             capabilities.tools.sort();
             capabilities.permissions.arbitrary_text &= policy.allow_text;
             capabilities.tts.enabled &= policy.allow_text;
-            if let Some(limit) = policy.maximum_characters {
-                capabilities.tts.maximum_characters = limit as usize;
-            }
+            // Limit text length off: only what the engine accepts.
+            capabilities.tts.maximum_characters = match policy.maximum_characters {
+                Some(limit) => limit as usize,
+                None => self
+                    .engine_text_limit(matches!(self.workspace_voice(&caller).await, Ok(Some(_)))),
+            };
             if let Some(gain) = policy.minimum_gain {
                 capabilities.playback.minimum_gain = gain;
             }
@@ -1777,7 +1793,10 @@ impl AgentSpeakServer {
         }
         let maximum_characters = policy
             .and_then(|policy| policy.maximum_characters)
-            .map_or(self.profile.tts.maximum_characters, |limit| limit as usize);
+            .map_or_else(
+                || self.engine_text_limit(policy.is_some() && voice.is_some()),
+                |limit| limit as usize,
+            );
         if input.text.chars().count() > maximum_characters {
             return ToolFailure::new(
                 "text_too_long",

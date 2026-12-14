@@ -3626,8 +3626,6 @@ struct SettingsPage {
     board_error: Option<String>,
     creating_board: bool,
     upload_note: String,
-    /// The server's text limit, which a workspace without its own uses.
-    server_text_limit: usize,
     /// Connect agent opens here without a refusal (it answers on Agents).
     no_error: Option<String>,
     engines: EnginesFold,
@@ -5111,7 +5109,6 @@ async fn settings_page_with(
             board_error,
             creating_board,
             upload_note: upload_note(),
-            server_text_limit: state.setup.server.profile_maximum_characters(),
             no_error: None,
             addresses: reachable(&network.http),
             audio,

@@ -2026,10 +2026,11 @@ fn a_workspace_controls_what_its_agents_play() {
         "{body}"
     );
 
-    // Limit text length, off: the server's own limit applies again.
+    // Limit text length, off: the workspace sets no limit; agents are told
+    // only what the engine accepts (here the profile's own, 1 character).
     assert_eq!(post("/workspaces/default/policy", "limit_text=0").0, 303);
-    let (_, body) = agent(speak);
-    assert!(!body.contains("no more than 5 characters"), "{body}");
+    let (_, body) = agent(&capabilities_call(None));
+    assert!(body.contains(r#"\"maximum_characters\":1}"#), "{body}");
 
     // A lowest volume above the highest is refused.
     assert_eq!(
