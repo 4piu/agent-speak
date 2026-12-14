@@ -327,19 +327,10 @@
     const id = me ? me.id : null;
     for (const element of document.querySelectorAll("[data-device-id]")) {
       const mine = element.dataset.deviceId === id;
-      for (const note of element.querySelectorAll(".this-browser-note, .this-browser-settings")) note.hidden = !mine;
-    }
-    const placeholder = document.getElementById("this-browser-new");
-    if (placeholder) placeholder.hidden = Boolean(me);
-    // This browser's row first among Browsers.
-    const mine = id && document.querySelector(`.device-card[data-device-id="${CSS.escape(id)}"]`);
-    if (mine) {
-      const list = mine.parentElement;
-      const first = placeholder && placeholder.parentElement === list ? placeholder.nextElementSibling : list.firstElementChild;
-      if (first !== mine) list.insertBefore(mine, first);
+      for (const note of element.querySelectorAll(".this-browser-note, .this-browser-only")) note.hidden = !mine;
     }
     for (const button of document.querySelectorAll("button[data-this-browser-on]")) {
-      if (!button.closest("#this-browser-new")) button.hidden = Boolean(me && me.enabled);
+      button.hidden = Boolean(me && me.enabled);
     }
     for (const cell of document.querySelectorAll("[data-data-today]")) cell.textContent = dataText();
   }

@@ -14,18 +14,22 @@
 <details class="fold-card" id="general"{% if is_open("general") %} open{% endif %}>
 {% call head("grid", "General", workspace.url) %}{% endcall %}
 <div class="fold-body">
-<form class="setting-row" method="post" action="{{ shell.action("rename") }}" hx-boost="false">
-<label class="text" for="ws-name">Name</label>
+<div class="field-grid">
+<form class="field-row" method="post" action="{{ shell.action("rename") }}" hx-boost="false">
+<label class="label" for="ws-name">Name</label>
 <input class="text-field" id="ws-name" name="name" required maxlength="64" value="{{ workspace.name }}" data-submit-on-change>
 </form>
-<div class="setting-row">
-<span class="text">Address <span class="info" title="Agents connect here. {% if workspace.is_default %}Also used when an agent names no workspace.{% else %}ID: {{ workspace.slug }}.{% endif %}" aria-label="About the address" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<div class="field-row">
+<span class="label">Address <span class="info" title="Agents connect here.{% if !workspace.is_default %} ID: {{ workspace.slug }}.{% endif %}" aria-label="About the address" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
 <div class="address" data-commands><pre data-command="url">{{ workspace.url }}</pre><div class="copy"><button class="icon-btn" type="button" data-copy-command aria-label="Copy address" title="Copy"><span data-copy-icon>{{ crate::web::pages::icon("copy", 18)|safe }}</span><span data-copied-icon hidden>{{ crate::web::pages::icon("check", 18)|safe }}</span></button><span role="status" class="visually-hidden" data-copy-status></span></div></div>
 </div>
-{% if workspace.is_default %}<p class="note">The default workspace.</p>{% else %}
-<div class="actions">
-<form method="post" action="{{ shell.action("default") }}" hx-boost="false"><button class="btn" type="submit">Make default</button></form>
-<span class="spacer"></span>
+<div class="field-row">
+<span class="label">Default <span class="info" title="Agents on the plain address use the default." aria-label="About the default" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+{% if workspace.is_default %}<span class="field-value">This workspace</span>{% else %}<form method="post" action="{{ shell.action("default") }}" hx-boost="false"><button class="btn" type="submit">Make default</button></form>{% endif %}
+</div>
+</div>
+{% if !workspace.is_default %}
+<div class="card-actions">
 <button class="btn danger" type="button" data-dialog="open delete-workspace">{{ crate::web::pages::icon("trash", 16)|safe }}Delete workspace</button>
 </div>
 <wa-dialog light-dismiss id="delete-workspace" class="item-dialog" label="Delete {{ workspace.name }}?">
@@ -45,7 +49,7 @@
 <wa-switch data-bind="allow_text" aria-labelledby="allow-text"{% if workspace.allow_text %} checked{% endif %}></wa-switch></form>
 {% if workspace.allow_text %}
 <form class="setting-row" method="post" action="{{ shell.action("policy") }}"><input type="hidden" name="limit_text" value="{% if workspace.limit_text %}1{% else %}0{% endif %}">
-<span class="text" id="limit-text">Limit text length <span class="info" title="Off: no limit." aria-label="About the text limit" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
+<span class="text" id="limit-text">Limit text length <span class="info" title="Off: default engine limit." aria-label="About the text limit" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span>
 <wa-switch data-bind="limit_text" aria-labelledby="limit-text"{% if workspace.limit_text %} checked{% endif %}></wa-switch></form>
 {% if workspace.limit_text %}<form class="setting-row indented" method="post" action="{{ shell.action("policy") }}"><label class="text" for="text-len">Longest text</label><span class="with-unit"><wa-number-input class="number" id="text-len" name="maximum_characters" without-steppers min="1" max="{{ crate::mcp::WORKSPACE_TEXT_CEILING }}" value="{{ workspace.maximum_characters }}" data-submit-on-change></wa-number-input><span class="unit">characters</span></span></form>{% endif %}
 {% endif %}
@@ -189,10 +193,9 @@
 <div class="fold-body server-fold">
 {% if let Some(error) = server.error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
 <form class="number-rows" method="post" action="{{ shell.base }}/settings/server">
-<div class="number-row"><span class="label">Longest sound <span class="info" title="Any sound or speech stops here. 0: no limit." aria-label="About longest sound" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><wa-number-input class="number" name="longest_sound" min="0" max="3600" value="{{ server.longest_sound }}" without-steppers aria-label="Longest sound in seconds"></wa-number-input><span class="unit">s</span></div>
-<div class="number-row"><span class="label">Longest upload</span><wa-number-input class="number" name="upload_seconds" min="1" max="600" value="{{ server.upload_seconds }}" without-steppers aria-label="Longest upload in seconds"></wa-number-input><span class="unit">s</span></div>
-<div class="number-row"><span class="label">Largest upload</span><wa-number-input class="number" name="upload_megabytes" min="1" max="100" value="{{ server.upload_megabytes }}" without-steppers aria-label="Largest upload in megabytes"></wa-number-input><span class="unit">MB</span></div>
-<div class="form-actions"><button class="btn primary" type="submit">Save</button></div>
+<div class="number-row"><span class="label">Longest sound <span class="info" title="Any sound or speech stops here. 0: no limit." aria-label="About longest sound" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><wa-number-input class="number" name="longest_sound" min="0" max="3600" value="{{ server.longest_sound }}" without-steppers data-submit-on-change aria-label="Longest sound in seconds"></wa-number-input><span class="unit">s</span></div>
+<div class="number-row"><span class="label">Longest upload</span><wa-number-input class="number" name="upload_seconds" min="1" max="600" value="{{ server.upload_seconds }}" without-steppers data-submit-on-change aria-label="Longest upload in seconds"></wa-number-input><span class="unit">s</span></div>
+<div class="number-row"><span class="label">Largest upload</span><wa-number-input class="number" name="upload_megabytes" min="1" max="100" value="{{ server.upload_megabytes }}" without-steppers data-submit-on-change aria-label="Largest upload in megabytes"></wa-number-input><span class="unit">MB</span></div>
 </form>
 <div class="setting-row"><span class="text">Server log</span>
 <form method="post" action="{{ shell.base }}/settings/server"><input type="hidden" name="log_level" value="{% for choice in server.log_levels %}{% if choice.current %}{{ choice.value }}{% endif %}{% endfor %}">
@@ -200,9 +203,9 @@
 {% for choice in server.log_levels %}<wa-option value="{{ choice.value }}">{{ choice.label }}</wa-option>{% endfor %}
 </wa-select></form>
 </div>
-<dl class="folders">
-<dt>Data</dt><dd>{{ server.data_dir }}</dd>
-<dt>Audio <span class="info" title="Set when the server starts." aria-label="About folders" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></dt><dd>{{ server.audio_dir }}</dd>
+<dl class="facts plain dialog-facts">
+<dt>Data folder</dt><dd class="mono">{{ server.data_dir }}</dd>
+<dt>Audio folder <span class="info" title="Set when the server starts." aria-label="About folders" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></dt><dd class="mono">{{ server.audio_dir }}</dd>
 </dl>
 </div>
 </details>
@@ -210,10 +213,10 @@
 <details class="fold-card" id="network"{% if is_open("network") %} open{% endif %}>
 {% call head("security", "Network", network_summary()) %}{% endcall %}
 <div class="fold-body">
-<dl class="addresses">
-{% for address in addresses %}<dt>{{ address.address }}</dt><dd>{{ address.protocol }}</dd>{% endfor %}
-<dt>{{ audio }}</dt><dd>Audio, always encrypted</dd>
-<dt class="word">Trusted proxy</dt><dd>{% if proxies.is_empty() %}None{% else %}{{ proxies.join(", ") }}{% endif %}</dd>
+<dl class="facts plain dialog-facts">
+{% for address in addresses %}<dt>{{ address.protocol }}</dt><dd class="mono">{{ address.address }}</dd>{% endfor %}
+<dt>Audio <span class="info" title="Always encrypted." aria-label="About audio" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></dt><dd class="mono">{{ audio }}</dd>
+<dt>Trusted proxy</dt><dd>{% if proxies.is_empty() %}None{% else %}<span class="mono">{{ proxies.join(", ") }}</span>{% endif %}</dd>
 </dl>
 </div>
 </details>

@@ -706,17 +706,12 @@ a.wide-button:hover { color: var(--text); }
 
 /* Devices: group switches, badges, this browser. */
 .group-title { display: flex; align-items: center; gap: 12px; }
-.switch.small { width: 40px; height: 24px; border-radius: 12px; }
-.switch.small::after { top: 3px; left: 3px; width: 18px; height: 18px; }
-.switch.small[aria-checked="true"]::after { left: 19px; }
 .badge-pill { font-size: 12px; font-weight: 600; border-radius: 6px; padding: 2px 7px; }
 .badge-pill.green { color: var(--ready-ink); background: var(--ready-soft); }
 .badge-pill.blue { color: var(--accent-strong); background: var(--accent-soft); }
 .with-info { display: flex; align-items: center; gap: 4px; }
 .info { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; color: var(--muted); cursor: help; }
 .info:hover, .info:focus-visible { color: var(--text); }
-.this-browser-settings { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: 10px; background: var(--bg); font-size: 14px; }
-.this-browser-settings[hidden] { display: none; }
 .setting-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .setting-line label { font-weight: 500; }
 .setting-line .value { font-variant-numeric: tabular-nums; }
@@ -1067,16 +1062,16 @@ wa-dialog.item-dialog::part(title) { font: 600 17px Inter, sans-serif; overflow-
 wa-dialog.item-dialog::part(body) { display: flex; flex-direction: column; gap: 16px; }
 wa-dialog.item-dialog p { margin: 0; }
 wa-dialog .alert { margin: 0; }
-.dialog-grid { display: flex; flex-direction: column; gap: 12px; margin: 0; }
-.dialog-row { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 8px 16px; margin: 0; }
-.dialog-row > .label { font-size: 14px; font-weight: 500; color: var(--text-2); display: flex; align-items: center; gap: 2px; }
-.dialog-row > :not(.label) { min-width: 0; justify-self: stretch; }
+.field-grid { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+.field-row { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 8px 16px; margin: 0; }
+.field-row > .label { font-size: 14px; font-weight: 500; color: var(--text-2); display: flex; align-items: center; gap: 2px; }
+.field-row > :not(.label) { min-width: 0; justify-self: stretch; }
 /* A slider keeps its value beside it; a stepper its unit. */
-.dialog-row:has(> wa-slider) { grid-template-columns: 132px minmax(0, 1fr) 48px; }
-.dialog-row > wa-slider { width: auto; }
-.dialog-row > .slider-value { width: auto; }
-.dialog-row > .with-unit { justify-self: start; display: flex; align-items: center; gap: 10px; }
-.dialog-row wa-number-input.number { width: 152px; }
+.field-row:has(> wa-slider) { grid-template-columns: 132px minmax(0, 1fr) 48px; }
+.field-row > wa-slider { width: auto; }
+.field-row > .slider-value { width: auto; }
+.field-row > .with-unit { justify-self: start; display: flex; align-items: center; gap: 10px; }
+.field-row wa-number-input.number { width: 152px; }
 .with-unit .unit { color: var(--muted); font-size: 14px; }
 .dialog-note { padding: 10px 12px; border-radius: 8px; background: var(--amber-bg); color: var(--amber-ink); font-size: 14px; display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
 .dialog-facts { margin: 0; display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 6px 16px; font-size: 14px; }
@@ -1086,9 +1081,9 @@ wa-dialog .alert { margin: 0; }
 .dialog-actions.spread { justify-content: space-between; }
 .dialog-actions form { margin: 0; }
 @media (max-width: 479px) {
-  .dialog-row, .dialog-facts { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .dialog-row:has(> wa-slider) { grid-template-columns: minmax(0, 1fr) 48px; }
-  .dialog-row:has(> wa-slider) > .label { grid-column: 1 / -1; }
+  .field-row, .dialog-facts { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .field-row:has(> wa-slider) { grid-template-columns: minmax(0, 1fr) 48px; }
+  .field-row:has(> wa-slider) > .label { grid-column: 1 / -1; }
   .dialog-facts dd + dt { margin-top: 6px; }
 }
 
@@ -1101,11 +1096,8 @@ wa-dialog .alert { margin: 0; }
 .pairing .code { margin: 0; font: 600 22px "JetBrains Mono", monospace; letter-spacing: .12em; }
 
 /* Board editor */
-.board-editor { display: flex; flex-direction: column; gap: 12px; border-radius: 8px; }
 .board-editor.dropping { outline: 2px dashed var(--accent); outline-offset: 6px; background: var(--accent-faint); }
-.board-editor .sound-items { margin: 0; padding-top: 12px; border-top: 1px solid var(--divider); }
 .board-editor .sound-items .sound-item:first-child { padding-top: 0; }
-.board-editor .sound-actions { margin: 0; }
 
 /* Settings: groups and the library */
 /* Settings: the Workspace and Global headings, each 12px above its cards. */
@@ -1129,7 +1121,7 @@ wa-dialog .alert { margin: 0; }
 .device-card .device-row > .icon-btn, .device-card .device-row > form > .icon-btn { border-color: transparent; background: none; color: var(--muted); flex: none; }
 .device-card .device-row > .icon-btn:hover, .device-card .device-row > form > .icon-btn:hover { color: var(--danger-text); background: var(--danger-bg); }
 .device-card .device-row > form { margin: 0; display: flex; }
-.dialog-row wa-number-input.number::part(input) { padding: 0 4px; text-align: center; }
+.field-row wa-number-input.number::part(input) { padding: 0 4px; text-align: center; }
 /* A setting's label with its info icon on one line. */
 .setting-row > .text:has(> .info) { flex-direction: row; align-items: center; gap: 2px; }
 .with-unit { display: inline-flex; align-items: center; gap: 10px; flex: none; }
@@ -1140,3 +1132,43 @@ wa-dialog .alert { margin: 0; }
   .app-name { display: none; }
   .ws-button { max-width: 132px; padding: 0 8px; }
 }
+
+/* Pop-up title: the item's name, renamed in place. */
+.title-edit { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 36px; }
+.title-edit .title-text { min-width: 0; overflow-wrap: anywhere; font: 600 17px Inter, sans-serif; }
+.title-edit .icon-btn.small { flex: none; width: 32px; height: 32px; border-radius: 6px; }
+.title-edit .icon-btn.small:hover { background: var(--tile); }
+.title-form { flex: 1; min-width: 0; margin: 0; }
+.title-form .text-field { min-height: 36px; font: 600 16px Inter, sans-serif; }
+
+/* Board editor: only the item list scrolls; its toolbar (add, upload,
+   pages) stays put above the footer. */
+wa-dialog.board-dialog::part(body) { overflow: hidden; min-height: 0; }
+.board-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.board-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+.board-editor .sound-items { border-top: 0; padding-top: 0; }
+.board-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--divider); }
+.board-toolbar .test-result:empty { display: none; }
+.board-toolbar .pager { margin-left: auto; }
+.board-toolbar .pager-range { margin-right: 6px; }
+
+/* Settings › General: fields on the shared grid, its delete below. */
+.field-row .address { min-height: 44px; }
+.field-value { font-size: 14px; color: var(--text-2); }
+.card-actions { display: flex; align-items: center; gap: 8px; }
+
+/* ---- One system: rows, labels, details, tags ---- */
+/* Every settings row is at least a touch target tall. */
+.setting-row, .number-row, .slider-row, .field-row { min-height: 44px; }
+/* Read-only details sit on the same grid as fields, labelled alike. */
+.dialog-facts { gap: 10px 16px; align-items: center; }
+.dialog-facts dt { font-size: 14px; font-weight: 500; color: var(--text-2); display: flex; align-items: center; gap: 2px; }
+.dialog-facts dd { font-size: 14px; color: var(--text); }
+.dialog-facts dd.mono, .dialog-facts .mono { font: 13px "JetBrains Mono", monospace; }
+/* A plain status pill (Hidden). */
+.badge-pill:not(.green):not(.blue) { color: var(--text-2); background: var(--tile); font-weight: 500; }
+.workspace-tags.start { justify-content: flex-start; }
+.workspace-tag { display: inline-flex; align-items: center; gap: 4px; }
+.title-edit { gap: 8px; }
+/* One label style for every row: fields, switches, numbers, sliders. */
+.setting-row > .text, .number-row > .label, .slider-row > .label, .field-row > .label { font-size: 14px; font-weight: 500; color: var(--text-2); }

@@ -861,3 +861,43 @@ document.addEventListener("click", (event) => {
   const dialog = document.getElementById(button.dataset.dialogOpen);
   if (dialog) dialog.open = true;
 });
+
+// A pop-up's title renames its item: the pencil swaps the name for a
+// field; Enter or leaving it saves a change, Esc puts the name back.
+function titleView(edit, editing) {
+  edit.querySelector(".title-text").hidden = editing;
+  edit.querySelector("[data-title-start]").hidden = editing;
+  edit.querySelector(".title-form").hidden = !editing;
+}
+document.addEventListener("click", (event) => {
+  const start = event.target.closest?.("[data-title-start]");
+  if (!start) return;
+  const edit = start.closest("[data-title-edit]");
+  titleView(edit, true);
+  const field = edit.querySelector(".title-form input:not([type=hidden])");
+  field.focus();
+  field.select();
+});
+document.addEventListener("keydown", (event) => {
+  const field = event.target.closest?.(".title-form input");
+  if (!field || event.key !== "Escape") return;
+  // Esc leaves the rename, not the pop-up.
+  event.preventDefault();
+  event.stopPropagation();
+  field.value = field.defaultValue;
+  titleView(field.closest("[data-title-edit]"), false);
+}, true);
+document.addEventListener("focusout", (event) => {
+  const field = event.target.closest?.(".title-form input");
+  if (!field) return;
+  const form = field.closest("form");
+  if (form.dataset.sent) return;
+  if (field.value.trim() && field.value !== field.defaultValue) form.requestSubmit();
+  else {
+    field.value = field.defaultValue;
+    titleView(field.closest("[data-title-edit]"), false);
+  }
+});
+document.addEventListener("submit", (event) => {
+  if (event.target.matches?.(".title-form")) event.target.dataset.sent = "1";
+}, true);

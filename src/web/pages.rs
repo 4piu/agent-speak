@@ -3780,6 +3780,16 @@ fn audit_text(entry: &AuditEntry) -> String {
             "Cleared a workspace's default order".into()
         }
         "workspace.default_order" => format!("Set a workspace's default order: {detail}"),
+        "workspace.policy" => "Changed a workspace's speech control or soundboards".into(),
+        "device.playback" => format!("Changed the volume or queue of {detail}"),
+        "settings.change" => format!("Changed server settings: {detail}"),
+        "soundboard.create" => format!("Created soundboard {detail}"),
+        "soundboard.rename" => format!("Renamed a soundboard to {detail}"),
+        "soundboard.delete" => format!("Deleted soundboard {detail}"),
+        "soundboard.edit" => format!("Edited soundboard {detail}"),
+        "soundboard.item.add" => format!("Added {detail}"),
+        "soundboard.item.edit" => format!("Edited soundboard item {detail}"),
+        "soundboard.item.remove" => format!("Removed soundboard item {detail}"),
         "engine.install" => format!("Started installing {detail}"),
         "engine.install.failed" => format!("Couldn't install {detail}"),
         "engine.remove" => format!("Removed {detail}"),
