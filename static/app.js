@@ -75,13 +75,16 @@ document.addEventListener("click", (event) => {
   if (link) slideToward(link);
 }, true);
 
-// Phones: a sideways swipe on the page moves to the next or previous tab.
-// Not from the screen's edges (the browser's own back and forward), in a
-// field, a slider, a drag handle or anything that scrolls sideways, or
-// while a pop-up is open.
+// Phones: a sideways swipe anywhere below the header moves to the next or
+// previous tab, and the page follows the finger: let go past a third of
+// the screen (or flick) and the next tab slides in; short of it, the page
+// springs back. Not from the screen's edges (the browser's own back and
+// forward), in a field, a slider, a drag handle or anything that scrolls
+// sideways, or while a pop-up is open.
 (function swipeTabs() {
   const phone = matchMedia("(max-width: 899px)");
-  let start = null;
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  let track = null;
   function holds(element) {
     for (let node = element; node && node !== document.body; node = node.parentElement) {
       if (node.matches("input, textarea, select, wa-slider, wa-switch, [data-grip], pre")) return true;
@@ -89,28 +92,72 @@ document.addEventListener("click", (event) => {
     }
     return false;
   }
-  document.addEventListener("touchstart", (event) => {
-    start = null;
-    if (!phone.matches || event.touches.length !== 1) return;
-    const touch = event.touches[0];
-    const main = event.target.closest?.("#app-main");
-    if (!main || main.querySelector(".listen-page")) return;
-    if (touch.clientX < 24 || touch.clientX > innerWidth - 24 || holds(event.target)) return;
-    start = { x: touch.clientX, y: touch.clientY, at: Date.now() };
-  }, { passive: true });
-  document.addEventListener("touchend", (event) => {
-    const began = start;
-    start = null;
-    if (!began) return;
-    const touch = event.changedTouches[0];
-    const dx = touch.clientX - began.x, dy = touch.clientY - began.y;
-    if (Math.abs(dx) < 70 || Math.abs(dx) < 2 * Math.abs(dy) || Date.now() - began.at > 700) return;
-    if (document.querySelector("dialog[open], wa-dialog[open]")) return;
+  // The tab a swipe of `dx` goes to: right to left is the next one.
+  function tabFor(dx) {
     const links = [...document.querySelectorAll(".app-nav a")];
     const at = links.findIndex((each) => each.getAttribute("aria-current") === "page");
-    const next = at < 0 ? null : links[at + (dx < 0 ? 1 : -1)];
-    if (next) next.click();
+    return at < 0 ? null : links[at + (dx < 0 ? 1 : -1)] || null;
+  }
+  function settle(page) {
+    page.style.transition = calm.matches ? "" : `transform .25s ${EASE}, opacity .25s`;
+    page.style.transform = "";
+    page.style.opacity = "";
+    setTimeout(() => { page.style.transition = ""; }, 260);
+  }
+  document.addEventListener("touchstart", (event) => {
+    track = null;
+    if (!phone.matches || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const target = event.target;
+    const page = document.querySelector("#app-main > main");
+    if (!page || page.classList.contains("listen-page")) return;
+    if (target.closest?.(".app-header")) return;
+    if (touch.clientX < 24 || touch.clientX > innerWidth - 24 || holds(target)) return;
+    if (document.querySelector("dialog[open], wa-dialog[open]")) return;
+    track = { x: touch.clientX, y: touch.clientY, at: Date.now(), page, dx: 0, sideways: null };
   }, { passive: true });
+  document.addEventListener("touchmove", (event) => {
+    if (!track) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - track.x, dy = touch.clientY - track.y;
+    if (track.sideways === null) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+      track.sideways = Math.abs(dx) > 1.5 * Math.abs(dy);
+      if (!track.sideways) { track = null; return; }
+    }
+    event.preventDefault();
+    track.dx = dx;
+    if (calm.matches) return;
+    // Past the first or last tab the page gives only a little.
+    const shift = tabFor(dx) ? dx : dx / 4;
+    track.page.style.transition = "none";
+    track.page.style.transform = `translateX(${shift}px)`;
+    track.page.style.opacity = String(1 - Math.min(0.5, Math.abs(shift) / innerWidth));
+  }, { passive: false });
+  function end() {
+    const swipe = track;
+    track = null;
+    if (!swipe || !swipe.sideways) return;
+    const { dx, page } = swipe;
+    const speed = Math.abs(dx) / Math.max(1, Date.now() - swipe.at);
+    const next = tabFor(dx);
+    if (!next || !(Math.abs(dx) > innerWidth / 3 || (Math.abs(dx) > 40 && speed > 0.5))) {
+      settle(page);
+      return;
+    }
+    if (calm.matches) { next.click(); return; }
+    // Off the screen the way it was going, then the next tab slides in.
+    page.style.transition = "transform .14s ease-in, opacity .14s ease-in";
+    page.style.transform = `translateX(${Math.sign(dx) * innerWidth}px)`;
+    page.style.opacity = "0";
+    setTimeout(() => {
+      next.click();
+      // Still here after a while (the request failed): put it back.
+      setTimeout(() => { if (page.isConnected) settle(page); }, 3000);
+    }, 140);
+  }
+  document.addEventListener("touchend", end, { passive: true });
+  document.addEventListener("touchcancel", end, { passive: true });
 })();
 
 let keepScroll = null;

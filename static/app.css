@@ -157,6 +157,11 @@ code {
 }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Fields show focus as their own border and ring, in their own shape, and
+   a tap shows no system highlight box: buttons have their own states. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visible,
+textarea:focus-visible, select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+html { -webkit-tap-highlight-color: transparent; }
 
 /* Sign-in page */
 
