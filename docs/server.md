@@ -24,8 +24,9 @@ The menu beside the logo switches workspace: one per project, each with its
 own address for agents. **New workspace…** adds one. Every tab below shows the
 current workspace.
 
-- **Activity**: what's playing now and what played recently, with
-  **Stop all**, which stops what's playing and waiting on every device.
+- **Activity**: what's playing now and what played recently. When this
+  browser is a device, its card from the listen page comes first.
+  **Stop all** stops what's playing and waiting on every device.
   **See all** opens the full history.
 - **Devices**: where this workspace's agents play, in the order used when an
   agent names no device. Drag a device to change the order. **Add device**

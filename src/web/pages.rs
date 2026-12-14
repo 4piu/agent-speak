@@ -1225,10 +1225,11 @@ impl AppState {
         let namespace = Some(crate::playback::Namespace::Workspace(workspace));
         let tokens = self.token_names(user).await;
         let rows = self.device_rows(user).await;
-        // This browser, when it is one of the user's browser devices and on.
+        // This browser, when it is one of the user's browser devices (its
+        // card says whether it is listening).
         let here = here.and_then(|name| {
             rows.iter()
-                .find(|row| !row.server && row.enabled && row.name == name)
+                .find(|row| !row.server && row.name == name)
                 .map(|row| (row.name.clone(), row.label.clone()))
         });
         let labels: HashMap<String, String> = rows
@@ -1254,14 +1255,10 @@ impl AppState {
             }
             (playing, waiting)
         };
-        let here = here.map(|(id, label)| {
-            let (playing, waiting) = split(mine);
-            Here {
-                id,
-                label,
-                playing,
-                waiting,
-            }
+        // What plays here is on the browser's card; what waits is listed.
+        let here = here.map(|(_, label)| Here {
+            label,
+            waiting: mine.into_iter().filter(|item| !item.playing).collect(),
         });
         let (playing, waiting) = if here.is_some() {
             others.into_iter().partition(|item| item.playing)
@@ -1340,10 +1337,7 @@ impl ActivityView {
 
 /// This browser on Activity.
 pub struct Here {
-    /// The device ID, to leave it out of an item's other devices.
-    pub id: String,
     pub label: String,
-    pub playing: Vec<ItemRow>,
     pub waiting: Vec<ItemRow>,
 }
 

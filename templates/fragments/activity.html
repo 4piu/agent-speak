@@ -1,3 +1,4 @@
+{% import "now_card.html" as now %}
 {% macro card(item, skip_device) %}
 <article class="playing-card">
 <p class="from"><span class="dot{% if item.playing %} playing{% else %} offline{% endif %}"></span>{{ item.agent }}{% if !item.target.is_empty() %} · {{ item.target }}{% endif %}</p>
@@ -20,10 +21,7 @@
 {% if let Some(here) = view.here %}
 <section class="section" aria-labelledby="here-heading">
 <h2 id="here-heading" title="{{ here.label }}"><span>This browser</span><span class="muted-name">· {{ here.label }}</span></h2>
-<div class="now-slot">
-{% for item in here.playing %}{% call card(item, here.id) %}{% endcall %}{% endfor %}
-{% if here.playing.is_empty() %}<p class="now-placeholder">Nothing playing here.</p>{% endif %}
-</div>
+{% call now::card() %}{% endcall %}
 {% if !here.waiting.is_empty() %}{% call waiting_list(here.waiting, "Waiting here") %}{% endcall %}{% endif %}
 </section>
 <details class="others" id="others" data-remember-open>

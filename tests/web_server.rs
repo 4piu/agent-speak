@@ -789,12 +789,14 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
         .and_then(|rest| rest.split(',').next())
         .and_then(|key| key.parse().ok())
         .unwrap();
-    // Activity puts this browser's items first when its pages name it (the
-    // ask_here hint); a name that isn't one of the user's switched-on
-    // browsers is ignored. Both layouts keep a placeholder while idle.
+    // Activity puts this browser first when its pages name it (the
+    // ask_here hint), with the listening view's own card (which the page
+    // fills in); a name that isn't one of the user's browsers is ignored.
+    // Without it, everything playing is listed, with a placeholder while
+    // idle.
     let here = get("/fragments/activity", &format!("{session}; ask_here=phone")).2;
     assert!(
-        here.contains(r#"id="here-heading""#) && here.contains("Nothing playing here."),
+        here.contains(r#"id="here-heading""#) && here.contains("data-now-card"),
         "{here}"
     );
     assert!(here.contains("Other devices"), "{here}");

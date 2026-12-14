@@ -137,6 +137,7 @@
       listenLink.title = label;
     }
     showView();
+    showCards();
     follow();
     if (wanted && pageState() !== reported) report(false);
   }
@@ -177,17 +178,60 @@
     }
     const connected = pc && pc.connectionState === "connected";
     const state = pc ? pc.connectionState : null;
-    byId("state").textContent = !pc ? "Connecting" : connected ? "Listening"
-      : state === "disconnected" ? "Reconnecting" : "Connecting";
     byId("connection").textContent = !pc ? "Not connected" : connected ? "Good"
       : state === "failed" ? "Lost" : state === "disconnected" ? "Reconnecting" : "Connecting";
-    const card = document.querySelector("#listen .now-card");
-    card.classList.toggle("speaking", speaking);
-    if (speaking) drawSoon();
-    if (lastLine !== null) byId("now-line").textContent = lastLine;
-    byId("now-line").classList.toggle("quiet", lastLine === null);
-    byId("now-meta").textContent = lastAt === null ? "" : lastAgent + " · " + since(lastAt);
   }
+
+  // ---- This browser's card ------------------------------------------------------
+  // On the listening view and on Activity: listening or not, then what
+  // plays here (or played last), who said it and where else it plays.
+  function showCards() {
+    const cards = document.querySelectorAll("[data-now-card]");
+    if (!cards.length || !known) return;
+    const on = listening();
+    const connected = pc && pc.connectionState === "connected";
+    const link = pc ? pc.connectionState : null;
+    const words = !on ? "Not listening" : !pc ? "Connecting" : connected ? "Listening"
+      : link === "disconnected" ? "Reconnecting" : "Connecting";
+    for (const card of cards) {
+      card.classList.toggle("off", !on);
+      card.classList.toggle("speaking", on && speaking);
+      card.querySelector("[data-now-state]").textContent = words;
+      card.querySelector("[data-listen-link]").hidden = on;
+      const line = card.querySelector("[data-now-line]");
+      const text = on && lastLine !== null ? lastLine : "Nothing yet";
+      if (line.textContent !== text) {
+        line.textContent = text;
+        line.classList.add("clamped");
+        card.querySelector("[data-now-more]").textContent = "Show all";
+      }
+      line.classList.toggle("quiet", !on || lastLine === null || !speaking);
+      line.hidden = !on;
+      const more = card.querySelector("[data-now-more]");
+      more.hidden = !on || (line.classList.contains("clamped") && line.scrollHeight <= line.clientHeight + 1);
+      card.querySelector("[data-now-meta]").textContent = !on || lastAt === null ? "" : lastAgent + " · " + since(lastAt);
+      const also = card.querySelector("[data-now-also]");
+      const names = on && speaking ? lastAlso : [];
+      if (also.dataset.names !== names.join("\n")) {
+        also.dataset.names = names.join("\n");
+        also.replaceChildren(...names.map((name) => {
+          const chip = document.createElement("li");
+          chip.className = "chip";
+          chip.textContent = name;
+          return chip;
+        }));
+      }
+      also.hidden = !names.length;
+    }
+    if (on && speaking) drawSoon();
+  }
+  document.addEventListener("click", (event) => {
+    const more = event.target.closest?.("[data-now-more]");
+    if (!more) return;
+    const line = more.closest("[data-now-card]").querySelector("[data-now-line]");
+    const open = line.classList.toggle("clamped") === false;
+    more.textContent = open ? "Show less" : "Show all";
+  });
   // The round button becomes the listening card: the card starts as the
   // circle, where the circle was, and opens to its own shape while its
   // words fade in. Going back, the circle eases in. Nothing moves when the
@@ -243,16 +287,18 @@
   }
   function drawBars(now) {
     drawing = 0;
-    const box = byId("bars");
-    if (!box) return;
-    const bars = box.children;
-    if (!speaking || document.hidden || calm.matches) {
-      box.classList.remove("live");
-      for (const bar of bars) bar.style.height = "";
+    const boxes = [...document.querySelectorAll("[data-now-card] [data-bars]")];
+    if (!boxes.length) return;
+    if (!speaking || !listening() || document.hidden || calm.matches) {
+      for (const box of boxes) {
+        box.classList.remove("live");
+        for (const bar of box.children) bar.style.height = "";
+      }
       heights.length = 0;
       return;
     }
-    box.classList.add("live");
+    for (const box of boxes) box.classList.add("live");
+    const bars = boxes[0].children;
     if (now - polled > 100) {
       polled = now;
       readLevel();
@@ -266,7 +312,8 @@
       const shape = 0.18 + 0.82 * Math.exp(-Math.pow((x - 0.3) / 0.33, 2));
       const goal = Math.min(1, loudness * 1.5 * shape * (jitter[i] ?? 1));
       heights[i] = (heights[i] ?? 0) + (goal - (heights[i] ?? 0)) * 0.3;
-      bars[i].style.height = (5 + heights[i] * 35).toFixed(1) + "px";
+      const height = (5 + heights[i] * 35).toFixed(1) + "px";
+      for (const box of boxes) if (box.children[i]) box.children[i].style.height = height;
     }
     drawing = requestAnimationFrame(drawBars);
   }
@@ -294,8 +341,9 @@
   let lastLine = null;
   let lastAt = null;
   let lastAgent = "";
+  let lastAlso = [];
   function follow() {
-    const want = wanted && Boolean(byId("listen")) && Boolean(window.EventSource);
+    const want = wanted && Boolean(document.querySelector("[data-now-card]")) && Boolean(window.EventSource);
     if (want === Boolean(feed)) return;
     if (feed) { feed.close(); feed = null; return; }
     feed = new EventSource("/listen/events?text=1");
@@ -306,9 +354,10 @@
       if (now.id) {
         lastLine = now.line;
         lastAgent = now.agent || "";
+        lastAlso = now.also || [];
         lastAt = Date.now();
       }
-      showView();
+      showCards();
     });
   }
 
@@ -490,7 +539,8 @@
   }
 
   // Opening the listening view is a tap: one that needs it plays again.
-  if (listenLink) listenLink.addEventListener("click", () => {
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest?.("#listen-link, [data-listen-link]")) return;
     if (!wanted || soundNeed() === null) return;
     unlock("listen page opened");
     play("listen page opened");
@@ -567,7 +617,7 @@
     }
     known = true;
     decorate();
-    hint(me && me.enabled ? me.id : "");
+    hint(me ? me.id : "");
     // Listening is one choice with the listening page: stopped there, it
     // stays stopped here until Listen.
     if (me && me.enabled && stored.get("listening", "1") !== "0") start();

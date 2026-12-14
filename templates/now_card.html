@@ -1,0 +1,13 @@
+{# This browser's card: whether it is listening and what it plays. The
+   same on the listening view and on Activity; player.js draws it from the
+   device's own feed, so the two never differ. #}
+{% macro card() %}
+<div class="now-card" data-now-card role="status">
+<div class="now-head"><span class="now-dot" aria-hidden="true"></span><span data-now-state>Listening</span><a class="now-listen" href="/listen" data-listen-link hidden>Listen</a></div>
+<div class="bars" data-bars aria-hidden="true">{% for _ in 0..28 %}<span></span>{% endfor %}</div>
+<p class="now-line quiet clamped" data-now-line>Nothing yet</p>
+<button class="now-more" type="button" data-now-more hidden>Show all</button>
+<p class="now-meta" data-now-meta></p>
+<ul class="now-also" data-now-also aria-label="Also playing on" hidden></ul>
+</div>
+{% endmacro %}

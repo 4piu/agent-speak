@@ -571,6 +571,7 @@ async fn events(
     let mut changes = activity.subscribe();
     let shutdown = state.setup.shutdown.clone();
     let store = state.store.clone();
+    let directory = state.setup.directory.clone();
     let stream = super::pages::feed(move |sender| async move {
         let mut shown: Option<String> = None;
         let mut first = true;
@@ -583,10 +584,13 @@ async fn events(
                 None => serde_json::json!({ "id": null }),
                 Some(item) => {
                     let agent = agent_name(&store, identity.user, &item.agent).await;
+                    let also =
+                        other_devices(&store, &directory, identity.user, &item, &device.name).await;
                     serde_json::json!({
                         "id": item.id.to_string(),
                         "agent": agent,
                         "line": now_line(&item, with_text),
+                        "also": also,
                     })
                 }
             };
@@ -630,6 +634,47 @@ struct EventsQuery {
 }
 
 /// The line the phone shows for what it's playing.
+/// The other devices an item plays on, by their display names.
+async fn other_devices(
+    store: &Arc<Store>,
+    directory: &crate::devices::DeviceDirectory,
+    user: UserId,
+    item: &crate::activity::ActivityItem,
+    here: &str,
+) -> Vec<String> {
+    let names: Vec<String> = item
+        .devices
+        .iter()
+        .filter(|name| *name != here)
+        .cloned()
+        .collect();
+    if names.is_empty() {
+        return names;
+    }
+    let outputs = directory.server_outputs(Some(user)).await;
+    let store = store.clone();
+    let browsers =
+        tokio::task::spawn_blocking(move || store.user(user).devices().unwrap_or_default())
+            .await
+            .unwrap_or_default();
+    names
+        .into_iter()
+        .map(|name| {
+            browsers
+                .iter()
+                .find(|device| device.name == name)
+                .and_then(|device| device.label.clone())
+                .or_else(|| {
+                    outputs
+                        .iter()
+                        .find(|output| output.name == name)
+                        .and_then(|output| output.label.clone())
+                })
+                .unwrap_or(name)
+        })
+        .collect()
+}
+
 fn now_line(item: &crate::activity::ActivityItem, with_text: bool) -> String {
     use crate::activity::ActivityKind;
     match item.kind {

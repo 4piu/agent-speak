@@ -671,7 +671,18 @@ a.wide-button:hover { color: var(--text); }
 .bars.live span { transition: background-color .3s; }
 .now-card.speaking .bars span { background: var(--hero-bar); height: 16px; }
 .now-line.quiet { opacity: .6; }
-.now-line { margin: 0; font-size: 17px; line-height: 25px; overflow-wrap: anywhere; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.now-line.clamped { -webkit-line-clamp: 4; line-clamp: 4; }
+.now-line:not(.clamped) { display: block; }
+.now-more { align-self: flex-start; margin-top: -8px; min-height: 28px; padding: 0; border: 0; background: none; font: 500 14px Inter, sans-serif; color: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.now-listen { margin-left: auto; font-size: 15px; font-weight: 600; color: var(--accent); text-decoration: none; }
+.now-listen:hover { text-decoration: underline; }
+.now-also { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.now-also .chip { background: none; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); color: inherit; }
+/* Not listening: a quiet card with the way to start. */
+.now-card.off { background: var(--surface); border: 1px solid var(--border); color: var(--text-2); padding-block: 18px; }
+.now-card.off .now-head { font-size: 17px; }
+.now-card.off .bars, .now-card.off .now-meta { display: none; }
+.now-line { margin: 0; font-size: 17px; line-height: 25px; overflow-wrap: anywhere; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 .now-meta { margin: 0; font-size: 14px; color: var(--hero-soft); }
 .now-meta:empty { display: none; }
 
