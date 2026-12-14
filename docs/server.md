@@ -16,6 +16,11 @@ browser is listening. The first time, you're signed in
 automatically, there's one workspace, *Default*, and a setup guide on
 **Activity** walks you through adding a device and an agent.
 
+The pages are in your browser's language when it's Arabic, Chinese
+(Simplified), English, French, Japanese, Russian or Spanish, and in English
+otherwise. To choose another, use the language button beside the theme
+button, or **Settings › Appearance**. The choice is kept for this browser.
+
 ![The Devices page](images/devices-light.png)
 
 ## The pages

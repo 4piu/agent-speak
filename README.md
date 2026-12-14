@@ -25,6 +25,9 @@ it.
 
 **Light or dark**, following your system or your choice.
 
+**Seven languages**: English, Arabic, Chinese, French, Japanese, Russian
+and Spanish.
+
 **You decide** what agents may say and play, and where.
 
 </td>
