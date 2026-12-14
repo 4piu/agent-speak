@@ -692,7 +692,7 @@ fn item_row(
         PlaybackState::Accepted => ("Waiting", false),
         PlaybackState::Playing => ("Playing", false),
         PlaybackState::Completed => ("Played", false),
-        PlaybackState::Interrupted => ("Skipped", false),
+        PlaybackState::Interrupted => ("Stopped", false),
         PlaybackState::Failed => ("Not played", true),
     };
     let (kind, quote) = match item.kind {
