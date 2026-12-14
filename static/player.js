@@ -255,6 +255,7 @@
 
   soundButton.addEventListener("click", async () => {
     if (listening()) {
+      stored.set("listening", "0");
       stop();
       try {
         const body = new URLSearchParams({ action: "off" });
@@ -346,7 +347,9 @@
     known = true;
     decorate();
     hint(me && me.enabled ? me.id : "");
-    if (me && me.enabled) start();
+    // Listening is one choice with the listening page: stopped there, it
+    // stays stopped here until Listen.
+    if (me && me.enabled && stored.get("listening", "1") !== "0") start();
     else stop();
     show();
   }
@@ -383,6 +386,12 @@
   // `join`: a workspace's device action; the browser is added to it too.
   async function switchOn(join) {
     unlock("switched on here");
+    stored.set("listening", "1");
+    // Already on, only stopped on the listening page: listen again.
+    if (me && me.enabled && !join) {
+      start();
+      return;
+    }
     try {
       let response;
       if (me && !me.enabled) {
@@ -415,8 +424,8 @@
     if (!card || !me || card.dataset.deviceId !== me.id) return;
     const action = form.querySelector("input[name=action]");
     if (!action) return;
-    if (action.value === "on") unlock("switched on here");
-    if (action.value === "off" || action.value === "remove") stop();
+    if (action.value === "on") { unlock("switched on here"); stored.set("listening", "1"); }
+    if (action.value === "off" || action.value === "remove") { stored.set("listening", "0"); stop(); }
   }, true);
 
   // Mark this browser before the swapped part is painted (afterSettle comes

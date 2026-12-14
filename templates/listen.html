@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% macro head_actions(can_manage) %}<span class="head-actions"><button class="icon-button" type="button" data-theme-cycle data-current="auto" aria-label="Theme: Auto" title="Theme: Auto"><span data-show="auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</span><span data-show="light">{{ crate::web::pages::icon("sun", 20)|safe }}</span><span data-show="dark">{{ crate::web::pages::icon("moon", 20)|safe }}</span></button>{% if can_manage %}<a class="icon-button" href="/activity" aria-label="Advanced" title="Advanced">{{ crate::web::pages::icon("settings", 20)|safe }}</a>{% endif %}</span>{% endmacro %}
+{% macro head_actions(can_manage) %}<span class="head-actions"><button class="icon-button" type="button" data-theme-cycle aria-label="Theme: Auto" title="Theme: Auto"><span data-show="auto">{{ crate::web::pages::icon("sun-moon", 20)|safe }}</span><span data-show="light">{{ crate::web::pages::icon("sun", 20)|safe }}</span><span data-show="dark">{{ crate::web::pages::icon("moon", 20)|safe }}</span></button>{% if can_manage %}<a class="icon-button" href="/activity" aria-label="Advanced" title="Advanced">{{ crate::web::pages::icon("settings", 20)|safe }}</a>{% endif %}</span>{% endmacro %}
 {% block title %}Listen · Agent Speak{% endblock %}
 {% block body %}
 <div class="phone">

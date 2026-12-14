@@ -849,10 +849,18 @@ dialog.modal .form-actions { justify-content: flex-end; }
 .btn.danger.solid { border-color: var(--danger-solid); background: var(--danger-solid); color: #fff; font-weight: 600; }
 .btn.danger.solid:hover { border-color: color-mix(in srgb, var(--danger-solid) 85%, #000); background: color-mix(in srgb, var(--danger-solid) 85%, #000); color: #fff; }
 /* The header theme button shows the current choice's icon. */
+/* From the root's theme, which theme.js sets before the first paint, so
+   the icon is right from the start. */
 [data-theme-cycle] [data-show] { display: none; }
-[data-theme-cycle][data-current="auto"] [data-show="auto"],
-[data-theme-cycle][data-current="light"] [data-show="light"],
-[data-theme-cycle][data-current="dark"] [data-show="dark"] { display: inline-flex; }
+:root:not([data-theme]) [data-theme-cycle] [data-show="auto"],
+:root[data-theme="light"] [data-theme-cycle] [data-show="light"],
+:root[data-theme="dark"] [data-theme-cycle] [data-show="dark"] { display: inline-flex; }
+
+/* Until Web Awesome has loaded, menus show only their button and pop-ups
+   stay closed, so a page never paints them inline. */
+wa-dropdown:not(:defined) > :not([slot="trigger"]),
+wa-dialog:not(:defined),
+wa-tooltip:not(:defined) { display: none; }
 .pills .pill .icon { margin-right: 6px; vertical-align: -3px; }
 .command-set { display: flex; flex-direction: column; gap: 12px; }
 /* A label with an info icon: the icon centred on the text, not its baseline. */

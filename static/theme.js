@@ -52,7 +52,6 @@
     });
     document.querySelectorAll("[data-theme-cycle]").forEach(function (button) {
       var label = "Theme: " + NAMES[choice];
-      button.dataset.current = choice;
       button.setAttribute("aria-label", label);
       button.title = label;
     });

@@ -58,7 +58,8 @@ Some things still stop the sound:
 - **Pausing from the lock screen or Control Center.** Press play there, or
   open the tab.
 - **Closing the tab, or the browser closing it** to save memory. Open the
-  address again; the phone is still a device and connects by itself.
+  address again; the phone is still a device and connects by itself. If
+  it shows **Resume**, tap it.
 
 A short loss of network doesn't need anything from you: the page reconnects
 on its own.

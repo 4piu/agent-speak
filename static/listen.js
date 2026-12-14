@@ -299,23 +299,59 @@ function listen(root) {
     navigator.mediaSession.playbackState = "playing";
   }
 
-  startButton.addEventListener("click", () => {
+  // Whether this browser listens is one choice for this page and the full
+  // app's Listen button: either one picks it up after switching between
+  // them. Only a tap starts it the first time.
+  function begin(why) {
     wanted = true;
-    note("listen tapped");
+    note(why);
     sentinel();
     keepalive.src = keepAliveWav();
-    // Start both elements on the tap itself, so they're unlocked.
+    // Start both elements at once: on a tap, that unlocks them. Without
+    // one the browser may refuse, and the page asks for a tap to resume.
     speech.srcObject = new MediaStream();
-    play("tap");
+    play(why);
     mediaSession();
     connect();
     follow();
     show();
+  }
+
+  // This device as the server has it: switched off from the full app, a
+  // tap here switches it on again.
+  let me = null;
+  async function whoami() {
+    try {
+      const response = await fetch("/listen/whoami", { credentials: "same-origin", cache: "no-store" });
+      me = response.status === 200 ? await response.json() : null;
+    } catch (_) {}
+  }
+  async function switchOn() {
+    if (!me || me.enabled) return;
+    try {
+      const body = new URLSearchParams({ action: "on" });
+      await fetch("/browsers/" + me.key, { method: "POST", body, credentials: "same-origin", redirect: "manual" });
+    } catch (error) {
+      note("switching on failed: " + error.message);
+    }
+    await whoami();
+    if (me && !me.enabled) note("still switched off");
+  }
+
+  startButton.addEventListener("click", () => {
+    stored.set("listening", "1");
+    begin("listen tapped");
+    switchOn();
+  });
+
+  whoami().then(() => {
+    if (!wanted && me && me.enabled && stored.get("listening", "") === "1") begin("listening again");
   });
 
   // Stop listening: agents see this device as not listening.
   $("stop").addEventListener("click", () => {
     note("stop tapped");
+    stored.set("listening", "0");
     wanted = false;
     clearTimeout(disconnectTimer);
     if (pc) { pc.close(); pc = null; }
