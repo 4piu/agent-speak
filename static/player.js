@@ -1,17 +1,19 @@
 // This browser as a speaker: the app's and the listening page's one
 // player. In the app, the shell around <main> stays put while htmx swaps
 // pages (the listening view among them), so the audio elements, the WebRTC
-// connection and this script live across them. The header's sound button
-// and the listening view both show whether this browser is listening.
-// "Listen" makes it a device (or switches it on, or gives the tap it
-// needs); "Stop" switches it off, as its switch on Devices does.
+// connection and this script live across them. The header's headphones
+// button (a green dot) and the listening view show whether this browser is
+// listening: playing, or not. "Listen" makes it a device (or switches it
+// on, or gives the tap it needs); "Stop listening" switches it off, as its
+// switch on Devices does.
 "use strict";
 
 (function () {
   const speech = document.getElementById("speech");
   const keepalive = document.getElementById("keepalive");
-  // Absent on the listening page of a device that isn't signed in.
-  const soundButton = document.getElementById("sound-button");
+  // The header's way to the listening view; absent on the listening page
+  // of a device that isn't signed in.
+  const listenLink = document.getElementById("listen-link");
   if (!speech || !keepalive) return;
 
   // Saved in this browser only; the same keys as the listening page.
@@ -117,9 +119,9 @@
     return null;
   }
 
-  // ---- The sound button ---------------------------------------------------
-  // "Stop" while this browser is listening and can play; otherwise
-  // "Listen", amber when it's switched on but needs a tap.
+  // ---- Listening, or not ----------------------------------------------------
+  // Playing here: switched on and able to play. Off and "needs a tap" are
+  // the same to the header: not listening, and the listening view says why.
   function listening() {
     return wanted && soundNeed() === null;
   }
@@ -128,14 +130,11 @@
     if (paused && pausedSince === null) pausedSince = Date.now();
     if (!paused) pausedSince = null;
     const on = listening();
-    if (soundButton) {
-      soundButton.hidden = !known;
-      soundButton.setAttribute("aria-pressed", String(on));
-      soundButton.classList.toggle("paused", wanted && !on);
-      soundButton.querySelector("[data-sound-play]").hidden = on;
-      soundButton.querySelector("[data-sound-stop]").hidden = !on;
-      soundButton.querySelector("[data-sound-label]").textContent = on ? "Stop" : "Listen";
-      soundButton.title = on ? "Stop listening" : "Listen in this browser";
+    if (listenLink) {
+      const label = on ? "Listen page: listening" : "Listen page";
+      listenLink.classList.toggle("on", on);
+      listenLink.setAttribute("aria-label", label);
+      listenLink.title = label;
     }
     showView();
     follow();
@@ -382,17 +381,11 @@
     navigator.mediaSession.playbackState = "playing";
   }
 
-  if (soundButton) soundButton.addEventListener("click", async () => {
-    if (listening()) {
-      await stopHere("switched off");
-      refreshMain();
-    } else if (wanted) {
-      unlock("sound button");
-      play("sound button");
-      show();
-    } else {
-      await switchOn();
-    }
+  // Opening the listening view is a tap: one that needs it plays again.
+  if (listenLink) listenLink.addEventListener("click", () => {
+    if (!wanted || soundNeed() === null) return;
+    unlock("listen page opened");
+    play("listen page opened");
   });
 
   // The system pausing the speech element means another app took the sound

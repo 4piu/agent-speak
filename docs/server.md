@@ -11,7 +11,8 @@ agent-speak serve --http 127.0.0.1:8787 --web
 
 Open <http://127.0.0.1:8787>. It starts on the listen page, which plays
 speech in this browser; its gear button opens everything else, and the
-headphones button there brings you back. The first time, you're signed in
+headphones button there brings you back, with a green dot while this
+browser is listening. The first time, you're signed in
 automatically, there's one workspace, *Default*, and a setup guide on
 **Activity** walks you through adding a device and an agent.
 
@@ -24,7 +25,8 @@ own address for agents. **New workspace…** adds one. Every tab below shows the
 current workspace.
 
 - **Activity**: what's playing now and what played recently, with
-  **Stop all**. **See all** opens the full history.
+  **Stop all**, which stops what's playing and waiting on every device.
+  **See all** opens the full history.
 - **Devices**: where this workspace's agents play, in the order used when an
   agent names no device. Drag a device to change the order. **Add device**
   adds one of your other devices; **Connect device…** pairs a phone or plays
