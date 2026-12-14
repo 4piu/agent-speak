@@ -148,7 +148,8 @@
   const byId = (id) => document.getElementById(id);
   let playedHere = false; // sound has played since this page loaded
   function showView() {
-    if (!byId("listen")) return;
+    // Until the server has said which device this is, no step is drawn.
+    if (!byId("listen") || !known) return;
     const need = soundNeed();
     // Until the first tap the browser may refuse to play: offer Start.
     const first = wanted && need === "tap" && !playedHere;
@@ -277,6 +278,7 @@
     lostToOtherApp = false;
     playRefused = false;
     pausedSince = null;
+    playedHere = true; // a tap: the browser lets this page play
     sentinel();
     if (!keepalive.getAttribute("src")) keepalive.src = keepAliveWav();
     if (!speech.srcObject) speech.srcObject = new MediaStream();

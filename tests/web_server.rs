@@ -870,7 +870,7 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     let (_, _, page) = get("/listen", &phone);
     assert!(page.contains("data-device=\"phone\""), "{page}");
     assert!(
-        page.contains(">tag: pocket<") && page.contains("Start listening"),
+        page.contains(">tag: pocket<") && page.contains(r#"id="start""#),
         "{page}"
     );
 

@@ -10,8 +10,10 @@
 {% call head_actions(can_manage, back) %}{% endcall %}
 </header>
 
-<div class="phone-step" id="start-step">
-<div class="stage"><button class="big-circle" type="button" id="start">{{ crate::web::pages::icon("volume", 44)|safe }}<span>Start listening</span></button></div>
+{# Every step starts hidden; player.js shows the one that fits, so a
+   page switch never paints the wrong one first. #}
+<div class="phone-step" id="start-step" hidden>
+<div class="stage"><button class="big-circle" type="button" id="start">{{ crate::web::pages::icon("volume", 44)|safe }}<span>Listen</span></button></div>
 </div>
 
 <div class="phone-step" id="listening-step" hidden>
