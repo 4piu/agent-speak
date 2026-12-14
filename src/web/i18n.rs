@@ -31,7 +31,14 @@ static_loader! {
 }
 
 /// The languages the pages speak: tag, and its name in itself.
-pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("zh-CN", "简体中文")];
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("es", "Español"),
+    ("fr", "Français"),
+    ("ja", "日本語"),
+    ("ru", "Русский"),
+    ("zh-CN", "简体中文"),
+];
 
 /// The cookie the language menu sets; absent, the browser's language.
 pub const COOKIE: &str = "lang";
@@ -148,6 +155,10 @@ pub fn message_keys(tag: &str) -> Vec<String> {
 /// The message files' sources, for [`message_keys`] and the tests.
 pub const SOURCES: &[(&str, &str)] = &[
     ("en", include_str!("../../locales/en/main.ftl")),
+    ("es", include_str!("../../locales/es/main.ftl")),
+    ("fr", include_str!("../../locales/fr/main.ftl")),
+    ("ja", include_str!("../../locales/ja/main.ftl")),
+    ("ru", include_str!("../../locales/ru/main.ftl")),
     ("zh-CN", include_str!("../../locales/zh-CN/main.ftl")),
 ];
 
@@ -266,7 +277,7 @@ mod tests {
         assert_eq!(with(None, Some("de-DE,zh;q=0.5,en;q=0.4")), "zh-CN");
         assert_eq!(with(None, Some("en-GB,zh;q=0.9")), "en");
         assert_eq!(with(None, Some("zh;q=0.2,en;q=0.9")), "en");
-        assert_eq!(with(None, Some("de, fr")), "en");
+        assert_eq!(with(None, Some("de, it")), "en");
         assert_eq!(with(Some("lang=en"), Some("zh-CN")), "en");
         assert_eq!(with(Some("x=1; lang=zh-CN"), Some("en")), "zh-CN");
         assert_eq!(
@@ -274,6 +285,11 @@ mod tests {
             "zh-CN",
             "an unknown choice is ignored"
         );
+        assert_eq!(with(None, Some("es-419,es;q=0.9")), "es");
+        assert_eq!(with(None, Some("fr-CA")), "fr");
+        assert_eq!(with(None, Some("ja-JP,ja;q=0.9,en;q=0.8")), "ja");
+        assert_eq!(with(None, Some("ru-RU,ru;q=0.9")), "ru");
+        assert_eq!(with(None, Some("de-DE,fr;q=0.5")), "fr");
     }
 
     /// Every message the pages, the server and the page scripts look up by
@@ -339,6 +355,71 @@ mod tests {
         }
         assert!(found > 300, "only {found} lookups found");
         assert!(missing.is_empty(), "no English message for {missing:#?}");
+    }
+
+    /// The values a language's message names (`{ $count }`), sorted.
+    fn variables(tag: &str, key: &str) -> Vec<String> {
+        let source = SOURCES
+            .iter()
+            .find(|(language, _)| *language == tag)
+            .unwrap()
+            .1;
+        let lines: Vec<&str> = source.lines().collect();
+        // The message: its line and the indented lines under it.
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with(&format!("{key} =")))
+            .unwrap();
+        let body: String = std::iter::once(lines[at])
+            .chain(
+                lines[at + 1..]
+                    .iter()
+                    .copied()
+                    .take_while(|line| line.starts_with(' ')),
+            )
+            .collect();
+        let mut names: Vec<String> = body
+            .split('$')
+            .skip(1)
+            .map(|part| {
+                part.chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect()
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Every message formats in every language with the values the code
+    /// gives it (English's), as numbers so plural forms are chosen too: a
+    /// misspelled value or a slip in a message file would otherwise show
+    /// the bare key, or English, on the page.
+    #[test]
+    fn every_message_formats_in_every_language() {
+        let mut broken = Vec::new();
+        for (tag, _) in SOURCES {
+            let language = identifier(tag);
+            for key in message_keys(tag) {
+                let names = variables("en", &key);
+                for number in [0, 1, 2, 3, 5, 11, 21, 22] {
+                    let args: HashMap<_, _> = names
+                        .iter()
+                        .map(|name| (Cow::Owned(name.clone()), FluentValue::from(number)))
+                        .collect();
+                    // In this language alone: no falling back to English.
+                    if LOCALES
+                        .lookup_single_language(&language, &key, Some(&args))
+                        .is_err()
+                    {
+                        broken.push(format!("{tag} {key}"));
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(broken.is_empty(), "these don't format: {broken:#?}");
     }
 
     /// Every language has every message English has, so no page shows a

@@ -633,3 +633,15 @@ settings-server = 服务器
 settings-network = 网络
 settings-appearance = 外观
 appearance-summary = 主题和语言，仅限此浏览器
+
+## Engines, devices and uploads
+error-device-name-taken = “{ $name }”已是某个设备的名称。
+error-device-not-saved = 设备未能保存。
+error-engine-not-installed = { $engine } 未安装。
+error-os-cant-speak = 系统默认语音无法朗读。请选择一个引擎。
+error-voice-not-offered = 该语音不可用。
+error-no-voices = 此引擎没有已安装的语音。
+error-choose-engine = 请先选择一个引擎。
+error-voice-in-use = { $name } 正被 { $names } 使用。
+upload-note = WAV、MP3、FLAC 或 Ogg，每个最长 { $seconds } 秒、最大 { $megabytes } MB。选择文件夹会添加其中所有声音。也可以把文件或文件夹拖到音效板上。
+unit-seconds = 秒

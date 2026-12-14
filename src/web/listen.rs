@@ -181,7 +181,7 @@ impl ListenState {
         let (ids, labels) = self.names_in_use(user).await;
         let wanted = label.to_lowercase();
         if ids.iter().any(|id| id.to_lowercase() == wanted) || labels.contains(&wanted) {
-            return Err(format!("“{label}” is already the name of a device"));
+            return Err(crate::t1("error-device-name-taken", "name", label.clone()));
         }
         let mut used: std::collections::HashSet<String> = ids.into_iter().collect();
         let name = crate::devices::unique_device_alias(&label, used.len() + 1, &mut used);
@@ -195,7 +195,7 @@ impl ListenState {
                 .add_named_browser_device(&name, label.as_deref(), &tags)
         })
         .await
-        .map_err(|_| "the device wasn't saved".to_owned())?;
+        .map_err(|_| crate::t("error-device-not-saved"))?;
         match created {
             Ok((device, credential)) => Ok((device, set_device_cookie(credential.expose(), https))),
             Err(
@@ -205,7 +205,7 @@ impl ListenState {
             ) => Err(error.to_string()),
             Err(error) => {
                 tracing::warn!(%error, "device not saved");
-                Err("the device wasn't saved".into())
+                Err(crate::t("error-device-not-saved"))
             }
         }
     }

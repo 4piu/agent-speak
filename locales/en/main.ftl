@@ -678,3 +678,15 @@ settings-server = Server
 settings-network = Network
 settings-appearance = Appearance
 appearance-summary = Theme and language, for this browser
+
+## Engines, devices and uploads
+error-device-name-taken = “{ $name }” is already the name of a device.
+error-device-not-saved = The device wasn't saved.
+error-engine-not-installed = { $engine } isn't installed.
+error-os-cant-speak = OS default can't speak. Choose an engine.
+error-voice-not-offered = That voice isn't offered.
+error-no-voices = This engine has no voices installed.
+error-choose-engine = Choose an engine first.
+error-voice-in-use = { $name } is used by { $names }.
+upload-note = WAV, MP3, FLAC or Ogg, up to { $seconds } s and { $megabytes } MB each. A folder adds every sound in it. You can also drop files or a folder on the board.
+unit-seconds = s

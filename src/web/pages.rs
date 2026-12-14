@@ -2784,8 +2784,7 @@ impl InstalledVoices {
             current: current == *slug,
         }));
         let Some(chosen) = chosen else {
-            let note =
-                (!os.available).then(|| "OS default can't speak. Choose an engine.".to_owned());
+            let note = (!os.available).then(|| crate::t("error-os-cant-speak"));
             return (os_label, engines, String::new(), Vec::new(), note);
         };
         let Some((_, name, voices)) = self.0.iter().find(|(slug, ..)| *slug == chosen.engine)
@@ -3283,14 +3282,18 @@ fn chosen_voice(
         .and_then(|engines| engines.version(engine))
         .is_some();
     if !installed {
-        return Err(format!("{engine} isn't installed"));
+        return Err(crate::t1(
+            "error-engine-not-installed",
+            "engine",
+            engine.to_owned(),
+        ));
     }
     let voices = crate::engines::voices(engine)?;
     let voice = match voice {
         Some(voice) if voices.iter().any(|offered| offered.id == voice) => voice,
-        Some(_) => return Err("that voice isn't offered".into()),
+        Some(_) => return Err(crate::t("error-voice-not-offered")),
         None => crate::engines::default_voice(engine, &voices)
-            .ok_or("this engine has no voices installed")?,
+            .ok_or_else(|| crate::t("error-no-voices"))?,
     };
     Ok(crate::store::WorkspaceVoice {
         engine: engine.to_owned(),
@@ -3387,7 +3390,7 @@ async fn change_workspace(
             "voice" => {
                 let chosen = match (form.engine.as_deref(), form.voice) {
                     (Some(PROFILE_ENGINE), _) if !os_default_available => {
-                        return Err(StoreError::Refused("OS default can't speak".into()));
+                        return Err(StoreError::Refused(crate::t("error-os-cant-speak")));
                     }
                     (Some(PROFILE_ENGINE), _) => None,
                     (Some(engine), voice) => {
@@ -3397,7 +3400,7 @@ async fn change_workspace(
                         let engine = workspace
                             .info()?
                             .voice
-                            .ok_or_else(|| StoreError::Refused("choose an engine first".into()))?
+                            .ok_or_else(|| StoreError::Refused(crate::t("error-choose-engine")))?
                             .engine;
                         Some(chosen_voice(&engine, Some(voice)).map_err(StoreError::Refused)?)
                     }
@@ -4695,9 +4698,12 @@ async fn pocket_remove_voice(
             &state,
             &Who::of(&session, &headers),
             "engines".into(),
-            Some(EngineEdit::Pocket(Some(format!(
-                "{name} is used by {}.",
-                users.join(", ")
+            Some(EngineEdit::Pocket(Some(crate::t2(
+                "error-voice-in-use",
+                "name",
+                name.clone(),
+                "names",
+                users.join(", "),
             )))),
             StatusCode::CONFLICT,
         )
@@ -5578,10 +5584,12 @@ fn board_cards(boards: Vec<crate::store::Soundboard>, query: &SoundsQuery) -> Ve
 /// The Upload button's info: formats and the server's limits.
 fn upload_note() -> String {
     let server = crate::web::settings::server();
-    format!(
-        "WAV, MP3, FLAC or Ogg, up to {} s and {} MB each. A folder adds every sound in it. You can also drop files or a folder on the board.",
+    crate::t2(
+        "upload-note",
+        "seconds",
         server.upload_seconds(),
-        server.upload_bytes() / (1024 * 1024)
+        "megabytes",
+        server.upload_bytes() / (1024 * 1024),
     )
 }
 
