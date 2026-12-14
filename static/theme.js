@@ -20,6 +20,14 @@ window.say = function (key, values) {
   });
 };
 
+// The page's language for dates and times, with the digits the server
+// writes (0–9) also where the language's own default differs (Arabic).
+window.say.locale = function () {
+  var language = document.documentElement.lang;
+  if (!language) return undefined;
+  return /^ar\b/.test(language) ? language + "-u-nu-latn" : language;
+};
+
 // The language menu: saved in a cookie the server reads; empty follows the
 // browser. The page loads again in the new language.
 document.addEventListener("change", function (event) {

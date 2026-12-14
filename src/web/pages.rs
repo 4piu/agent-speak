@@ -642,8 +642,14 @@ pub fn icon(name: &str, size: u32) -> String {
         _ => "",
     };
     let stroke = if name == "stop" { "2.6" } else { "2" };
+    // Icons that point a way are mirrored on right-to-left pages.
+    let class = if matches!(name, "chevron-left" | "chevron-right" | "log-out") {
+        "icon flip"
+    } else {
+        "icon"
+    };
     format!(
-        r#"<svg class="icon" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{body}</svg>"#
+        r#"<svg class="{class}" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{body}</svg>"#
     )
 }
 

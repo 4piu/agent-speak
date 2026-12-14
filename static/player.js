@@ -335,7 +335,7 @@
     if (speaking || minutes < 1) return say("just-now");
     if (minutes >= 60) return say("over-an-hour-ago");
     try {
-      return new Intl.RelativeTimeFormat(document.documentElement.lang || undefined, { style: "short" }).format(-minutes, "minute");
+      return new Intl.RelativeTimeFormat(say.locale(), { style: "short" }).format(-minutes, "minute");
     } catch (_) {
       return say("minutes-ago", { minutes });
     }

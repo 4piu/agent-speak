@@ -23,22 +23,43 @@ static_loader! {
     static LOCALES = {
         locales: "./locales",
         fallback_language: "en",
-        // No Unicode isolation marks around arguments: they show in HTML
-        // attributes and copied text. (Right-to-left languages will need
-        // them back, where an argument's direction can differ.)
-        customise: |bundle| bundle.set_use_isolating(false),
+        // Unicode isolation marks around values only in right-to-left
+        // languages, where a value ("Kitchen iPad") runs the other way and
+        // would otherwise reorder the words around it; elsewhere they'd
+        // only be invisible extras in attributes and copied text.
+        customise: |bundle| {
+            let rtl = bundle
+                .locales
+                .first()
+                .is_some_and(|language| RIGHT_TO_LEFT.contains(&language.language.as_str()));
+            bundle.set_use_isolating(rtl)
+        },
     };
 }
 
 /// The languages the pages speak: tag, and its name in itself.
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
+    ("ar", "العربية"),
     ("es", "Español"),
     ("fr", "Français"),
     ("ja", "日本語"),
     ("ru", "Русский"),
     ("zh-CN", "简体中文"),
 ];
+
+/// The languages (of [`LANGUAGES`]) written right to left.
+pub const RIGHT_TO_LEFT: &[&str] = &["ar"];
+
+/// The current page's writing direction, for `<html dir>`.
+pub fn direction() -> &'static str {
+    let language = current().split('-').next().unwrap_or_default();
+    if RIGHT_TO_LEFT.contains(&language) {
+        "rtl"
+    } else {
+        "ltr"
+    }
+}
 
 /// The cookie the language menu sets; absent, the browser's language.
 pub const COOKIE: &str = "lang";
@@ -155,6 +176,7 @@ pub fn message_keys(tag: &str) -> Vec<String> {
 /// The message files' sources, for [`message_keys`] and the tests.
 pub const SOURCES: &[(&str, &str)] = &[
     ("en", include_str!("../../locales/en/main.ftl")),
+    ("ar", include_str!("../../locales/ar/main.ftl")),
     ("es", include_str!("../../locales/es/main.ftl")),
     ("fr", include_str!("../../locales/fr/main.ftl")),
     ("ja", include_str!("../../locales/ja/main.ftl")),
@@ -290,6 +312,29 @@ mod tests {
         assert_eq!(with(None, Some("ja-JP,ja;q=0.9,en;q=0.8")), "ja");
         assert_eq!(with(None, Some("ru-RU,ru;q=0.9")), "ru");
         assert_eq!(with(None, Some("de-DE,fr;q=0.5")), "fr");
+        assert_eq!(with(None, Some("ar-EG,ar;q=0.9")), "ar");
+    }
+
+    /// Arabic pages run right to left, the rest left to right; Arabic
+    /// sets each inserted value apart so a Latin name keeps the words
+    /// around it in order, while other languages carry no invisible marks.
+    #[test]
+    fn arabic_runs_right_to_left() {
+        let name = "Kitchen iPad";
+        let in_arabic = LANGUAGE.sync_scope(("ar", true), || {
+            (direction(), t1("remove-named-question", "name", name))
+        });
+        assert_eq!(in_arabic.0, "rtl");
+        assert!(
+            in_arabic.1.contains(&format!("\u{2068}{name}\u{2069}")),
+            "{}",
+            in_arabic.1
+        );
+        let in_french = LANGUAGE.sync_scope(("fr", true), || {
+            (direction(), t1("remove-named-question", "name", name))
+        });
+        assert_eq!(in_french.0, "ltr");
+        assert!(in_french.1.contains(name) && !in_french.1.contains('\u{2068}'));
     }
 
     /// Every message the pages, the server and the page scripts look up by

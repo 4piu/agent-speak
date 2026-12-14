@@ -1291,7 +1291,7 @@ fn the_web_ui_pages_and_their_actions() {
         "{}",
         chinese.1
     );
-    assert!(chinese.2.contains(r#"<html lang="zh-CN">"#) && chinese.2.contains(">设备<"));
+    assert!(chinese.2.contains(r#"<html lang="zh-CN" dir="ltr">"#) && chinese.2.contains(">设备<"));
     assert!(
         chinese.2.contains(r#""show-all":"#),
         "the scripts' messages"
@@ -1306,7 +1306,20 @@ fn the_web_ui_pages_and_their_actions() {
         ],
         "",
     );
-    assert!(chosen.2.contains(r#"<html lang="en">"#) && chosen.2.contains(">Devices<"));
+    assert!(chosen.2.contains(r#"<html lang="en" dir="ltr">"#) && chosen.2.contains(">Devices<"));
+    // Arabic pages run right to left.
+    let arabic = exchange(
+        port,
+        "GET",
+        "/devices",
+        &[("Cookie", session.as_str()), ("Accept-Language", "ar")],
+        "",
+    );
+    assert!(
+        arabic.2.contains(r#"<html lang="ar" dir="rtl">"#),
+        "{}",
+        arabic.2
+    );
 
     // One app: every page has the shell (boosted navigation that swaps only
     // #app-main, the player and its audio elements, Stop all); the phone

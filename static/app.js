@@ -8,7 +8,7 @@ function localTimes(root) {
   const sameDay = (a, b) => a.toDateString() === b.toDateString();
   const yesterday = new Date(now.getTime() - 86400000);
   // In the page's language, as its words are.
-  const language = document.documentElement.lang || undefined;
+  const language = say.locale();
   const clock = (date) => date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" }).replace(/\s/g, "\u00a0");
   const day = (date) => date.toLocaleDateString(language, { day: "numeric", month: "short" });
   for (const element of root.querySelectorAll("time[data-format]")) {
@@ -94,11 +94,13 @@ document.addEventListener("click", (event) => {
     }
     return false;
   }
-  // The tab a swipe of `dx` goes to: right to left is the next one.
+  // The tab a swipe of `dx` goes to: toward the start is the next one
+  // (right to left; left to right on right-to-left pages).
   function tabFor(dx) {
     const links = [...document.querySelectorAll(".app-nav a")];
     const at = links.findIndex((each) => each.getAttribute("aria-current") === "page");
-    return at < 0 ? null : links[at + (dx < 0 ? 1 : -1)] || null;
+    const forward = document.documentElement.dir === "rtl" ? dx > 0 : dx < 0;
+    return at < 0 ? null : links[at + (forward ? 1 : -1)] || null;
   }
   function settle(page) {
     page.style.transition = calm.matches ? "" : `transform .25s ${EASE}, opacity .25s`;
@@ -938,7 +940,8 @@ document.addEventListener("change", (event) => {
 // updates the fade: bringing the tab back then would fight the user's drag.
 function navFade() {
   const nav = document.querySelector(".app-nav");
-  nav?.classList.toggle("at-end", nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 2);
+  // Right to left, scrollLeft runs from 0 down to minus the overflow.
+  nav?.classList.toggle("at-end", Math.abs(nav.scrollLeft) + nav.clientWidth >= nav.scrollWidth - 2);
 }
 let shownTab = null;
 function showCurrentTab() {
@@ -948,9 +951,13 @@ function showCurrentTab() {
   const changed = current?.getAttribute("href") !== shownTab;
   shownTab = current?.getAttribute("href") ?? null;
   if (changed && current && nav.scrollWidth > nav.clientWidth) {
-    const left = current.offsetLeft - nav.offsetLeft;
-    if (left + current.offsetWidth > nav.scrollLeft + nav.clientWidth || left < nav.scrollLeft) {
-      nav.scrollLeft = left - 16;
+    // On screen, so it holds either way the tabs run: the tab ends up
+    // 16px from the row's start.
+    const row = nav.getBoundingClientRect(), tab = current.getBoundingClientRect();
+    if (tab.left < row.left || tab.right > row.right) {
+      nav.scrollLeft += document.documentElement.dir === "rtl"
+        ? tab.right - (row.right - 16)
+        : tab.left - (row.left + 16);
     }
   }
   navFade();
