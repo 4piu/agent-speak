@@ -32,13 +32,13 @@
   --accent-ring: #e1eaf8;
   --accent-faint: #f3f7fd;
   /* The listening view's round button and card: pale in light, solid in dark. */
-  --hero-bg: #e3edfc;
-  --hero-hover: #d5e4fa;
-  --hero-ink: #174a96;
-  --hero-soft: rgba(23, 74, 150, .72);
-  --hero-ring: #f0f5fd;
-  --hero-bar: #2f6fd0;
-  --hero-bar-idle: rgba(47, 111, 208, .3);
+  --hero-bg: #c6daf7;
+  --hero-hover: #b6cef3;
+  --hero-ink: #123f80;
+  --hero-soft: rgba(18, 63, 128, .75);
+  --hero-ring: #e1eaf8;
+  --hero-bar: #1f5fbf;
+  --hero-bar-idle: rgba(31, 95, 191, .35);
   --danger-border: #e8b4b0;
   --danger-text: #9b1f18;
   --danger-solid: #b3261e;
@@ -666,7 +666,7 @@ a.wide-button:hover { color: var(--text); }
 .now-dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
 /* The bars: player.js sets their heights from the sound while it plays;
    still, they rest as dots (or, with reduced motion, a fixed level). */
-.bars { display: flex; align-items: flex-end; justify-content: space-between; gap: 3px; height: 40px; }
+.bars { display: flex; align-items: flex-end; gap: 4px; height: 40px; }
 .bars span { flex: none; width: 5px; height: 5px; border-radius: 3px; background: var(--hero-bar-idle); transition: height .3s, background-color .3s; }
 .bars.live span { transition: background-color .3s; }
 .now-card.speaking .bars span { background: var(--hero-bar); height: 16px; }
