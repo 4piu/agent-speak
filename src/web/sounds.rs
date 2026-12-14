@@ -286,4 +286,20 @@ mod tests {
         );
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }
+
+    /// Older Windows sounds are often ADPCM-compressed WAV; they upload
+    /// like any other WAV.
+    #[test]
+    fn an_adpcm_wav_is_accepted() {
+        let folder = tempfile::tempdir().unwrap();
+        let stored = store(
+            folder.path(),
+            include_bytes!("../../tests/fixtures/tone-adpcm.wav"),
+            1 << 20,
+            None,
+        )
+        .unwrap();
+        assert!(stored.file.ends_with(".wav"));
+        assert!((450..=550).contains(&stored.duration_ms), "{stored:?}");
+    }
 }

@@ -2037,10 +2037,11 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
         .0,
         303
     );
-    // An upload is checked; a refusal says why and keeps nothing.
+    // An upload is checked; a refusal says why and keeps nothing. A new
+    // sound is last, so the board opens on its last page.
     let answer = upload("/sounds/build-alerts/upload", "chime.wav", &test_wav(1));
     assert!(
-        answer.contains("location: /sounds?open=build-alerts#"),
+        answer.contains("location: /sounds?open=build-alerts&page=last#"),
         "{answer}"
     );
     let answer = upload("/sounds/build-alerts/upload", "notes.txt", b"not audio");
@@ -2058,6 +2059,19 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
     .2;
     assert!(
         page.contains("build-finished") && page.contains("Sound · 0:01"),
+        "{page}"
+    );
+    // Delete board asks first; the pop-up says how many items go with it.
+    let page = exchange(
+        port,
+        "GET",
+        "/sounds?open=build-alerts&delete=build-alerts",
+        &[("Cookie", session.as_str())],
+        "",
+    )
+    .2;
+    assert!(
+        page.contains("Delete Build alerts?") && page.contains("items are deleted too"),
         "{page}"
     );
     // Several files at once: the page names those not added, and why.

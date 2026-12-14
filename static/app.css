@@ -903,6 +903,8 @@ main { overflow-wrap: anywhere; }
 .panel-group > .group-label { font-size: 14px; font-weight: 500; }
 /* Sounds: a board's items, with play, edit and remove */
 .sound-items { margin: 0; padding: 0; list-style: none; }
+.pager { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.pager span.icon-btn { opacity: .35; }
 .sound-item { padding: 10px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
 .sound-item:first-child { border-top: 0; padding-top: 0; }
 .sound-line { display: flex; align-items: center; gap: 12px; font-size: 14px; }

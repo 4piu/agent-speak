@@ -320,13 +320,14 @@ document.addEventListener("toggle", (event) => {
   if (popup && current) popup.scrollTop = current.offsetTop - popup.clientHeight / 2 + current.offsetHeight / 2;
 }, true);
 
-// A pop-up the server opened (Settings › Engines › Remove); Esc or a
+// A pop-up the server opened (Settings › Engines › Remove, Sounds ›
+// Delete board); Esc or a
 // backdrop click goes back to the page it came from.
 function openDialogs(root) {
   root.querySelectorAll("dialog[data-open]").forEach((dialog) => {
     if (dialog.open) return;
     dialog.showModal();
-    const close = dialog.querySelector('a.btn[href^="/settings"]');
+    const close = dialog.querySelector('a.btn[data-close], a.btn[href^="/settings"]');
     const leave = () => { if (close) location.href = close.href; };
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); leave(); });
     dialog.addEventListener("click", (event) => { if (event.target === dialog) leave(); });
@@ -452,7 +453,7 @@ document.addEventListener("change", async (event) => {
       if (code) skipped.push({ name: file.name.replaceAll(",", " "), code });
     }
     const board = url.split("/")[2];
-    const next = new URLSearchParams({ open: board });
+    const next = new URLSearchParams({ open: board, page: "last" });
     if (folder && !files.length) {
       const name = (chosen[0].webkitRelativePath || "").split("/")[0] || "That folder";
       skipped.push({ name, code: "format" });

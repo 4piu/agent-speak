@@ -7,7 +7,7 @@
 
 {% for board in boards %}
 <details class="fold-card" id="board-{{ board.slug }}"{% if board.open %} open{% endif %}>
-<summary><span class="tile large">{{ crate::web::pages::icon("audio-lines", 20)|safe }}</span><span class="two"><span class="ws-title inline-edit"><strong data-name>{{ board.name }}</strong><button class="icon-btn small" type="button" data-edit-name aria-label="Rename {{ board.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button><form class="inline-rename" method="post" action="/sounds/{{ board.slug }}/rename"><input class="inline-field" name="name" required maxlength="64" value="{{ board.name }}" data-saved="{{ board.name }}" aria-label="Name of {{ board.name }}"></form></span><span>{{ board.summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
+<summary><span class="tile large">{{ crate::web::pages::icon("audio-lines", 20)|safe }}</span><span class="two"><span class="ws-title inline-edit"><strong data-name>{{ board.name }}</strong><button class="icon-btn small" type="button" data-edit-name aria-label="Rename {{ board.name }}" title="Rename">{{ crate::web::pages::icon("pencil", 15)|safe }}</button><form class="inline-rename" method="post" action="/sounds/{{ board.slug }}/rename">{% if let Some(pager) = board.pager %}<input type="hidden" name="page" value="{{ pager.page }}">{% endif %}<input class="inline-field" name="name" required maxlength="64" value="{{ board.name }}" data-saved="{{ board.name }}" aria-label="Name of {{ board.name }}"></form></span><span>{{ board.summary }}</span></span><span class="chevron">{{ crate::web::pages::icon("chevron-down", 18)|safe }}</span></summary>
 <div class="fold-body">
 {% if board.items.is_empty() %}<p class="note">No items yet.</p>{% else %}
 <ul class="sound-items" aria-label="Items in {{ board.name }}">
@@ -16,15 +16,20 @@
 <form method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/play" hx-post="/sounds/{{ board.slug }}/items/{{ item.slug }}/play" hx-target="#play-result-{{ board.slug }}" hx-select="unset" hx-swap="innerHTML" hx-disabled-elt="find button"><button class="play-btn" type="submit" aria-label="Play {{ item.name }}" title="Play">{{ crate::web::pages::icon("play", 16)|safe }}</button></form>
 <span class="two"><span>{{ item.name }} <span class="mono id">{{ item.slug }}</span></span><span>{{ item.detail }}</span></span>
 <button class="icon-btn small" type="button" data-expand="edit-{{ item.slug }}" aria-controls="edit-{{ item.slug }}" aria-expanded="false" aria-label="Edit {{ item.name }}" title="Edit">{{ crate::web::pages::icon("pencil", 16)|safe }}</button>
-<form method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/remove"><button class="icon-btn small" type="submit" aria-label="Remove {{ item.name }}" title="Remove">{{ crate::web::pages::icon("trash", 16)|safe }}</button></form>
+<form method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/remove">{% if let Some(pager) = board.pager %}<input type="hidden" name="page" value="{{ pager.page }}">{% endif %}<button class="icon-btn small" type="submit" aria-label="Remove {{ item.name }}" title="Remove">{{ crate::web::pages::icon("trash", 16)|safe }}</button></form>
 </div>
-<form class="sound-panel" id="edit-{{ item.slug }}" method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/edit" hidden>
+<form class="sound-panel" id="edit-{{ item.slug }}" method="post" action="/sounds/{{ board.slug }}/items/{{ item.slug }}/edit" hidden>{% if let Some(pager) = board.pager %}<input type="hidden" name="page" value="{{ pager.page }}">{% endif %}
 <label class="panel-field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" value="{{ item.name }}"></label>
 {% if let Some(text) = item.phrase %}<label class="panel-field"><span class="label">Phrase</span><input class="text-field" name="text" required maxlength="1000" value="{{ text }}"></label>{% endif %}
 <div class="inline-edit"><button class="btn quiet" type="button" data-expand="edit-{{ item.slug }}">Cancel</button><button class="btn primary" type="submit">Save</button></div>
 </form>
 </li>{% endfor %}
 </ul>{% endif %}
+{% if let Some(pager) = board.pager %}<nav class="pager" aria-label="Pages of {{ board.name }}">
+{% if pager.page > 1 %}<a class="icon-btn small" href="/sounds?open={{ board.slug }}&amp;page={{ pager.page - 1 }}#board-{{ board.slug }}" aria-label="Previous page" title="Previous">{{ crate::web::pages::icon("chevron-left", 16)|safe }}</a>{% else %}<span class="icon-btn small" aria-hidden="true">{{ crate::web::pages::icon("chevron-left", 16)|safe }}</span>{% endif %}
+<span class="note">{{ pager.first }}–{{ pager.last }} of {{ pager.total }}</span>
+{% if pager.page < pager.pages %}<a class="icon-btn small" href="/sounds?open={{ board.slug }}&amp;page={{ pager.page + 1 }}#board-{{ board.slug }}" aria-label="Next page" title="Next">{{ crate::web::pages::icon("chevron-right", 16)|safe }}</a>{% else %}<span class="icon-btn small" aria-hidden="true">{{ crate::web::pages::icon("chevron-right", 16)|safe }}</span>{% endif %}
+</nav>{% endif %}
 <form class="sound-panel" id="add-{{ board.slug }}" method="post" action="/sounds/{{ board.slug }}/phrase" aria-label="Add a phrase" hidden>
 <label class="panel-field"><span class="label">Name</span><input class="text-field" name="name" required maxlength="64" placeholder="e.g. Tests failed"></label>
 <label class="panel-field"><span class="label">Phrase</span><input class="text-field" name="text" required maxlength="1000" placeholder="e.g. Tests failed. Take a look."></label>
@@ -37,8 +42,17 @@
 <span class="info" title="{{ upload_note }}" aria-label="About uploads" tabindex="0">{{ crate::web::pages::icon("info", 18)|safe }}</span>
 <span class="test-result" id="play-result-{{ board.slug }}" role="status"></span>
 <span class="spacer"></span>
-<form method="post" action="/sounds/{{ board.slug }}/delete"><button class="btn danger" type="submit">{{ crate::web::pages::icon("trash", 16)|safe }}Delete board</button></form>
+<a class="btn danger" href="/sounds?open={{ board.slug }}&amp;delete={{ board.slug }}#board-{{ board.slug }}">{{ crate::web::pages::icon("trash", 16)|safe }}Delete board</a>
 </div>
+{% if board.confirm_delete %}
+<dialog class="modal" data-open aria-labelledby="delete-{{ board.slug }}">
+<form method="post" action="/sounds/{{ board.slug }}/delete">
+<h3 id="delete-{{ board.slug }}">Delete {{ board.name }}?</h3>
+<p>{% if board.count == 0 %}It's empty.{% else if board.count == 1 %}Its 1 item is deleted too.{% else %}Its {{ board.count }} items are deleted too.{% endif %}</p>
+<div class="form-actions"><button class="btn danger" type="submit">Delete</button><a class="btn" href="/sounds?open={{ board.slug }}#board-{{ board.slug }}" data-close>Cancel</a></div>
+</form>
+</dialog>
+{% endif %}
 </div>
 </details>
 {% endfor %}

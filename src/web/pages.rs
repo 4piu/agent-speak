@@ -4563,8 +4563,48 @@ pub struct BoardCard {
     pub slug: String,
     pub name: String,
     pub summary: String,
+    /// Its items over several pages: which one shows.
+    pub pager: Option<Pager>,
+    /// The Delete board pop-up is open.
+    pub confirm_delete: bool,
+    /// Items, for the Delete board pop-up.
+    pub count: usize,
     pub open: bool,
     pub items: Vec<SoundRow>,
+}
+
+/// Items shown per page of a soundboard.
+const SOUNDS_PER_PAGE: usize = 25;
+
+/// One page of a board's items: 1-based, with the range shown.
+pub struct Pager {
+    pub page: usize,
+    pub pages: usize,
+    pub first: usize,
+    pub last: usize,
+    pub total: usize,
+}
+
+impl Pager {
+    /// The page `wanted` names ("", a number, or "last"), within range;
+    /// `None` when every item fits on one page.
+    fn new(total: usize, wanted: &str) -> Option<Self> {
+        let pages = total.div_ceil(SOUNDS_PER_PAGE);
+        if pages <= 1 {
+            return None;
+        }
+        let page = match wanted {
+            "last" => pages,
+            other => other.parse().unwrap_or(1).clamp(1, pages),
+        };
+        Some(Self {
+            page,
+            pages,
+            first: (page - 1) * SOUNDS_PER_PAGE + 1,
+            last: (page * SOUNDS_PER_PAGE).min(total),
+            total,
+        })
+    }
 }
 
 pub struct SoundRow {
@@ -4594,6 +4634,12 @@ struct SoundsQuery {
     open: String,
     #[serde(default)]
     error: String,
+    /// The open board's page of items: a number, or `last`.
+    #[serde(default)]
+    page: String,
+    /// A board whose Delete pop-up is open.
+    #[serde(default)]
+    delete: String,
     /// Several files uploaded at once: the names of those not added,
     /// comma-separated; `error` is their shared reason, or `mixed`.
     #[serde(default)]
@@ -4690,7 +4736,15 @@ async fn sounds(
         .into_iter()
         .map(|board| {
             let count = board.items.len();
+            let open = query.open == board.slug || (query.open.is_empty() && only_one);
+            let pager = Pager::new(count, if open { &query.page } else { "" });
+            let shown = pager
+                .as_ref()
+                .map_or(0..count, |pager| pager.first - 1..pager.last);
             BoardCard {
+                pager,
+                confirm_delete: query.delete == board.slug,
+                count,
                 summary: format!(
                     "{} · {}",
                     plural(count, "item", "items"),
@@ -4700,9 +4754,8 @@ async fn sounds(
                         format!("Used by {}", board.used_by.join(", "))
                     }
                 ),
-                open: query.open == board.slug || (query.open.is_empty() && only_one),
-                items: board
-                    .items
+                open,
+                items: board.items[shown]
                     .iter()
                     .map(|item| SoundRow {
                         slug: item.slug.clone(),
@@ -4740,10 +4793,24 @@ async fn sounds(
 }
 
 fn sounds_back(open: &str, error: Option<&str>) -> Response {
+    sounds_back_at(open, error, "")
+}
+
+/// Back to a board, at `page` of its items ("" for the first, a number,
+/// or `last`).
+fn sounds_back_at(open: &str, error: Option<&str>, page: &str) -> Response {
     let error = error
         .map(|code| format!("&error={code}"))
         .unwrap_or_default();
-    back(&format!("/sounds?open={open}{error}#board-{open}"))
+    let page = match page {
+        "" | "1" => String::new(),
+        "last" => "&page=last".to_owned(),
+        page => page
+            .parse::<usize>()
+            .map(|page| format!("&page={page}"))
+            .unwrap_or_default(),
+    };
+    back(&format!("/sounds?open={open}{page}{error}#board-{open}"))
 }
 
 /// A store refusal on Sounds, as one of the page's error codes.
@@ -4761,6 +4828,9 @@ struct BoardForm {
     #[serde(default)]
     name: String,
     text: Option<String>,
+    /// The page of items the form was on, to come back to.
+    #[serde(default)]
+    page: String,
 }
 
 /// Sounds › New soundboard.
@@ -4796,6 +4866,12 @@ async fn change_board(
     let (user, actor) = (session.user.id, session.user.name.clone());
     let audio_dir = state.setup.audio_dir.clone();
     let target = board.clone();
+    // A new phrase is last: show the page it's on.
+    let back_page = if action == "phrase" {
+        "last".to_owned()
+    } else {
+        form.page.clone()
+    };
     let done = tokio::task::spawn_blocking({
         let store = state.store.clone();
         move || -> Result<(), StoreError> {
@@ -4826,10 +4902,10 @@ async fn change_board(
     match done {
         Ok(Ok(())) => {
             state.setup.server.notify_tools_changed().await;
-            sounds_back(&board, None)
+            sounds_back_at(&board, None, &back_page)
         }
         Ok(Err(StoreError::NotFound(_))) => (StatusCode::NOT_FOUND, "not found\n").into_response(),
-        Ok(Err(error)) => sounds_back(&board, Some(sounds_code(&error))),
+        Ok(Err(error)) => sounds_back_at(&board, Some(sounds_code(&error)), &back_page),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
     }
 }
@@ -4907,7 +4983,7 @@ async fn upload_sound(
     match done {
         Ok(Ok(())) => {
             state.setup.server.notify_tools_changed().await;
-            sounds_back(&board, None)
+            sounds_back_at(&board, None, "last")
         }
         Ok(Err(code)) => sounds_back(&board, Some(code)),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
@@ -4983,6 +5059,7 @@ async fn change_item(
         );
     }
     let audio_dir = state.setup.audio_dir.clone();
+    let back_page = form.page.clone();
     let done = tokio::task::spawn_blocking({
         let store = state.store.clone();
         move || -> Result<(), StoreError> {
@@ -5002,10 +5079,32 @@ async fn change_item(
     match done {
         Ok(Ok(())) => {
             state.setup.server.notify_tools_changed().await;
-            sounds_back(&board, None)
+            sounds_back_at(&board, None, &back_page)
         }
         Ok(Err(StoreError::NotFound(_))) => (StatusCode::NOT_FOUND, "not found\n").into_response(),
-        Ok(Err(error)) => sounds_back(&board, Some(sounds_code(&error))),
+        Ok(Err(error)) => sounds_back_at(&board, Some(sounds_code(&error)), &back_page),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "failed\n").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pager;
+
+    /// A board's items show 25 to a page; the page asked for is kept in
+    /// range, and `last` is the page a new item lands on.
+    #[test]
+    fn soundboard_pages_hold_25_items() {
+        assert!(Pager::new(25, "").is_none());
+        let first = Pager::new(252, "").unwrap();
+        assert_eq!(
+            (first.page, first.pages, first.first, first.last),
+            (1, 11, 1, 25)
+        );
+        let last = Pager::new(252, "last").unwrap();
+        assert_eq!((last.page, last.first, last.last), (11, 251, 252));
+        assert_eq!(Pager::new(252, "99").unwrap().page, 11);
+        assert_eq!(Pager::new(252, "0").unwrap().page, 1);
+        assert_eq!(Pager::new(252, "two").unwrap().page, 1);
     }
 }
