@@ -1211,6 +1211,7 @@ wa-dialog.board-dialog::part(body) { overflow: hidden; min-height: 0; }
   .playing-card, .step { padding: 14px; gap: 10px; }
   .waiting-line, .attention-line { padding: 10px 12px; }
   .list-actions { margin-top: 8px; }
+  main.page > .list-actions { margin-top: -4px; }
   .library-item { padding: 6px 8px; }
   .library-item .tile { display: none; }
   .field-grid { gap: 10px; }
