@@ -16,13 +16,12 @@ use super::{
 pub struct WorkspacePolicy {
     /// Speak any text (`speak_text`).
     pub allow_text: bool,
-    /// Play items from the workspace's soundboards.
-    pub allow_boards: bool,
     pub maximum_characters: Option<u32>,
     pub default_gain: Option<f64>,
     pub minimum_gain: Option<f64>,
     pub maximum_gain: Option<f64>,
-    /// Slugs of the soundboards its agents may play from.
+    /// Slugs of the soundboards its agents may play from; none, no
+    /// soundboard items.
     pub boards: Vec<String>,
     /// Where its agents play when a call names no device or tag, in order.
     /// Saved with [`WorkspaceScope::set_default_order`], not `set_policy`.
@@ -33,7 +32,6 @@ impl Default for WorkspacePolicy {
     fn default() -> Self {
         Self {
             allow_text: true,
-            allow_boards: true,
             maximum_characters: None,
             default_gain: None,
             minimum_gain: None,
@@ -208,21 +206,20 @@ impl Store {
         let connection = self.lock();
         let mut policy = connection
             .query_row(
-                "SELECT allow_text, allow_boards, maximum_characters, default_gain,
+                "SELECT allow_text, maximum_characters, default_gain,
                         minimum_gain, maximum_gain, default_order
                  FROM workspaces WHERE id = ?1",
                 params![workspace.0],
                 |row| {
                     Ok(WorkspacePolicy {
                         allow_text: row.get(0)?,
-                        allow_boards: row.get(1)?,
-                        maximum_characters: row.get(2)?,
-                        default_gain: row.get(3)?,
-                        minimum_gain: row.get(4)?,
-                        maximum_gain: row.get(5)?,
+                        maximum_characters: row.get(1)?,
+                        default_gain: row.get(2)?,
+                        minimum_gain: row.get(3)?,
+                        maximum_gain: row.get(4)?,
                         boards: Vec::new(),
                         // Written only by this store; a bad value reads as none.
-                        default_order: serde_json::from_str(&row.get::<_, String>(6)?)
+                        default_order: serde_json::from_str(&row.get::<_, String>(5)?)
                             .unwrap_or_default(),
                     })
                 },
@@ -239,8 +236,7 @@ impl Store {
         Ok(policy)
     }
 
-    /// The items a workspace's agents may play: from its boards, when it
-    /// allows soundboards at all.
+    /// The items a workspace's agents may play: those on its boards.
     pub fn workspace_items(&self, workspace: WorkspaceId) -> Result<Vec<SoundItem>> {
         let connection = self.lock();
         let mut statement = connection.prepare(
@@ -248,7 +244,7 @@ impl Store {
              FROM workspaces w
              JOIN workspace_soundboards ws ON ws.workspace_id = w.id
              JOIN soundboard_items i ON i.board_id = ws.board_id
-             WHERE w.id = ?1 AND w.allow_boards = 1
+             WHERE w.id = ?1
              ORDER BY i.slug",
         )?;
         let items = statement
@@ -345,14 +341,13 @@ impl WorkspaceScope<'_> {
         let mut connection = self.store.lock();
         let transaction = connection.transaction()?;
         let changed = transaction.execute(
-            "UPDATE workspaces SET allow_text = ?3, allow_boards = ?4, maximum_characters = ?5,
-                    default_gain = ?6, minimum_gain = ?7, maximum_gain = ?8
+            "UPDATE workspaces SET allow_text = ?3, maximum_characters = ?4,
+                    default_gain = ?5, minimum_gain = ?6, maximum_gain = ?7
              WHERE id = ?1 AND user_id = ?2",
             params![
                 self.workspace.0,
                 self.user.0,
                 policy.allow_text,
-                policy.allow_boards,
                 policy.maximum_characters,
                 policy.default_gain,
                 policy.minimum_gain,
@@ -389,10 +384,10 @@ impl WorkspaceScope<'_> {
             &format!(
                 "text {}, soundboards {}",
                 if policy.allow_text { "on" } else { "off" },
-                if policy.allow_boards {
-                    policy.boards.join(" ")
+                if policy.boards.is_empty() {
+                    "none".into()
                 } else {
-                    "off".into()
+                    policy.boards.join(" ")
                 }
             ),
         )?;
@@ -518,7 +513,7 @@ impl UserScope<'_> {
         let mut used = connection.prepare(
             "SELECT COALESCE(w.label, w.name) FROM workspace_soundboards ws
              JOIN workspaces w ON w.id = ws.workspace_id
-             WHERE ws.board_id = ?1 AND w.allow_boards = 1
+             WHERE ws.board_id = ?1
              ORDER BY COALESCE(w.label, w.name) COLLATE NOCASE",
         )?;
         for (id, board) in &mut boards {

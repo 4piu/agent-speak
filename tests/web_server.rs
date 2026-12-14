@@ -2128,8 +2128,12 @@ fn soundboards_are_built_on_sounds_and_played_by_workspace() {
         )
     };
     assert!(agent(&play("tests-failed")).1.contains("unknown_audio_cue"));
-    // Allow soundboard, off: the boards stay chosen but can't be played.
-    assert_eq!(form("/workspaces/default/policy", "allow_boards=0").0, 303);
+    // A workspace plays only the boards assigned to it: with none, agents
+    // get no soundboard tool and no item plays.
+    assert_eq!(
+        form("/workspaces/default/policy", "board=build-alerts&on=0").0,
+        303
+    );
     assert!(!agent(list).1.contains("play_audio_cue"));
     assert!(agent(&play("chime")).1.contains("unknown_audio_cue"));
 

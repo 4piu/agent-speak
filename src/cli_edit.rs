@@ -146,7 +146,6 @@ struct WorkspaceForm {
 struct SpeechForm {
     allow_any_text: bool,
     longest_text: Option<u32>,
-    allow_soundboards: bool,
     #[serde(default)]
     soundboards: Vec<String>,
 }
@@ -232,7 +231,6 @@ pub fn render(store: &Store, kind: Kind, id: &str) -> Result<String, String> {
                     );
                 }
             }
-            let _ = writeln!(out, "allow_soundboards = {}", policy.allow_boards);
             let boards: Vec<String> = policy.boards.iter().map(|slug| quoted(slug)).collect();
             let _ = writeln!(out, "soundboards = [{}]", boards.join(", "));
             let _ = writeln!(out, "\n[volume]  # percent");
@@ -414,7 +412,6 @@ pub fn apply(
             }
             let policy = WorkspacePolicy {
                 allow_text: form.speech.allow_any_text,
-                allow_boards: form.speech.allow_soundboards,
                 maximum_characters: form.speech.longest_text,
                 default_gain: form.volume.default.map(gain).transpose()?,
                 minimum_gain,

@@ -534,6 +534,13 @@ ALTER TABLE workspaces ADD COLUMN guest_last_used_at INTEGER;
     r#"
 ALTER TABLE workspaces ADD COLUMN default_order TEXT NOT NULL DEFAULT '[]';
 "#,
+    // 11: a workspace plays the boards assigned to it, and no others:
+    // a workspace that had soundboards switched off keeps none.
+    r#"
+DELETE FROM workspace_soundboards
+ WHERE workspace_id IN (SELECT id FROM workspaces WHERE allow_boards = 0);
+ALTER TABLE workspaces DROP COLUMN allow_boards;
+"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2584,6 +2591,39 @@ mod tests {
             Store::open(&data),
             Err(StoreError::NewerSchema { found: 99, .. })
         ));
+    }
+
+    /// Soundboards are allowed by assigning them: a workspace that had
+    /// soundboards switched off comes out of the upgrade with none, and
+    /// one that had them on keeps its boards.
+    #[test]
+    fn an_upgrade_keeps_only_the_boards_a_workspace_could_play() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        for (index, step) in MIGRATIONS.iter().enumerate().take(10) {
+            connection.execute_batch(step).unwrap();
+            connection
+                .pragma_update(None, "user_version", index as i64 + 1)
+                .unwrap();
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO users (id, name, created_at) VALUES (1, 'alice', 0);
+                 INSERT INTO workspaces (id, user_id, name, created_at, allow_boards)
+                     VALUES (1, 1, 'on', 0, 1), (2, 1, 'off', 0, 0);
+                 INSERT INTO soundboards (id, user_id, slug, name, created_at)
+                     VALUES (1, 1, 'alerts', 'Alerts', 0);
+                 INSERT INTO workspace_soundboards VALUES (1, 1), (2, 1);",
+            )
+            .unwrap();
+        migrate(&mut connection).unwrap();
+        let kept: Vec<i64> = connection
+            .prepare("SELECT workspace_id FROM workspace_soundboards ORDER BY workspace_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kept, [1]);
     }
 
     #[test]

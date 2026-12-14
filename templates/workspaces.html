@@ -61,12 +61,11 @@
 <div class="check-list">
 <form method="post" action="/workspaces/{{ workspace.slug }}/policy"><input type="hidden" name="allow_text" value="{% if workspace.allow_text %}1{% else %}0{% endif %}"><wa-checkbox data-bind="allow_text"{% if workspace.allow_text %} checked{% endif %}>Allow any text</wa-checkbox></form>
 {% if workspace.allow_text %}<form class="number-row indented" method="post" action="/workspaces/{{ workspace.slug }}/policy"><label class="label" for="text-len-{{ workspace.slug }}">Longest text</label><wa-number-input class="number" id="text-len-{{ workspace.slug }}" name="maximum_characters" min="1" max="{{ crate::mcp::WORKSPACE_TEXT_CEILING }}" value="{{ workspace.maximum_characters }}" without-steppers data-submit-on-change></wa-number-input><span class="unit">characters</span></form>{% endif %}
-<form method="post" action="/workspaces/{{ workspace.slug }}/policy"><input type="hidden" name="allow_boards" value="{% if workspace.allow_boards %}1{% else %}0{% endif %}"><wa-checkbox data-bind="allow_boards"{% if workspace.allow_boards %} checked{% endif %}>Allow soundboard</wa-checkbox></form>
 </div>
-{% if workspace.allow_boards %}{% if workspace.boards.is_empty() %}<p class="note indented">No soundboards yet. <a href="/sounds">Sounds</a></p>{% else %}
-<div class="pills indented" role="group" aria-label="Soundboards in {{ workspace.name }}">
+{% if workspace.boards.is_empty() %}<p class="note">No soundboards yet. <a href="/sounds">Sounds</a></p>{% else %}
+<div class="pills" role="group" aria-label="Soundboards in {{ workspace.name }}">
 {% for chip in workspace.boards %}<form method="post" action="/workspaces/{{ workspace.slug }}/policy"><input type="hidden" name="board" value="{{ chip.value }}"><input type="hidden" name="on" value="{% if chip.on %}0{% else %}1{% endif %}"><button class="pill" type="submit" title="{{ chip.label }}" aria-pressed="{% if chip.on %}true{% else %}false{% endif %}">{% if chip.on %}{{ crate::web::pages::icon("check", 14)|safe }}{% endif %}<span class="pill-text">{{ chip.label }}</span></button></form>{% endfor %}
-</div>{% endif %}{% endif %}
+</div>{% endif %}
 </section>
 
 <section class="group">

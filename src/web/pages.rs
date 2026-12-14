@@ -2291,7 +2291,6 @@ pub struct WorkspaceCard {
     /// Speech control.
     pub allow_text: bool,
     pub maximum_characters: usize,
-    pub allow_boards: bool,
     pub boards: Vec<Chip>,
     /// Volumes in percent.
     pub default_volume: u32,
@@ -2682,7 +2681,6 @@ async fn workspaces_page(
                     .map_or(state.setup.server.profile_maximum_characters(), |limit| {
                         limit as usize
                     }),
-                allow_boards: policy.allow_boards,
                 boards: boards
                     .iter()
                     .map(|(slug, name)| Chip {
@@ -2728,7 +2726,6 @@ async fn workspaces_page(
 #[derive(Deserialize)]
 struct PolicyForm {
     allow_text: Option<u8>,
-    allow_boards: Option<u8>,
     /// A soundboard chip: its slug and whether it's now on.
     board: Option<String>,
     on: Option<u8>,
@@ -2767,9 +2764,6 @@ async fn workspace_policy(
             let mut policy = store.workspace_policy(id)?;
             if let Some(on) = form.allow_text {
                 policy.allow_text = on == 1;
-            }
-            if let Some(on) = form.allow_boards {
-                policy.allow_boards = on == 1;
             }
             if let Some(board) = form.board {
                 policy.boards.retain(|slug| *slug != board);
