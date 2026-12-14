@@ -183,6 +183,7 @@
       : state === "failed" ? "Lost" : state === "disconnected" ? "Reconnecting" : "Connecting";
     const card = document.querySelector("#listen .now-card");
     card.classList.toggle("speaking", speaking);
+    if (speaking) drawSoon();
     if (lastLine !== null) byId("now-line").textContent = lastLine;
     byId("now-line").classList.toggle("quiet", lastLine === null);
     byId("now-meta").textContent = lastAt === null ? "" : lastAgent + " · " + since(lastAt);
@@ -221,6 +222,66 @@
     }
     shown.animate([{ opacity: 0, transform: "scale(.96)" }, { opacity: 1, transform: "none" }], { duration: 240, easing: EASE });
   }
+
+  // ---- The bars ---------------------------------------------------------------
+  // A spectrum-like picture of the speech, for the eye, not a measurement:
+  // strongest in the low middle as speech is, each bar moving on its own,
+  // all of it as loud as what arrives. The loudness is WebRTC's own level
+  // for the incoming sound, from its statistics; the sound itself is never
+  // routed through Web Audio, so playback can't depend on it (iOS stops
+  // Web Audio whenever Safari leaves the foreground). Without a level, a
+  // speaking pace stands in. Still while hidden, silent or reduced motion.
+  const calm = window.matchMedia ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: true };
+  let drawing = 0;
+  let loudness = 0;     // smoothed, 0..1
+  let heard = null;     // the last level from the statistics, or null
+  let polled = 0;
+  const jitter = [];    // each bar's own wobble, renewed ten times a second
+  const heights = [];
+  function drawSoon() {
+    if (!drawing && !calm.matches) drawing = requestAnimationFrame(drawBars);
+  }
+  function drawBars(now) {
+    drawing = 0;
+    const box = byId("bars");
+    if (!box) return;
+    const bars = box.children;
+    if (!speaking || document.hidden || calm.matches) {
+      box.classList.remove("live");
+      for (const bar of bars) bar.style.height = "";
+      heights.length = 0;
+      return;
+    }
+    box.classList.add("live");
+    if (now - polled > 100) {
+      polled = now;
+      readLevel();
+      for (let i = 0; i < bars.length; i++) jitter[i] = 0.35 + 0.65 * Math.random();
+    }
+    const t = now / 1000;
+    const target = heard !== null ? heard : 0.5 + 0.3 * Math.sin(t * 8.5) * Math.sin(t * 2.1);
+    loudness += (Math.max(0, target) - loudness) * 0.2;
+    for (let i = 0; i < bars.length; i++) {
+      const x = bars.length > 1 ? i / (bars.length - 1) : 0;
+      const shape = 0.18 + 0.82 * Math.exp(-Math.pow((x - 0.3) / 0.33, 2));
+      const goal = Math.min(1, loudness * 1.5 * shape * (jitter[i] ?? 1));
+      heights[i] = (heights[i] ?? 0) + (goal - (heights[i] ?? 0)) * 0.3;
+      bars[i].style.height = (5 + heights[i] * 35).toFixed(1) + "px";
+    }
+    drawing = requestAnimationFrame(drawBars);
+  }
+  async function readLevel() {
+    if (!pc) return;
+    try {
+      (await pc.getStats()).forEach((stat) => {
+        if (stat.type === "inbound-rtp" && stat.kind === "audio" && typeof stat.audioLevel === "number") {
+          // A linear level: speech is around 0.05 to 0.3.
+          heard = Math.min(1, Math.sqrt(stat.audioLevel) * 1.4);
+        }
+      });
+    } catch (_) {}
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && speaking) drawSoon(); });
 
   function since(at) {
     const minutes = Math.floor((Date.now() - at) / 60000);

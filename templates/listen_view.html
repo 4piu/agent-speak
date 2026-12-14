@@ -19,7 +19,7 @@
 <div class="phone-step" id="listening-step" hidden>
 <div class="now-card" role="status">
 <div class="now-head"><span class="now-dot" aria-hidden="true"></span><span id="state">Listening</span></div>
-<div class="bars" id="bars" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+<div class="bars" id="bars" aria-hidden="true">{% for _ in 0..28 %}<span></span>{% endfor %}</div>
 <p class="now-line quiet" id="now-line">Nothing yet</p>
 <p class="now-meta" id="now-meta"></p>
 </div>

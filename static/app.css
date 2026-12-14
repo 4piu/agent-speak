@@ -31,6 +31,14 @@
   --accent-border: #c9d6ea;
   --accent-ring: #e1eaf8;
   --accent-faint: #f3f7fd;
+  /* The listening view's round button and card: pale in light, solid in dark. */
+  --hero-bg: #e3edfc;
+  --hero-hover: #d5e4fa;
+  --hero-ink: #174a96;
+  --hero-soft: rgba(23, 74, 150, .72);
+  --hero-ring: #f0f5fd;
+  --hero-bar: #2f6fd0;
+  --hero-bar-idle: rgba(47, 111, 208, .3);
   --danger-border: #e8b4b0;
   --danger-text: #9b1f18;
   --danger-solid: #b3261e;
@@ -74,6 +82,13 @@
   --accent-border: #2d4466;
   --accent-ring: #22385a;
   --accent-faint: #18243a;
+  --hero-bg: #2f6fd0;
+  --hero-hover: #4a84de;
+  --hero-ink: #ffffff;
+  --hero-soft: rgba(255, 255, 255, .85);
+  --hero-ring: #22385a;
+  --hero-bar: #ffffff;
+  --hero-bar-idle: rgba(255, 255, 255, .55);
   --danger-border: #6b2f2b;
   --danger-text: #ff9a90;
   --danger-solid: #b3261e;
@@ -118,6 +133,13 @@
   --accent-border: #2d4466;
   --accent-ring: #22385a;
   --accent-faint: #18243a;
+  --hero-bg: #2f6fd0;
+  --hero-hover: #4a84de;
+  --hero-ink: #ffffff;
+  --hero-soft: rgba(255, 255, 255, .85);
+  --hero-ring: #22385a;
+  --hero-bar: #ffffff;
+  --hero-bar-idle: rgba(255, 255, 255, .55);
   --danger-border: #6b2f2b;
   --danger-text: #ff9a90;
   --danger-solid: #b3261e;
@@ -634,33 +656,23 @@ a.wide-button:hover { color: var(--text); }
 
 /* Start and Resume: one big round button. */
 .stage { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; min-height: 280px; }
-.big-circle { width: 220px; height: 220px; border-radius: 50%; border: 0; background: var(--accent); color: var(--accent-text); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; box-shadow: 0 0 0 14px var(--accent-ring); font: 600 20px Inter, sans-serif; cursor: pointer; }
-.big-circle:hover { background: var(--accent-hover); }
+.big-circle { width: 220px; height: 220px; border-radius: 50%; border: 0; background: var(--hero-bg); color: var(--hero-ink); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; box-shadow: 0 0 0 14px var(--hero-ring); font: 600 20px Inter, sans-serif; cursor: pointer; }
+.big-circle:hover { background: var(--hero-hover); }
 .big-circle.smaller { width: 200px; height: 200px; font-size: 19px; }
 
 /* Listening: what's being said. */
-.now-card { display: flex; flex-direction: column; gap: 14px; background: var(--accent); color: var(--accent-text); border-radius: 18px; padding: 22px; }
+.now-card { display: flex; flex-direction: column; gap: 14px; background: var(--hero-bg); color: var(--hero-ink); border-radius: 18px; padding: 22px; }
 .now-head { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 600; }
 .now-dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
-.bars { display: flex; align-items: flex-end; gap: 5px; height: 40px; }
-.bars span { width: 6px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .55); transition: height .3s; }
-.now-card.speaking .bars span { background: #fff; }
-.now-card.speaking .bars span:nth-child(1) { height: 12px; } .now-card.speaking .bars span:nth-child(2) { height: 26px; }
-.now-card.speaking .bars span:nth-child(3) { height: 38px; } .now-card.speaking .bars span:nth-child(4) { height: 20px; }
-.now-card.speaking .bars span:nth-child(5) { height: 30px; } .now-card.speaking .bars span:nth-child(6) { height: 14px; }
-.now-card.speaking .bars span:nth-child(7) { height: 24px; } .now-card.speaking .bars span:nth-child(8) { height: 34px; }
-.now-card.speaking .bars span:nth-child(9) { height: 10px; } .now-card.speaking .bars span:nth-child(10) { height: 18px; }
-.now-card.speaking .bars span:nth-child(11) { height: 8px; }
-@media (prefers-reduced-motion: no-preference) {
-  .now-card.speaking .bars span { animation: bar 1.1s ease-in-out infinite alternate; }
-  .now-card.speaking .bars span:nth-child(odd) { animation-delay: -.4s; }
-  .now-card.speaking .bars span:nth-child(3n) { animation-delay: -.8s; }
-}
-@keyframes bar { from { transform: scaleY(.45); } to { transform: scaleY(1); } }
-.bars span { transform-origin: bottom; }
+/* The bars: player.js sets their heights from the sound while it plays;
+   still, they rest as dots (or, with reduced motion, a fixed level). */
+.bars { display: flex; align-items: flex-end; justify-content: space-between; gap: 3px; height: 40px; }
+.bars span { flex: none; width: 5px; height: 5px; border-radius: 3px; background: var(--hero-bar-idle); transition: height .3s, background-color .3s; }
+.bars.live span { transition: background-color .3s; }
+.now-card.speaking .bars span { background: var(--hero-bar); height: 16px; }
 .now-line.quiet { opacity: .6; }
 .now-line { margin: 0; font-size: 17px; line-height: 25px; overflow-wrap: anywhere; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
-.now-meta { margin: 0; font-size: 14px; color: rgba(255, 255, 255, .85); }
+.now-meta { margin: 0; font-size: 14px; color: var(--hero-soft); }
 .now-meta:empty { display: none; }
 
 /* Folding cards: Details, Settings rows. */
