@@ -110,21 +110,18 @@ document.addEventListener("click", (event) => {
       }
       if (opening) {
         panel.hidden = false;
-        growFrom(panel, 0);
-      } else if (motion()) {
-        const from = panel.getBoundingClientRect().height;
-        panel.style.overflow = "clip";
-        const run = panel.animate([{ height: `${from}px`, opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 160, easing: EASE });
-        run.onfinish = run.oncancel = () => { panel.hidden = true; panel.style.overflow = ""; };
+        // Scrolled to before the slide shifts it, so it lands fully in view.
+        if (!toggle.classList.contains("device-toggle")) panel.scrollIntoView({ block: "nearest" });
+        showSmoothly(panel);
       } else {
-        panel.hidden = true;
+        hideSmoothly(panel, () => { panel.hidden = true; });
       }
       for (const control of document.querySelectorAll(`[aria-controls="${panel.id}"]`)) {
         control.setAttribute("aria-expanded", String(opening));
       }
       // Focus a field only for an explicit edit (Rename), not for a card.
       if (opening && !toggle.classList.contains("device-toggle")) {
-        panel.querySelector("input:not([type=hidden])")?.focus();
+        panel.querySelector("input:not([type=hidden])")?.focus({ preventScroll: true });
       }
     }
     return;
@@ -664,35 +661,39 @@ function slideMove(list, card, before) {
   }
 }
 
-// Height from `from` to the element's height now, clipping what overflows.
-function growFrom(element, from, after) {
-  const to = element.getBoundingClientRect().height;
-  if (!motion() || from === to) return after?.();
-  const overflow = element.style.overflow;
-  element.style.overflow = "clip";
-  const run = element.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 200, easing: EASE });
-  run.onfinish = run.oncancel = () => { element.style.overflow = overflow; after?.(); };
+// Showing and hiding: a short fade and slide. Only opacity and transform
+// change, so the browser doesn't lay out the page again on every frame
+// (animating height did, and dragged in long lists).
+const SHOW = [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }];
+function showSmoothly(element) {
+  if (motion()) element.animate(SHOW, { duration: 160, easing: EASE });
+}
+function hideSmoothly(element, done) {
+  if (!motion()) return done();
+  const run = element.animate([...SHOW].reverse(), { duration: 110, easing: "ease-in" });
+  run.onfinish = run.oncancel = done;
 }
 
-// Folding cards open and close smoothly.
+// Folding cards: the contents fade in and out.
 document.addEventListener("click", (event) => {
   const summary = event.target.closest?.("summary");
   const fold = summary?.parentElement;
   if (!(fold instanceof HTMLDetailsElement) || fold.classList.contains("menu") || fold.classList.contains("select")) return;
   if (event.defaultPrevented || !motion() || summary !== fold.querySelector(":scope > summary")) return;
-  event.preventDefault();
-  const from = fold.getBoundingClientRect().height;
+  const contents = [...fold.children].filter((child) => child !== summary);
   if (fold.open) {
-    fold.open = false;
-    const to = fold.getBoundingClientRect().height;
-    fold.open = true;
-    const overflow = fold.style.overflow;
-    fold.style.overflow = "clip";
-    const run = fold.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 180, easing: EASE });
-    run.onfinish = run.oncancel = () => { fold.open = false; fold.style.overflow = overflow; };
+    event.preventDefault();
+    if (fold.dataset.closing) return;
+    fold.dataset.closing = "1";
+    let left = contents.length;
+    if (!left) { fold.open = false; delete fold.dataset.closing; return; }
+    for (const child of contents) hideSmoothly(child, () => { if (--left === 0) { fold.open = false; delete fold.dataset.closing; } });
   } else {
+    // Opened here rather than by the default action, so the fade starts
+    // before the first paint: no flash of the finished contents.
+    event.preventDefault();
     fold.open = true;
-    growFrom(fold, from);
+    contents.forEach(showSmoothly);
   }
 });
 
