@@ -619,7 +619,7 @@ function saveOrder(list) {
   if (!form) return;
   const names = [...list.children].map((card) => card.dataset.name);
   if (names.join(",") === form.dataset.saved) return;
-  list.querySelectorAll(".order-number").forEach((number, index) => { number.textContent = index + 1; });
+  renumber(list);
   form.querySelector('input[name="devices"]').value = names.join(",");
   form.requestSubmit();
 }
@@ -634,6 +634,12 @@ function placeOrder(root) {
 }
 document.addEventListener("DOMContentLoaded", () => placeOrder(document));
 document.addEventListener("htmx:afterSettle", (event) => placeOrder(event.target));
+// Moves are followed on the window, not by capturing the pointer on the
+// grip: moving the card in the page ends a capture in Safari, which then
+// lost the drag after one step.
+function renumber(list) {
+  list.querySelectorAll(".order-number").forEach((number, index) => { number.textContent = index + 1; });
+}
 document.addEventListener("pointerdown", (event) => {
   const grip = event.target.closest?.("[data-grip]");
   if (!grip || event.button > 0) return;
@@ -641,24 +647,33 @@ document.addEventListener("pointerdown", (event) => {
   const list = card?.parentElement;
   if (!list) return;
   event.preventDefault();
-  grip.setPointerCapture(event.pointerId);
+  const id = event.pointerId;
   card.classList.add("dragging");
   const move = (moved) => {
+    if (moved.pointerId !== id) return;
+    moved.preventDefault();
     const others = [...list.children].filter((other) => other !== card);
     const before = others.find((other) => {
       const box = other.getBoundingClientRect();
       return moved.clientY < box.top + box.height / 2;
     }) || null;
-    if (before !== card.nextElementSibling) list.insertBefore(card, before);
+    if (before !== card.nextElementSibling) {
+      list.insertBefore(card, before);
+      renumber(list);
+    }
   };
-  const end = () => {
-    grip.removeEventListener("pointermove", move);
+  const end = (ended) => {
+    if (ended.pointerId !== id) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
     card.classList.remove("dragging");
+    grip.blur();
     saveOrder(list);
   };
-  grip.addEventListener("pointermove", move);
-  grip.addEventListener("pointerup", end, { once: true });
-  grip.addEventListener("pointercancel", end, { once: true });
+  window.addEventListener("pointermove", move, { passive: false });
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
 });
 document.addEventListener("keydown", (event) => {
   const grip = event.target.closest?.("[data-grip]");
