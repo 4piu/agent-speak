@@ -91,21 +91,30 @@ impl DeviceStreams {
             .page
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = PageReport::default();
+        stream.quiet.store(false, Ordering::Relaxed);
         Ok(stream.packets.subscribe())
     }
 
     /// Connected, and the page says it can play: agents may send to it.
     pub fn is_listening(&self, device: i64) -> bool {
         self.lock().get(&device).is_some_and(|stream| {
-            stream.packets.receiver_count() > 0 && stream.page_report().state == PageState::Ready
+            stream.is_connected() && stream.page_report().state == PageState::Ready
         })
     }
 
-    /// Whether any connection is open, whatever the page reports.
+    /// Whether a connection is open and heard lately, whatever the page
+    /// reports.
     pub fn is_connected(&self, device: i64) -> bool {
         self.lock()
             .get(&device)
-            .is_some_and(|stream| stream.packets.receiver_count() > 0)
+            .is_some_and(|stream| stream.is_connected())
+    }
+
+    /// Whether the device's open connections have all gone quiet.
+    pub fn set_quiet(&self, device: i64, quiet: bool) {
+        if let Some(stream) = self.lock().get(&device) {
+            stream.quiet.store(quiet, Ordering::Relaxed);
+        }
     }
 
     /// Record what the device's page reports about itself.
@@ -265,11 +274,17 @@ struct DeviceStream {
     page: Mutex<PageReport>,
     client: Mutex<ClientInfo>,
     packets: broadcast::Sender<Packet>,
+    /// Its connections are open but none has been heard lately.
+    quiet: AtomicBool,
     encoded: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 }
 
 impl DeviceStream {
+    fn is_connected(&self) -> bool {
+        self.packets.receiver_count() > 0 && !self.quiet.load(Ordering::Relaxed)
+    }
+
     fn start(device: i64) -> Result<Self, PlaybackError> {
         let rate = NonZero::new(STREAM_SAMPLE_RATE).expect("non-zero rate");
         let (mixer, source) = rodio::mixer::mixer(NonZero::<u16>::MIN, rate);
@@ -293,6 +308,7 @@ impl DeviceStream {
             page: Mutex::default(),
             client: Mutex::default(),
             packets,
+            quiet: AtomicBool::new(false),
             encoded,
             stop,
         })

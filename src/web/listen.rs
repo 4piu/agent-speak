@@ -92,6 +92,7 @@ pub fn routes(auth: AuthState, setup: ListenSetup, in_app: Option<super::pages::
         .route("/listen/code", post(use_code))
         .route("/listen/events", get(events))
         .route("/listen/forget", post(forget))
+        .route("/listen/bye", post(bye))
         .route(
             "/listen/report",
             post(report).layer(DefaultBodyLimit::max(MAXIMUM_REPORT_BYTES)),
@@ -800,6 +801,20 @@ async fn report(State(state): State<ListenState>, headers: HeaderMap, body: Stri
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// `POST /listen/bye`: the page is closing; the session it names (from
+/// the offer's `x-session`) ends now, so the device shows as offline at
+/// once. Sent as a beacon, so the body is plain text.
+async fn bye(State(state): State<ListenState>, headers: HeaderMap, body: String) -> Response {
+    let Some((device, _)) = state.device(&headers).await else {
+        return plain(StatusCode::UNAUTHORIZED, "this browser isn't a device\n");
+    };
+    let Ok(session) = body.trim().parse::<u64>() else {
+        return plain(StatusCode::BAD_REQUEST, "expected a session number\n");
+    };
+    state.setup.hub.close(device.device, session);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 /// `POST /listen/offer`: the device's SDP offer, answered with the server's
 /// SDP answer. The SDP itself is never logged.
 async fn offer(
@@ -833,8 +848,9 @@ async fn offer(
     }
     match result {
         Ok(answer) => {
-            let mut response = (StatusCode::CREATED, answer).into_response();
+            let mut response = (StatusCode::CREATED, answer.sdp).into_response();
             let headers = response.headers_mut();
+            headers.insert("x-session", HeaderValue::from(answer.session));
             headers.insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/sdp"),

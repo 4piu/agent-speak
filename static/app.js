@@ -179,7 +179,32 @@ document.addEventListener("htmx:afterSwap", (event) => {
   keepScroll = null;
   showCurrentTab();
 });
-document.addEventListener("htmx:historyRestore", () => { markTab(); refresh(document); });
+document.addEventListener("htmx:historyRestore", () => {
+  markTab();
+  refresh(document);
+  // Back or forward into another workspace: its header too.
+  if (workspaceOf(location.pathname) !== document.querySelector(".ws-menu [data-workspace][checked]")) {
+    if (window.htmx) htmx.ajax("GET", location.pathname + location.search, { target: "#app-header", select: "#app-header", swap: "outerHTML" });
+  }
+});
+
+// Another workspace, or its settings: the page and the header change
+// together, and the shell (with the player) stays, so listening goes on.
+function goWithHeader(target) {
+  if (!window.htmx) { location.assign(target); return; }
+  htmx.ajax("GET", target, { target: "#app-main", select: "#app-main", swap: "outerHTML", selectOOB: "app-header", push: "true" });
+}
+// The workspace menu entry an address belongs to: the longest prefix, else
+// the default workspace ("/").
+function workspaceOf(path) {
+  let found = null;
+  for (const item of document.querySelectorAll(".ws-menu [data-workspace]")) {
+    const base = item.value === "/" ? "" : item.value;
+    if (base && path !== base && !path.startsWith(base + "/")) continue;
+    if (!found || base.length > (found.value === "/" ? 0 : found.value.length)) found = item;
+  }
+  return found;
+}
 
 document.addEventListener("click", (event) => {
   const target = event.target;
@@ -703,10 +728,9 @@ document.addEventListener("wa-select", (event) => {
     const rest = location.pathname.slice(base.length) || "/";
     const page = rest === "/" ? "/activity" : rest;
     const target = item.value === "/" ? page : item.value + page;
-    location.assign(target);
+    goWithHeader(target);
   } else if (item.hasAttribute("data-href")) {
-    // A plain load, as switching workspace does: the header changes too.
-    location.assign(item.value);
+    goWithHeader(item.value);
   } else if (item.dataset.dialogOpen) {
     const dialog = document.getElementById(item.dataset.dialogOpen);
     if (dialog) dialog.open = true;
@@ -963,7 +987,10 @@ function showCurrentTab() {
   navFade();
 }
 showCurrentTab();
-document.querySelector(".app-nav")?.addEventListener("scroll", navFade, { passive: true });
+// Caught on the way down: switching workspace swaps the header and its row.
+document.addEventListener("scroll", (event) => {
+  if (event.target.classList?.contains("app-nav")) navFade();
+}, { capture: true, passive: true });
 document.addEventListener("htmx:afterSettle", showCurrentTab);
 window.addEventListener("resize", navFade);
 

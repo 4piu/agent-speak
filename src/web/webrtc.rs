@@ -69,6 +69,10 @@ const MAXIMUM_TCP_BACKLOG: usize = 256 * 1024;
 /// When a quiet session is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LivenessLimits {
+    /// Nothing heard for this long and the device shows as offline (a
+    /// closed tab often says nothing); the session stays open until it
+    /// closes. Three missed ICE consent checks.
+    pub quiet: Duration,
     /// Nothing from the browser for this long is trouble. Browsers send
     /// ICE consent checks every few seconds.
     pub silence: Duration,
@@ -79,6 +83,7 @@ pub struct LivenessLimits {
 impl Default for LivenessLimits {
     fn default() -> Self {
         Self {
+            quiet: Duration::from_secs(15),
             silence: Duration::from_secs(30),
             grace: Duration::from_secs(120),
         }
@@ -140,8 +145,17 @@ enum Command {
         device: i64,
         offer: String,
         peer: IpAddr,
-        reply: oneshot::Sender<Result<String, OfferError>>,
+        reply: oneshot::Sender<Result<Answer, OfferError>>,
     },
+    /// The page closed: end its session now rather than wait for silence.
+    Close { device: i64, session: u64 },
+}
+
+/// The server's SDP answer and the session it opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub session: u64,
+    pub sdp: String,
 }
 
 /// The shared WebRTC socket and its sessions; stopped when dropped.
@@ -211,7 +225,7 @@ impl WebRtcHub {
         device: i64,
         offer: String,
         peer: IpAddr,
-    ) -> Result<String, OfferError> {
+    ) -> Result<Answer, OfferError> {
         validate_offer(&offer)?;
         let (reply, answer) = oneshot::channel();
         self.commands
@@ -225,6 +239,12 @@ impl WebRtcHub {
         answer
             .await
             .map_err(|_| OfferError::Unavailable("the WebRTC thread stopped".into()))?
+    }
+
+    /// End one of a device's sessions: its page has closed. A session of
+    /// another device is left alone.
+    pub fn close(&self, device: i64, session: u64) {
+        let _ = self.commands.send(Command::Close { device, session });
     }
 
     /// Open sessions for a device.
@@ -301,6 +321,12 @@ impl Liveness {
         self.trouble_since = None;
     }
 
+    /// Not heard for a while: the page is likely gone, so its device shows
+    /// as offline.
+    fn quiet(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_heard) > self.limits.quiet
+    }
+
     fn ice_disconnected(&mut self, now: Instant) {
         self.trouble_since.get_or_insert(now);
     }
@@ -327,6 +353,8 @@ struct Session {
     liveness: Liveness,
     /// The protocol the browser was last heard on.
     heard_on: Option<Protocol>,
+    /// Not heard for the quiet limit.
+    quiet: bool,
 }
 
 impl Session {
@@ -508,14 +536,18 @@ impl Worker {
     fn run(mut self) {
         let mut buffer = vec![0_u8; 2_048];
         while !self.stop.load(Ordering::Relaxed) {
-            while let Ok(Command::Offer {
-                device,
-                offer,
-                peer,
-                reply,
-            }) = self.commands.try_recv()
-            {
-                let _ = reply.send(self.accept(device, &offer, peer));
+            while let Ok(command) = self.commands.try_recv() {
+                match command {
+                    Command::Offer {
+                        device,
+                        offer,
+                        peer,
+                        reply,
+                    } => {
+                        let _ = reply.send(self.accept(device, &offer, peer));
+                    }
+                    Command::Close { device, session } => self.close(device, session),
+                }
             }
 
             let now = Instant::now();
@@ -541,6 +573,7 @@ impl Worker {
             if self.sessions.len() != before {
                 self.publish_counts();
             }
+            self.publish_quiet(now, self.sessions.len() != before);
             self.serve_tcp(now);
 
             let _ = self.socket.set_read_timeout(Some(TICK));
@@ -652,7 +685,44 @@ impl Worker {
         false
     }
 
-    fn accept(&mut self, device: i64, offer: &str, peer: IpAddr) -> Result<String, OfferError> {
+    fn close(&mut self, device: i64, session: u64) {
+        let Some(index) = self
+            .sessions
+            .iter()
+            .position(|open| open.id == session && open.device == device)
+        else {
+            return;
+        };
+        let mut closed = self.sessions.remove(index);
+        closed.rtc.disconnect();
+        self.publish_counts();
+        self.publish_quiet(Instant::now(), true);
+    }
+
+    /// A device none of whose sessions has been heard lately shows as
+    /// offline, while the sessions wait out their grace period.
+    fn publish_quiet(&mut self, now: Instant, changed: bool) {
+        let mut changed = changed;
+        for session in &mut self.sessions {
+            let quiet = session.liveness.quiet(now);
+            if quiet != session.quiet {
+                session.quiet = quiet;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let mut devices: HashMap<i64, bool> = HashMap::new();
+        for session in &self.sessions {
+            *devices.entry(session.device).or_insert(true) &= session.quiet;
+        }
+        for (device, quiet) in devices {
+            self.streams.set_quiet(device, quiet);
+        }
+    }
+
+    fn accept(&mut self, device: i64, offer: &str, peer: IpAddr) -> Result<Answer, OfferError> {
         validate_offer(offer)?;
         let replacing = self
             .sessions
@@ -721,9 +791,13 @@ impl Worker {
             mid: None,
             liveness: Liveness::new(self.liveness, Instant::now()),
             heard_on: None,
+            quiet: false,
         });
         self.publish_counts();
-        Ok(answer)
+        Ok(Answer {
+            session: self.next_id,
+            sdp: answer,
+        })
     }
 
     fn candidate_addresses(&self, peer: IpAddr) -> Vec<IpAddr> {
@@ -781,6 +855,7 @@ mod tests {
     use crate::test_support::WAIT;
 
     const LIMITS: LivenessLimits = LivenessLimits {
+        quiet: Duration::from_secs(15),
         silence: Duration::from_secs(30),
         grace: Duration::from_secs(120),
     };
@@ -864,12 +939,16 @@ mod tests {
     }
 
     fn hub(streams: &DeviceStreams) -> WebRtcHub {
+        hub_with(streams, LIMITS)
+    }
+
+    fn hub_with(streams: &DeviceStreams, liveness: LivenessLimits) -> WebRtcHub {
         WebRtcHub::start(
             WebRtcConfig {
                 bind: "127.0.0.1:0".parse().unwrap(),
                 tcp_bind: "127.0.0.1:0".parse().unwrap(),
                 addresses: Vec::new(),
-                liveness: LIMITS,
+                liveness,
             },
             streams.clone(),
         )
@@ -891,7 +970,8 @@ mod tests {
         let answer = hub
             .offer(5, offer, "127.0.0.1".parse().unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .sdp;
         assert!(answer.contains(&format!(" {} typ host", hub.local_addr().port())));
         browser.answered(&answer);
         assert_eq!(hub.sessions(5), 1);
@@ -917,6 +997,67 @@ mod tests {
             "{} audio frames received",
             browser.media
         );
+    }
+
+    /// A closing page says goodbye: its session ends at once, so the device
+    /// shows as offline then, not after the silence and grace periods. The
+    /// goodbye can't end another device's session.
+    #[tokio::test]
+    async fn a_closing_page_ends_its_session_at_once() {
+        let streams = DeviceStreams::default();
+        let hub = hub(&streams);
+        let (_browser, offer) = Browser::new();
+        let answer = hub
+            .offer(7, offer, "127.0.0.1".parse().unwrap())
+            .await
+            .unwrap();
+        assert!(streams.is_connected(7));
+        hub.close(8, answer.session);
+        hub.close(7, answer.session + 1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(hub.sessions(7), 1, "another device's goodbye is ignored");
+        hub.close(7, answer.session);
+        for _ in 0..100 {
+            if hub.sessions(7) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(hub.sessions(7), 0);
+        assert!(!streams.is_connected(7));
+    }
+
+    /// A page that vanishes without a goodbye (a phone closing a frozen
+    /// tab): once nothing has been heard for the quiet limit the device
+    /// shows as offline, though its session waits out the grace period.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_gone_quiet_shows_offline_before_its_session_closes() {
+        let streams = DeviceStreams::default();
+        let hub = hub_with(
+            &streams,
+            LivenessLimits {
+                quiet: Duration::from_millis(500),
+                ..LIMITS
+            },
+        );
+        let (mut browser, offer) = Browser::new();
+        let answer = hub
+            .offer(9, offer, "127.0.0.1".parse().unwrap())
+            .await
+            .unwrap()
+            .sdp;
+        browser.answered(&answer);
+        let browser = tokio::task::spawn_blocking(move || {
+            browser.drive_until(|browser| browser.connected);
+            browser
+        })
+        .await
+        .unwrap();
+        assert!(streams.is_connected(9));
+        drop(browser);
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert!(!streams.is_connected(9), "quiet: offline");
+        assert_eq!(hub.sessions(9), 1, "the session waits out the grace period");
     }
 
     /// A browser whose network blocks UDP: one active ICE-TCP candidate.
@@ -1026,7 +1167,8 @@ mod tests {
         let answer = hub
             .offer(6, offer, "127.0.0.1".parse().unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .sdp;
         assert!(
             answer.contains("tcptype passive"),
             "a passive TCP candidate is offered"
@@ -1173,15 +1315,19 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_session_closes_only_after_the_grace_period_and_recovers_if_heard() {
+    fn a_quiet_session_shows_offline_soon_closes_after_the_grace_period_and_recovers_if_heard() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut liveness = Liveness::new(LIMITS, start);
+        // Quiet (offline on Devices) after 15 s, long before it closes.
+        assert!(!liveness.quiet(at(15)));
+        assert!(liveness.quiet(at(16)));
         assert!(!liveness.expired(at(29)));
         // Quiet from 0 s: trouble from 30 s, closed after 150 s.
         assert!(!liveness.expired(at(149)));
         // A backgrounded tab thaws: recovered.
         liveness.heard(at(149));
+        assert!(!liveness.quiet(at(150)));
         assert!(!liveness.expired(at(170)));
         // ICE gives up at 175 s (no check for 15 s); still in grace at 294 s.
         liveness.ice_disconnected(at(175));

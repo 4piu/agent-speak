@@ -11,9 +11,6 @@
 (function () {
   const speech = document.getElementById("speech");
   const keepalive = document.getElementById("keepalive");
-  // The header's way to the listening view; absent on the listening page
-  // of a device that isn't signed in.
-  const listenLink = document.getElementById("listen-link");
   if (!speech || !keepalive) return;
 
   // Saved in this browser only; the same keys as the listening page.
@@ -26,6 +23,7 @@
   let known = false;      // whoami has answered
   let wanted = false;     // a device, switched on: keep connected
   let pc = null;
+  let session = null;     // the server's number for pc's session
   let disconnectTimer = null;
   let lostToOtherApp = false;
   let playRefused = false;
@@ -130,6 +128,10 @@
     if (paused && pausedSince === null) pausedSince = Date.now();
     if (!paused) pausedSince = null;
     const on = listening();
+    // The header's way to the listening view: looked up each time, as
+    // switching workspace swaps the header; absent on the listening page of
+    // a device that isn't signed in.
+    const listenLink = document.getElementById("listen-link");
     if (listenLink) {
       const label = say(on ? "listen-page-on" : "listen-page");
       listenLink.classList.toggle("on", on);
@@ -451,9 +453,19 @@
   }
 
   // ---- WebRTC ------------------------------------------------------------
+  // The connection ends here: the server ends its session now, so Devices
+  // shows this browser as offline at once.
+  function bye(beacon) {
+    if (!session) return;
+    const body = new Blob([session], { type: "text/plain" });
+    session = null;
+    if (beacon && navigator.sendBeacon) navigator.sendBeacon("/listen/bye", body);
+    else fetch("/listen/bye", { method: "POST", body, credentials: "same-origin", keepalive: true }).catch(() => {});
+  }
+
   async function connect() {
     clearTimeout(disconnectTimer);
-    if (pc) pc.close();
+    if (pc) { pc.close(); bye(false); }
     const peer = new RTCPeerConnection();
     pc = peer;
     peer.addTransceiver("audio", { direction: "recvonly" });
@@ -484,6 +496,7 @@
       if (response.status === 401) { stop(); me = null; decorate(); return; }
       if (!response.ok) throw new Error(response.status + " " + (await response.text()).trim());
       if (peer !== pc) return;
+      session = response.headers.get("x-session");
       await peer.setRemoteDescription({ type: "answer", sdp: await response.text() });
     } catch (error) {
       note("connect failed: " + error.message);
@@ -513,6 +526,7 @@
     wanted = false;
     clearTimeout(disconnectTimer);
     if (pc) { pc.close(); pc = null; }
+    bye(false);
     speech.pause();
     speech.srcObject = null;
     keepalive.pause();
@@ -568,7 +582,12 @@
   document.addEventListener("resume", () => play("page resumed"));
   document.addEventListener("freeze", () => report(true));
   addEventListener("focus", () => play("focus"));
-  addEventListener("pagehide", () => report(true));
+  // Gone for good (not kept for Back): end the session now; a closed tab
+  // that says nothing shows as offline once it has been quiet a while.
+  addEventListener("pagehide", (event) => {
+    report(true);
+    if (!event.persisted && wanted) { pc?.close(); bye(true); }
+  });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) play("visible"); });
   setInterval(() => { if (events.length) report(false); }, 30000);
 

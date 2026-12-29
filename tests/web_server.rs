@@ -900,6 +900,24 @@ fn browsers_become_devices_and_listen_with_their_own_credential() {
     assert!(head.contains("content-type: application/sdp"), "{head}");
     assert!(head.contains("cache-control: no-store"), "{head}");
     assert!(answer.contains("a=ice-lite") && answer.contains("tcptype passive"));
+    // The answer names its session; a closing page's goodbye ends it, and
+    // only the device itself can say it.
+    let number = head
+        .lines()
+        .find_map(|line| line.strip_prefix("x-session: "))
+        .expect("the answer names its session")
+        .trim()
+        .to_owned();
+    let beacon = |cookie: &str| {
+        vec![
+            ("Cookie", cookie.to_owned()),
+            ("Origin", origin.to_owned()),
+            ("Content-Type", "text/plain".to_owned()),
+        ]
+    };
+    assert_eq!(post("/listen/bye", &beacon(&session), &number).0, 401);
+    assert_eq!(post("/listen/bye", &beacon(&phone), "nonsense").0, 400);
+    assert_eq!(post("/listen/bye", &beacon(&phone), &number).0, 204);
     assert_eq!(post("/listen/offer", &sdp(&session), BROWSER_OFFER).0, 401);
     assert_eq!(
         post(
