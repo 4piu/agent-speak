@@ -40,9 +40,10 @@
 {% if !view.waiting.is_empty() %}{% call waiting_list(view.waiting, crate::t("activity-waiting")) %}{% endcall %}{% endif %}
 </section>
 {% endif %}
-{% if !view.attention.is_empty() %}
+{% if !view.attention.is_empty() || view.cant_speak %}
 <section class="section" aria-labelledby="attention-heading">
 <h2 id="attention-heading">{{ crate::t("activity-attention") }}</h2>
+{% if view.cant_speak %}<div class="attention-line"><span class="dot attention"></span><span class="what">{{ crate::t("activity-cant-speak") }}</span><a href="{{ view.base }}/settings?open=voice#voice" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("activity-choose-voice") }}</a></div>{% endif %}
 {% for row in view.attention %}
 <div class="attention-line"><span class="dot attention"></span><span class="what">{{ crate::t1("activity-device-paused", "device", row.label.clone()) }}</span><a href="{{ view.base }}/devices?open={{ row.anchor }}" hx-target="#app-main" hx-select="#app-main" hx-swap="outerHTML">{{ crate::t("activity-see-device") }}</a></div>
 {% endfor %}

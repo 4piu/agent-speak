@@ -45,6 +45,7 @@
 {% block main %}{% endblock %}
 <wa-dialog light-dismiss id="new-workspace" class="item-dialog" label="{{ crate::t("workspace-new") }}"{% if shell.creating %} open{% endif %}>
 <form class="field-grid" id="new-workspace-form" method="post" action="/workspaces" hx-boost="false" autocomplete="off" data-slug-form data-taken="{{ shell.taken_slugs }}">
+<input type="hidden" name="from" value="{% if !shell.is_default %}{{ shell.slug }}{% endif %}">
 {% if let Some(message) = shell.new_error %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <div class="field-row"><label class="label" for="new-workspace-name">{{ crate::t("field-name") }}</label><input class="text-field" id="new-workspace-name" name="name" required maxlength="64" placeholder="{{ crate::t("workspace-name-placeholder") }}" data-autofocus></div>
 <div class="field-row"><span class="label"><label for="new-workspace-slug">{{ crate::t("field-id") }}</label><span class="info" title="{{ crate::t("workspace-id-info") }}" aria-label="{{ crate::t("about-id") }}" tabindex="0">{{ crate::web::pages::icon("info", 16)|safe }}</span></span><input class="text-field mono" id="new-workspace-slug" name="slug" maxlength="32" placeholder="{{ crate::t("id-from-name") }}" autocapitalize="none" spellcheck="false" pattern="[a-z][a-z0-9\-]*"></div>

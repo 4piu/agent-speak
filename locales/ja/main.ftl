@@ -126,6 +126,8 @@ activity-playing = 再生中
 activity-attention = 要対応
 activity-device-paused = { $device } は一時停止中です
 activity-see-device = デバイスを表示
+activity-cant-speak = このワークスペースではエージェントが読み上げできません
+activity-choose-voice = 音声を選ぶ
 activity-recent = 最近
 see-all = すべて表示
 
@@ -639,6 +641,7 @@ error-device-name-taken = 「{ $name }」は既にデバイス名として使わ
 error-device-not-saved = デバイスを保存できませんでした。
 error-engine-not-installed = { $engine } はインストールされていません。
 error-os-cant-speak = OS の既定の音声では読み上げできません。エンジンを選んでください。
+voice-cant-speak = 読み上げ不可
 error-voice-not-offered = その音声は利用できません。
 error-no-voices = このエンジンには音声がインストールされていません。
 error-choose-engine = 先にエンジンを選んでください。

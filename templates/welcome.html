@@ -4,6 +4,7 @@
 {% block main %}
 <main class="page welcome">
 <h1>{{ crate::t("welcome-title") }}</h1>
+{% if cant_speak %}<div class="attention-line"><span class="dot attention"></span><span class="what">{{ crate::t("activity-cant-speak") }}</span><a href="{{ shell.href("settings") }}?open=voice#voice">{{ crate::t("activity-choose-voice") }}</a></div>{% endif %}
 <ol class="steps">
 {% for step in steps %}
 <li class="step{% if step.active %} active{% endif %}{% if step.done %} done{% endif %}">

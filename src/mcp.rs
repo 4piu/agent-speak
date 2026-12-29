@@ -1828,13 +1828,19 @@ impl AgentSpeakServer {
         // A workspace on the OS default, which on Linux is an engine that
         // may be missing: say what the user can do.
         if voice.is_none() && self.directory.store().is_some() && !self.os_default().available {
-            return ToolFailure::new(
-                "voice_unavailable",
+            let any_installed = crate::engines::installed().is_some_and(|engines| {
+                crate::engines::MANIFEST
+                    .iter()
+                    .any(|release| engines.version(release.slug).is_some())
+            });
+            let message = if any_installed {
+                "this workspace has no voice that can speak; the user can choose one on \
+                 Agent Speak's web page under the workspace's Settings › Voice"
+            } else {
                 "no speech engine is set up yet; the user can install one on Agent Speak's \
-                 web page under Settings › Engines",
-                false,
-            )
-            .into_result();
+                 web page under Settings › Engines"
+            };
+            return ToolFailure::new("voice_unavailable", message, false).into_result();
         }
         let (kind, text) = (ActivityKind::Speech, Some(input.text.as_str()));
         let (targets, tag) = match self

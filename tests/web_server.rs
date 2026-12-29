@@ -1964,13 +1964,16 @@ fn workspaces_scope_agent_calls_by_address_argument_and_assignment() {
     assert!(get("/w/blog-site/agents").2.contains(card));
     assert!(!get("/agents").2.contains(card));
 
-    // Voice: a workspace starts on OS default. Here
-    // nothing speaks for it, so it is shown greyed out and can't be
-    // chosen; only an installed engine can be.
+    // Voice: a workspace starts with the voice of the one it was made
+    // from: here OS default, which nothing speaks for. As the current
+    // choice it stays shown (greyed out it would show blank), with a note
+    // that it can't speak; choosing it again is refused, and only an
+    // installed engine can be chosen.
     let page = get("/w/blog-site/settings").2;
     assert!(
         page.contains(r#"<wa-select data-bind="engine" aria-label="Engine" value="profile">"#)
-            && page.contains(r#"<wa-option value="profile" disabled>OS default</wa-option>"#),
+            && page.contains(r#"<wa-option value="profile">OS default</wa-option>"#)
+            && page.contains("OS default can&#39;t speak. Choose an engine."),
         "{page}"
     );
     let (status, _, page) = post("/workspaces/blog-site/voice", "engine=espeak-ng");
@@ -2574,5 +2577,60 @@ fn an_agent_is_told_when_no_speech_engine_is_set_up() {
         body.contains("no speech engine is set up yet") && body.contains("Settings › Engines"),
         "{body}"
     );
+    drop(server);
+}
+
+/// A workspace whose voice can't speak says so: the setup guide and
+/// Activity list it with a way to the Voice setting, and the Voice card's
+/// summary says it can't speak while the picker still shows the choice
+/// (here the OS default, with speech off in the profile). A workspace made
+/// from it starts with its voice, so it says the same.
+#[test]
+fn a_workspace_that_cant_speak_says_so() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("server");
+    let config = directory.path().join("inert.toml");
+    std::fs::write(&config, INERT_PROFILE).unwrap();
+    let server = start(&data, &config);
+    let port = server.port;
+    let origin = format!("http://127.0.0.1:{port}");
+    let (_, head, _) = exchange(port, "GET", "/", &[], "");
+    let session = cookie_from(&head).unwrap();
+    let get = |path: &str| exchange(port, "GET", path, &[("Cookie", session.as_str())], "").2;
+
+    let (status, head, _) = exchange(
+        port,
+        "POST",
+        "/workspaces",
+        &[
+            ("Cookie", session.as_str()),
+            ("Origin", origin.as_str()),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        "name=Studio&slug=studio&from=",
+    );
+    assert_eq!(status, 303, "{head}");
+    for base in ["", "/w/studio"] {
+        // The setup guide, where a new workspace starts, says it too.
+        let guide = get(&format!("{base}/activity"));
+        assert!(
+            guide.contains("Let&#39;s get your agents talking")
+                && guide.contains("Agents can&#39;t speak in this workspace"),
+            "{base}: {guide}"
+        );
+        let activity = get(&format!("{base}/fragments/activity"));
+        assert!(
+            activity.contains("Agents can&#39;t speak in this workspace")
+                && activity.contains(&format!("{base}/settings?open=voice#voice")),
+            "{base}: {activity}"
+        );
+        let settings = get(&format!("{base}/settings"));
+        assert!(
+            settings.contains("OS default · Can&#39;t speak")
+                && settings.contains("OS default can&#39;t speak. Choose an engine.")
+                && settings.contains(r#"<wa-option value="profile">"#),
+            "{base}: {settings}"
+        );
+    }
     drop(server);
 }

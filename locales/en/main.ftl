@@ -130,6 +130,8 @@ activity-playing = Playing
 activity-attention = Needs attention
 activity-device-paused = { $device } is paused
 activity-see-device = See device
+activity-cant-speak = Agents can't speak in this workspace
+activity-choose-voice = Choose a voice
 activity-recent = Recent
 see-all = See all
 
@@ -684,6 +686,7 @@ error-device-name-taken = “{ $name }” is already the name of a device.
 error-device-not-saved = The device wasn't saved.
 error-engine-not-installed = { $engine } isn't installed.
 error-os-cant-speak = OS default can't speak. Choose an engine.
+voice-cant-speak = Can't speak
 error-voice-not-offered = That voice isn't offered.
 error-no-voices = This engine has no voices installed.
 error-choose-engine = Choose an engine first.

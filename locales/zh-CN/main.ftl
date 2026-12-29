@@ -126,6 +126,8 @@ activity-playing = 正在播放
 activity-attention = 需要处理
 activity-device-paused = { $device } 已暂停
 activity-see-device = 查看设备
+activity-cant-speak = 此工作区的智能体无法朗读
+activity-choose-voice = 选择语音
 activity-recent = 最近
 see-all = 查看全部
 
@@ -639,6 +641,7 @@ error-device-name-taken = “{ $name }”已是某个设备的名称。
 error-device-not-saved = 设备未能保存。
 error-engine-not-installed = { $engine } 未安装。
 error-os-cant-speak = 系统默认语音无法朗读。请选择一个引擎。
+voice-cant-speak = 无法朗读
 error-voice-not-offered = 该语音不可用。
 error-no-voices = 此引擎没有已安装的语音。
 error-choose-engine = 请先选择一个引擎。

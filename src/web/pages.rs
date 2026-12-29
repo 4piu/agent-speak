@@ -1238,6 +1238,17 @@ impl AppState {
         hasher.finish()
     }
 
+    /// The workspace's voice can't speak, so agents' speech fails.
+    async fn cant_speak(&self, workspace: &crate::store::Workspace) -> bool {
+        let voice = workspace.voice.clone();
+        let os = self.setup.server.os_default();
+        tokio::task::spawn_blocking(move || voice_problem(voice.as_ref(), &os))
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     /// Activity's live part: what plays, what waits, what needs a tap, and
     /// the last few that ended.
     /// What's playing and what played in one workspace.
@@ -1245,10 +1256,11 @@ impl AppState {
         &self,
         user: UserId,
         here: Option<String>,
-        workspace: i64,
+        workspace: &crate::store::Workspace,
         base: String,
     ) -> ActivityView {
-        let namespace = Some(crate::playback::Namespace::Workspace(workspace));
+        let namespace = Some(crate::playback::Namespace::Workspace(workspace.id.get()));
+        let cant_speak = self.cant_speak(workspace).await;
         let tokens = self.token_names(user).await;
         let rows = self.device_rows(user).await;
         // This browser, when it is one of the user's browser devices (its
@@ -1316,6 +1328,7 @@ impl AppState {
             playing,
             waiting,
             attention,
+            cant_speak,
             recent,
         }
     }
@@ -1338,6 +1351,8 @@ pub struct ActivityView {
     pub waiting: Vec<ItemRow>,
     /// Devices that need a tap on the device itself.
     pub attention: Vec<DeviceRow>,
+    /// The workspace's voice can't speak, so agents' speech fails.
+    pub cant_speak: bool,
     pub recent: Vec<ItemRow>,
     /// The workspace's address prefix, for links to its pages.
     pub base: String,
@@ -1413,6 +1428,8 @@ struct WelcomePage {
     reachable_from_network: bool,
     /// After "Without a key": the commands that connect an agent without one.
     keyless: Vec<Command>,
+    /// The workspace's voice can't speak, so agents' speech would fail.
+    cant_speak: bool,
 }
 
 #[derive(Deserialize)]
@@ -1548,6 +1565,7 @@ async fn activity(
             StatusCode::OK,
             WelcomePage {
                 nav: "activity",
+                cant_speak: state.cant_speak(&current).await,
                 can_sign_out: state.can_sign_out().await,
                 live: state.live_count(),
                 shell,
@@ -1574,7 +1592,7 @@ async fn activity(
             live: state.live_count(),
             shell,
             view: state
-                .activity_view(user, here_hint(&headers), current.id.get(), base)
+                .activity_view(user, here_hint(&headers), &current, base)
                 .await,
         },
     )
@@ -1597,7 +1615,7 @@ async fn activity_fragment(
         StatusCode::OK,
         ActivityFragment {
             view: state
-                .activity_view(user, here_hint(&headers), current.id.get(), base)
+                .activity_view(user, here_hint(&headers), &current, base)
                 .await,
         },
     )
@@ -2778,7 +2796,8 @@ impl InstalledVoices {
             "OS default".to_owned()
         };
         let mut engines = vec![Choice {
-            disabled: !os.available,
+            // Still chosen, it stays shown (a disabled choice shows blank).
+            disabled: !os.available && current != PROFILE_ENGINE,
             value: PROFILE_ENGINE.into(),
             label: os_label.clone(),
             current: current == PROFILE_ENGINE,
@@ -2790,22 +2809,35 @@ impl InstalledVoices {
             current: current == *slug,
         }));
         let Some(chosen) = chosen else {
-            let note = (!os.available).then(|| crate::t("error-os-cant-speak"));
-            return (os_label, engines, String::new(), Vec::new(), note);
+            return (
+                os_label,
+                engines,
+                String::new(),
+                Vec::new(),
+                voice_problem(None, os),
+            );
         };
         let Some((_, name, voices)) = self.0.iter().find(|(slug, ..)| *slug == chosen.engine)
         else {
             let name = crate::engines::release(&chosen.engine)
                 .map_or(chosen.engine.as_str(), |release| release.name);
+            // Still chosen, it stays shown, or the picker would be blank.
+            let mut engines = engines;
+            engines.push(Choice {
+                disabled: false,
+                value: chosen.engine.clone(),
+                label: name.into(),
+                current: true,
+            });
             return (
                 name.into(),
                 engines,
                 chosen.voice.clone(),
                 Vec::new(),
-                Some(format!("{name} isn't installed.")),
+                voice_problem(Some(chosen), os),
             );
         };
-        let mut note = crate::engines::engine_voice(chosen, &crate::engines::settings()).err();
+        let mut note = voice_problem(Some(chosen), os);
         let voices = match voices {
             Ok(voices) => voices.as_slice(),
             Err(error) => {
@@ -3188,6 +3220,10 @@ struct NewWorkspaceForm {
     /// Blank: made from the name.
     #[serde(default)]
     slug: String,
+    /// The workspace it was made from (blank: the default), whose voice it
+    /// starts with.
+    #[serde(default)]
+    from: String,
 }
 
 async fn create_workspace(
@@ -3199,6 +3235,7 @@ async fn create_workspace(
     let session = signed_in!(state, client, headers, "/workspaces");
     let user = session.user.id;
     let actor = session.user.name.clone();
+    let os = state.setup.server.os_default();
     let created = tokio::task::spawn_blocking({
         let store = state.store.clone();
         move || {
@@ -3207,7 +3244,24 @@ async fn create_workspace(
                 "" => scope.suggest_slug(&form.name)?,
                 typed => typed.to_owned(),
             };
-            scope.create_workspace(&form.name, &slug, &actor)
+            let source = scope
+                .workspaces()?
+                .into_iter()
+                .find(|workspace| {
+                    if form.from.is_empty() {
+                        workspace.is_default
+                    } else {
+                        workspace.slug == form.from
+                    }
+                })
+                .and_then(|workspace| workspace.voice);
+            let workspace = scope.create_workspace(&form.name, &slug, &actor)?;
+            if let Some(voice) = starting_voice(source, &os) {
+                scope
+                    .workspace(&workspace.slug)?
+                    .set_voice(Some(&voice), &actor)?;
+            }
+            Ok::<_, StoreError>(workspace)
         }
     })
     .await;
@@ -3253,6 +3307,48 @@ struct WorkspaceChange {
     /// comma-separated.
     #[serde(default)]
     devices: Option<String>,
+}
+
+/// What stops a workspace's voice from speaking, if anything: the OS
+/// default that can't, an engine that isn't installed, or one that isn't
+/// set up yet.
+fn voice_problem(
+    voice: Option<&crate::store::WorkspaceVoice>,
+    os: &crate::mcp::OsDefault,
+) -> Option<String> {
+    let Some(voice) = voice else {
+        return (!os.available).then(|| crate::t("error-os-cant-speak"));
+    };
+    let installed = crate::engines::installed()
+        .and_then(|engines| engines.version(&voice.engine))
+        .is_some();
+    if !installed {
+        let name = crate::engines::release(&voice.engine)
+            .map_or(voice.engine.as_str(), |release| release.name);
+        return Some(crate::t1(
+            "error-engine-not-installed",
+            "engine",
+            name.to_owned(),
+        ));
+    }
+    crate::engines::engine_voice(voice, &crate::engines::settings()).err()
+}
+
+/// A new workspace's voice: the one of the workspace it was made from, if
+/// that can speak; else an installed engine's default voice; else the
+/// source's all the same (its Voice card says what's wrong).
+fn starting_voice(
+    source: Option<crate::store::WorkspaceVoice>,
+    os: &crate::mcp::OsDefault,
+) -> Option<crate::store::WorkspaceVoice> {
+    if voice_problem(source.as_ref(), os).is_none() {
+        return source;
+    }
+    crate::engines::MANIFEST
+        .iter()
+        .filter_map(|release| chosen_voice(release.slug, None).ok())
+        .find(|voice| voice_problem(Some(voice), os).is_none())
+        .or(source)
 }
 
 /// Give `engine`'s default voice to the user's workspaces that speak with
@@ -3807,6 +3903,13 @@ impl SettingsPage {
     }
 
     pub fn voice_summary(&self) -> String {
+        if self.workspace.voice_note.is_some() {
+            return format!(
+                "{} · {}",
+                self.workspace.engine,
+                crate::t("voice-cant-speak")
+            );
+        }
         format!(
             "{} · {}%",
             self.workspace.engine, self.workspace.default_volume

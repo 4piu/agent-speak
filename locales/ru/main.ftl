@@ -144,6 +144,8 @@ activity-playing = Играет
 activity-attention = Требует внимания
 activity-device-paused = { $device }: пауза
 activity-see-device = К устройству
+activity-cant-speak = Агенты не могут говорить в этой рабочей области
+activity-choose-voice = Выбрать голос
 activity-recent = Недавнее
 see-all = Показать все
 
@@ -750,6 +752,7 @@ error-device-name-taken = Имя «{ $name }» уже занято другим 
 error-device-not-saved = Устройство не сохранено.
 error-engine-not-installed = { $engine } не установлен.
 error-os-cant-speak = Системный голос недоступен. Выберите движок.
+voice-cant-speak = Не может говорить
 error-voice-not-offered = Этот голос недоступен.
 error-no-voices = У этого движка нет установленных голосов.
 error-choose-engine = Сначала выберите движок.

@@ -150,6 +150,8 @@ activity-playing = قيد التشغيل
 activity-attention = يحتاج إلى انتباه
 activity-device-paused = { $device } متوقف مؤقتًا
 activity-see-device = عرض الجهاز
+activity-cant-speak = لا يستطيع الوكلاء الكلام في مساحة العمل هذه
+activity-choose-voice = اختر صوتًا
 activity-recent = الأحدث
 see-all = عرض الكل
 
@@ -787,6 +789,7 @@ error-device-name-taken = «{ $name }» اسم جهاز بالفعل.
 error-device-not-saved = لم يُحفظ الجهاز.
 error-engine-not-installed = { $engine } غير مثبت.
 error-os-cant-speak = افتراضي النظام لا يستطيع الكلام. اختر محركًا.
+voice-cant-speak = لا يستطيع الكلام
 error-voice-not-offered = هذا الصوت غير متاح.
 error-no-voices = لا أصوات مثبتة لهذا المحرك.
 error-choose-engine = اختر محركًا أولًا.

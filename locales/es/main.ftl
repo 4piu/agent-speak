@@ -138,6 +138,8 @@ activity-playing = Reproduciendo
 activity-attention = Requiere atención
 activity-device-paused = { $device } está en pausa
 activity-see-device = Ver dispositivo
+activity-cant-speak = Los agentes no pueden hablar en este espacio de trabajo
+activity-choose-voice = Elegir una voz
 activity-recent = Recientes
 see-all = Ver todo
 
@@ -712,6 +714,7 @@ error-device-name-taken = “{ $name }” ya es el nombre de un dispositivo.
 error-device-not-saved = No se guardó el dispositivo.
 error-engine-not-installed = { $engine } no está instalado.
 error-os-cant-speak = La voz del sistema no puede hablar. Elige un motor.
+voice-cant-speak = No puede hablar
 error-voice-not-offered = Esa voz no está disponible.
 error-no-voices = Este motor no tiene voces instaladas.
 error-choose-engine = Primero elige un motor.
